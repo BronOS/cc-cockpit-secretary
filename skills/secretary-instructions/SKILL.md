@@ -1,0 +1,56 @@
+---
+name: secretary-instructions
+description: Read or change Secretary's instructions, the plain-words text a model uses to sort the person's Inbox items into groups (bronos.secretary). Use when the person asks to change how Secretary sorts mail, chat or Jira items, to add or rename a group, to say what is urgent or what may be filed, or asks why Secretary placed an item where it did.
+---
+
+# Secretary's instructions
+
+Secretary (the `bronos.secretary` plugin) has a model read each Inbox item and place it in one of the person's groups,
+with a one-line summary and a reason. What it does follows one Markdown text in the person's own words.
+
+## Read first
+
+- `ccc secretary instructions get`: the text in force (all projects, plus this project's added text).
+- `ccc secretary instructions get --global` / `--project`: one level as stored.
+- `ccc secretary why <source:id>`: how one item was judged (the group, why, what it would have done).
+- `ccc secretary log 20`: the last decisions.
+
+## The format
+
+Sections start with `# ` (one hash and a space). Code reads only two lists; the model reads the whole text.
+
+```markdown
+# Groups
+- now: Needs me now. Someone waits on me today, or something is broken.
+- today: I must act today.
+- fyi: Worth reading, nothing to do.
+- rest: Everything else.
+- filed (special): Not mine or already handled: notices, newsletters.
+
+# Working hours
+- 9:00-18:00, Monday to Friday.
+
+# Autopilot
+- deploy-check: when someone asks me to confirm a deploy
+```
+
+- `# Groups`: `- <id>: <what belongs there>`, ids lower case (`a-z`, digits, `-`), 1 to 20 groups, unique. At most one
+  `(special)` group: the filed one; with it there must be at least one other group. An indented line continues the
+  line above.
+- `# Autopilot`: `- <playbook name>: <when to start it>`. In this version nothing is started (Trial mode).
+- Every other section is free text for the model: who matters, what is urgent, what may be marked read.
+- This project's text is added under `# This project`; a `# Groups` list there replaces the global one whole.
+- At most 16 KB per level.
+
+## Change it
+
+1. Read the current text (`instructions get --global` or `--project`). Change only what the person asked for; keep
+   their wording elsewhere.
+2. Show the person the change and get a yes.
+3. Write the whole level from a file: `ccc secretary instructions set - --global < file` (or `--project`). A text whose
+   lists do not read is refused with line numbers, and nothing is saved.
+4. A save re-judges every item with the new text; rows keep their old placement until then.
+5. `ccc secretary instructions versions --global` and `revert <n> --global` undo a save.
+
+Never put an item's text, an address list or a secret in the instructions. A Claude session Secretary started for an
+item may not change them (refused).

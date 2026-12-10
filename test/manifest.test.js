@@ -1,0 +1,36 @@
+'use strict'
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const T = { timeout: 5000 }
+const fs = require('node:fs')
+const path = require('node:path')
+
+const root = path.join(__dirname, '..')
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8'))
+
+test('the manifest: id, services, the cli, the app-scope page, the skill', T, () => {
+  assert.equal(manifest.id, 'bronos.secretary')
+  assert.deepEqual(manifest.services, { uses: { 'inbox-feed': 2 }, collects: ['inbox-feed'], provides: { 'inbox-annotate': 1 } })
+  const cli = manifest.contributes.cli[0]
+  assert.equal(cli.name, 'secretary')
+  assert.equal(cli.stdin, true)
+  assert.equal(cli.stdinDash, true)
+  assert.deepEqual(manifest.contributes.settings.page.scopes, ['app'])
+  assert.ok(!manifest.contributes.settings.app, 'no app schema fields: everything is on the page')
+  assert.ok(fs.existsSync(path.join(root, manifest.contributes.settings.page.entry)))
+  for (const s of manifest.contributes.skills) assert.ok(fs.existsSync(path.join(root, s.dir, 'SKILL.md')), s.dir)
+  assert.ok(fs.existsSync(path.join(root, manifest.main)))
+})
+
+test('the page never gets the API key back', T, () => {
+  const host = fs.readFileSync(path.join(root, 'dist', 'lib', 'plugin.js'), 'utf8')
+  assert.doesNotMatch(host, /keySet = .*get\(KEY_SECRET\)\)\s*$/m, 'a bool, never the key')
+  assert.match(host, /keySet = typeof \(await ctx\.secrets\.get\(KEY_SECRET\)\) === 'string'/)
+})
+
+test('exec is argv only: no shell anywhere', T, () => {
+  for (const f of fs.readdirSync(path.join(root, 'dist', 'lib'))) {
+    const src = fs.readFileSync(path.join(root, 'dist', 'lib', f), 'utf8')
+    assert.doesNotMatch(src, /child_process|['"]sh['"]|['"]-c['"]|bash/, f)
+  }
+})

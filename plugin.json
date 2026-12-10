@@ -1,0 +1,46 @@
+{
+  "id": "bronos.secretary",
+  "name": "Secretary",
+  "version": "0.1.0",
+  "api": 1,
+  "main": "dist/host.js",
+  "description": "A model reads each Inbox item and sorts it by your own instructions, written in plain words: the group, a one-line summary, why, and what it would do. Claude on your own subscription or any OpenAI-compatible server (a local model keeps your mail on this Mac). Trial mode: it shows what it would do and does nothing. Needs Inbox.",
+  "author": "Oleg Bronzov",
+  "license": "MIT",
+  "contributes": {
+    "cli": [
+      {
+        "name": "secretary",
+        "summary": "Secretary: the model's state, the instructions it sorts by, why an item was placed, the decision log",
+        "usage": "secretary [status] [--json] | instructions get|set -|versions|revert <n> [--global|--project] | why <source:id> | log [n] | help",
+        "stdin": true,
+        "stdinDash": true
+      }
+    ],
+    "skills": [
+      {
+        "id": "secretary-instructions",
+        "dir": "skills/secretary-instructions"
+      }
+    ],
+    "settings": {
+      "page": {
+        "entry": "settings/index.html",
+        "scopes": [
+          "app"
+        ]
+      }
+    }
+  },
+  "services": {
+    "uses": {
+      "inbox-feed": 2
+    },
+    "collects": [
+      "inbox-feed"
+    ],
+    "provides": {
+      "inbox-annotate": 1
+    }
+  }
+}
