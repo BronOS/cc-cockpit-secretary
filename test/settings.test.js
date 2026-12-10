@@ -1,0 +1,61 @@
+'use strict'
+const { test, afterEach } = require('node:test')
+const assert = require('node:assert/strict')
+const { makeWindow, turns, until, cleanup } = require('./helpers')
+
+afterEach(cleanup)
+const T = { timeout: 5000 }
+
+test('the page: state on hello, the key set and cleared but never posted back', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  assert.equal(page.posted[0].state.keySet, false)
+  assert.equal(page.posted[0].state.config.provider, 'other')
+  page.send({ op: 'setKey', key: 'sk-very-secret' })
+  await until(() => page.posted.length === 2, 'saved')
+  assert.equal(page.posted[1].state.keySet, true)
+  assert.equal(w.ctx.secretsMap.get('apiKey'), 'sk-very-secret')
+  page.send({ op: 'clearKey' })
+  await until(() => page.posted.length === 3, 'cleared')
+  assert.equal(page.posted[2].state.keySet, false)
+  assert.ok(!JSON.stringify(page.posted).includes('sk-very-secret'))
+})
+
+test('the page: a model save is checked, Test saves first and judges one made-up item', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'saveModel', config: { provider: 'claude', claudeModel: 'opus', claudeEffort: 'nope', url: 42 } })
+  await until(() => page.posted.length === 1, 'saved')
+  const c = page.posted[0].state.config
+  assert.deepEqual([c.provider, c.claudeModel, c.claudeEffort, c.url], ['claude', 'opus', 'low', 'http://127.0.0.1:8000/v1'])
+  page.send({ op: 'test', config: { provider: 'other', model: 'qwen-test' } })
+  await until(() => page.posted.length === 2, 'test')
+  const t = page.posted[1].test
+  assert.equal(t.health.state, 'ready')
+  assert.equal(t.judge.ok, true)
+  assert.equal(w.appStorage.map.get('model').provider, 'other')
+  assert.equal(w.server.chats.length, 1)
+  assert.match(w.server.chats[0].messages[1].content, /Lunch on Friday/)
+})
+
+test('the page: instructions saved per level, errors returned, nothing saved on an error', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'saveIns', level: 'global', text: '# Groups\n- Bad: x' })
+  await until(() => page.posted.length === 1, 'refused')
+  assert.equal(page.posted[0].result.ok, false)
+  assert.ok(!w.appStorage.map.has('ins'))
+  page.send({ op: 'saveIns', level: 'project', text: '# Groups\n- mine: x' })
+  await until(() => page.posted.length === 2, 'saved')
+  assert.equal(page.posted[1].result.ok, true)
+  assert.deepEqual(page.posted[1].state.instructions.groups, ['mine'])
+  page.send({ op: 'revert', level: 'project', n: 9 })
+  await until(() => page.posted.length === 3, 'revert refused')
+  assert.equal(page.posted[2].result.ok, false)
+  await turns(10)
+})

@@ -1,0 +1,335 @@
+'use strict'
+// One window's Secretary: the wiring of ctx to lib/ (feeds, store, model, engine, the provided service, the page,
+// `ccc secretary`). `start(ctx, opts)` returns the instance so tests can run two windows in one process; `opts`
+// replaces the clock, `fetch` and the tag randomness (tests only).
+//
+// The settings (`model` in app storage: provider, Claude model and effort, URL, model name, first-run reads) and
+// the instructions (`ins` in app storage for all projects, `ins` in this project's storage) are read at start,
+// after every save made here, and once a minute (a save in another window): a change of the instructions or the
+// model gives a new basis, and the engine re-judges with the rows kept meanwhile.
+
+const { createSources } = require('./sources')
+const { createStore } = require('./store')
+const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET } = require('./model')
+const { createEngine } = require('./engine')
+const { createRunTab } = require('./runtab')
+const { DEFAULT_TEXT, MAX_BYTES, merge, validate } = require('./instructions')
+const { schemaOf, checkAnswer } = require('./answer')
+const { systemOf, userOf, freshTags, zone } = require('./prompt')
+const cli = require('./cli')
+const { isObj, own, realClock, why } = require('./util')
+
+const ANNOTATE = 'inbox-annotate'
+const FEED = 'inbox-feed'
+const ARMED_KEY = 'armed'
+const ARMED_LIVES = 3
+const MAX_KEY = 4096
+const REFRESH_MS = 60000
+
+function start(ctx, opts = {}) {
+  const clock = opts.clock || realClock
+  const log = ctx.log || { info() {}, warn() {}, error() {} }
+  const disposers = []
+  const projectStorage = ctx.storage && typeof ctx.storage.get === 'function' ? ctx.storage : null
+  const store = createStore(ctx.appStorage, projectStorage, { clock, log })
+  const isRunTab = createRunTab(projectStorage)
+
+  let cfg = configOf(undefined)
+  let texts = { global: DEFAULT_TEXT, project: '' }
+  let effective = merge(DEFAULT_TEXT, '')
+
+  const model = createModel(() => cfg, {
+    exec: (argv, o) => ctx.exec(argv, o),
+    fetch: opts.fetch || ((...a) => globalThis.fetch(...a)),
+    secrets: ctx.secrets,
+    clock,
+    log,
+    dataDir: ctx.dataDir,
+  })
+
+  const modelKey = () => (cfg.provider === 'claude' ? `claude:${cfg.claudeModel}:${cfg.claudeEffort}` : `other:${cfg.model}`)
+
+  let sources = null
+  const engine = createEngine({
+    emit: (event, data) => ctx.services.emit(ANNOTATE, event, data),
+    sources: () => sources,
+    store,
+    model,
+    instructions: async () => effective,
+    modelKey,
+    firstRun: () => cfg.firstRun,
+    projectDir: ctx.projectDir || '',
+    clock,
+    log,
+    rand: opts.rand,
+  })
+
+  /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
+  async function refresh() {
+    const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
+    const firstRunBefore = cfg.firstRun
+    try {
+      cfg = configOf(await store.getModel())
+      const g = await store.getIns('global')
+      const p = projectStorage ? await store.getIns('project') : null
+      texts = { global: g ? g.text : DEFAULT_TEXT, project: p ? p.text : '' }
+      effective = merge(texts.global, texts.project)
+      if (!effective.ok) log.warn(`instructions: cannot be read (${effective.errors.length} problems); nothing is judged`)
+    } catch (e) {
+      log.warn(`settings: ${why(e)}`)
+    }
+    const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
+    if (after !== before) await engine.rebasis()
+    // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
+    if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
+  }
+
+  let set = null
+  try {
+    set = ctx.services.useAll(FEED)
+  } catch (e) {
+    log.warn(`useAll(${FEED}): ${why(e)}`)
+  }
+  // `base`: the settings and the engine; `ready`: the feeds too. A snapshot() waits only for `base`, so a slow
+  // source never holds up Inbox's collect.
+  const base = (async () => {
+    await refresh()
+    await engine.start()
+  })()
+  const ready = (async () => {
+    await base
+    void store.prune()
+    if (set) {
+      sources = createSources(set, { log, clock, onChange: (pluginId) => void engine.reconcile(pluginId) })
+      await sources.start().catch(() => log.warn('feeds: start failed'))
+    }
+  })()
+
+  // Armed as in bronos.fm: a collector's snapshot() sets 3 lives in the project's storage, each start without one
+  // uses one; at 0 Secretary waits for a snapshot() again. A project without Inbox never reads a full item.
+  let asked = false
+  if (projectStorage) {
+    projectStorage.get(ARMED_KEY).then(
+      (v) => {
+        if (asked) return
+        const lives = Number.isInteger(v) ? Math.min(Math.max(v, 0), ARMED_LIVES) : 0
+        if (lives === 0) return
+        projectStorage.set(ARMED_KEY, lives - 1).catch((e) => log.warn(`storage: ${why(e)}`))
+        log.info(`armed: starting without a snapshot() call (${lives - 1} more such starts)`)
+        ready.then(() => engine.arm())
+      },
+      (e) => log.warn(`storage: ${why(e)}`)
+    )
+  }
+
+  ctx.services.provide(ANNOTATE, {
+    describe: async () => ({ label: 'Secretary' }),
+    features: async () => [],
+    snapshot: async () => {
+      if (!asked) {
+        asked = true
+        if (projectStorage) projectStorage.set(ARMED_KEY, ARMED_LIVES).catch((e) => log.warn(`storage: ${why(e)}`))
+      }
+      await base
+      return engine.snapshot()
+    },
+  })
+
+  // A save in another window: read again once a minute (on the plugin's clock, so tests drive it).
+  let timer = null
+  let stopped = false
+  const tick = () => {
+    timer = clock.setTimeout(() => {
+      if (stopped) return
+      void refresh().finally(() => {
+        if (!stopped) tick()
+      })
+    }, REFRESH_MS)
+  }
+  tick()
+  disposers.push(() => {
+    stopped = true
+    if (timer !== null) clock.clearTimeout(timer)
+  })
+
+  // ---- instructions, for the CLI and the page ----
+
+  const instructions = {
+    async get(level) {
+      if (level === 'global') return texts.global
+      if (level === 'project') return texts.project
+      return effective.ok ? effective.text : `${effective.text}\n\n# Problems (nothing is judged until they are fixed)\n${effective.errors.map((e) => `- ${e}`).join('\n')}`
+    },
+    async set(level, text) {
+      if (typeof text !== 'string') return { ok: false, errors: ['no text'] }
+      if (Buffer.byteLength(text) > MAX_BYTES) return { ok: false, errors: [`over ${MAX_BYTES / 1024} KB`] }
+      if (level === 'project' && !projectStorage) return { ok: false, errors: ['this window has no project storage'] }
+      const empty = level === 'project' && !text.trim()
+      const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
+      if (!v.ok) return { ok: false, errors: v.errors }
+      const version = await store.setIns(level, empty ? '' : text)
+      await refresh()
+      return { ok: true, version, groups: effective.groups.map((g) => g.id) }
+    },
+    versions: (level) => store.versions(level),
+    async revert(level, n) {
+      const v = await store.version(level, n)
+      if (!v) return { ok: false, errors: [`no version ${n}`] }
+      return instructions.set(level, v.text)
+    },
+  }
+
+  const status = async () => ({ provider: model.describe(), firstRun: cfg.firstRun, trial: true, engine: engine.status() })
+
+  disposers.push(
+    ctx.cli.register('secretary', (argv, call) =>
+      cli.run(argv, call, {
+        status,
+        instructions,
+        explain: (source, id) => engine.explain(source, id),
+        readLog: () => store.readLog(),
+        isRunTab,
+      })
+    )
+  )
+
+  // ---- the settings page (one page, app scope) ----
+
+  if (ctx.settingsPage && typeof ctx.settingsPage.onOpen === 'function') {
+    disposers.push(ctx.settingsPage.onOpen((page) => openPage(page)))
+  }
+
+  function openPage(page) {
+    let closed = false
+    const post = (m) => {
+      if (!closed) page.post(m)
+    }
+    page.onClose(() => {
+      closed = true
+    })
+    const state = async () => {
+      let keySet = false
+      try {
+        keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
+      } catch {}
+      const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
+      return {
+        state: {
+          config: cfg,
+          choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
+          keySet,
+          describe: model.describe(),
+          instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id) },
+          versions,
+          status: engine.status(),
+        },
+      }
+    }
+    const reply = async (op, fn) => {
+      try {
+        post({ op, ...(await fn()) })
+      } catch (e) {
+        post({ op, error: why(e) })
+      }
+    }
+    page.onMessage((m) => {
+      if (!isObj(m)) return
+      const op = own(m, 'op')
+      if (op === 'hello' || op === 'state') return void reply('state', state)
+      if (op === 'saveModel') {
+        return void reply('saved', async () => {
+          const next = configOf({ ...cfg, ...(isObj(own(m, 'config')) ? m.config : {}) })
+          await store.setModel(next)
+          await refresh()
+          return state()
+        })
+      }
+      if (op === 'setKey') {
+        return void reply('saved', async () => {
+          const k = own(m, 'key')
+          if (typeof k !== 'string' || !k.trim() || k.length > MAX_KEY) return { error: 'the key is empty or too long' }
+          await ctx.secrets.set(KEY_SECRET, k.trim())
+          return state()
+        })
+      }
+      if (op === 'clearKey') {
+        return void reply('saved', async () => {
+          await ctx.secrets.delete(KEY_SECRET)
+          return state()
+        })
+      }
+      if (op === 'test') {
+        // The fields as shown are saved first, so Test checks what the person sees.
+        return void reply('test', async () => {
+          if (isObj(own(m, 'config'))) {
+            await store.setModel(configOf({ ...cfg, ...m.config }))
+            await refresh()
+          }
+          return { ...(await test()), ...(await state()) }
+        })
+      }
+      if (op === 'saveIns') {
+        return void reply('savedIns', async () => {
+          const level = own(m, 'level') === 'project' ? 'project' : 'global'
+          const r = await instructions.set(level, own(m, 'text'))
+          return { result: r, ...(await state()) }
+        })
+      }
+      if (op === 'revert') {
+        return void reply('savedIns', async () => {
+          const level = own(m, 'level') === 'project' ? 'project' : 'global'
+          const r = await instructions.revert(level, Number(own(m, 'n')))
+          return { result: r, ...(await state()) }
+        })
+      }
+    })
+  }
+
+  /** The page's Test: the health check, then one tiny made-up item judged with the instructions in force. */
+  async function test() {
+    const t0 = clock.now()
+    const health = await model.health()
+    if (health.state !== 'ready') return { test: { health: { state: health.state, reason: health.reason || '' } } }
+    if (!effective.ok) return { test: { health: { state: 'ready' }, judge: { ok: false, why: 'the instructions cannot be read' } } }
+    const now = clock.now()
+    const sent = { groups: effective.groups.map((g) => g.id), special: effective.special, keys: [], actions: [], round: 1 }
+    const user = userOf({
+      now,
+      tz: zone(),
+      tags: freshTags(),
+      source: { label: 'Test', kind: 'mail' },
+      item: { id: 'test', rev: '1', title: 'Lunch on Friday?', time: now - 600000, mentionsMe: false, read: false, from: { name: 'Sample Sender', address: 'sender@example.com' }, to: 'direct', labels: [], actions: [] },
+      parts: [{ from: 'Sample Sender', time: now - 600000, text: 'Hi, are you free for lunch on Friday at noon?' }],
+      offer: [],
+    })
+    const r = await model.judge({ system: systemOf(effective.text), user: user.text, schema: schemaOf(sent) })
+    const ms = clock.now() - t0
+    if (!r.ok) return { test: { health: { state: 'ready' }, judge: { ok: false, why: r.kind }, ms } }
+    const c = checkAnswer(r.json, sent)
+    return { test: { health: { state: 'ready' }, judge: c.ok ? { ok: true, group: c.answer.group, summary: c.answer.summary } : { ok: false, why: `answer: ${c.why}` }, ms } }
+  }
+
+  return {
+    engine,
+    store,
+    model,
+    instructions,
+    ready,
+    refresh,
+    status,
+    get sources() {
+      return sources
+    },
+    dispose() {
+      for (const d of disposers.splice(0)) {
+        try {
+          if (typeof d === 'function') d()
+        } catch {}
+      }
+      engine.dispose()
+      if (sources) sources.dispose()
+    },
+  }
+}
+
+module.exports = { start, ANNOTATE, FEED, ARMED_LIVES, KEY_SECRET }

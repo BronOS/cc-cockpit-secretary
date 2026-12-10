@@ -1,0 +1,336 @@
+'use strict'
+// The engine through the whole plugin (feeds, store, model over a fake OpenAI-compatible server), on a fake clock.
+
+const { test, afterEach } = require('node:test')
+const assert = require('node:assert/strict')
+const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, fakeClaude, item, chatAnswer, verdict, turns, until, cleanup } = require('./helpers')
+
+afterEach(cleanup)
+const T = { timeout: 10000 }
+const MIN = 60000
+
+test('a new item is pending at once, then placed with the summary as its line', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, sources: [src] })
+  await w.collect()
+  await until(() => w.last('mail', 'a') && w.last('mail', 'a').line, 'a verdict')
+  const all = w.annotations().filter((a) => a.id === 'a')
+  assert.deepEqual(all[0].labels, ['sec:pending'])
+  assert.deepEqual(w.last('mail', 'a').labels, ['sec:today'])
+  assert.equal(w.last('mail', 'a').line, 'Dana asks you to confirm the deploy.')
+  assert.equal(w.server.chats.length, 1)
+  // The item's full text went to the model, fenced; the content was read once.
+  assert.deepEqual(src.contentCalls, ['a'])
+  assert.match(w.server.chats[0].messages[1].content, /Full text of a/)
+})
+
+test('trial: a filed verdict shows its keep group, would-file and every picked action, and logs them', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN, { actions: [{ id: 'markRead', label: 'Mark read' }, { id: 'archive', label: 'Archive' }] })])
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'filed', keep: 'fyi', actions: ['markRead', 'archive'] }))
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await until(() => w.labels('mail', 'a').includes('sec:fyi'), 'a verdict')
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi', 'sec:would-file', 'sec:would-markRead', 'sec:would-archive'])
+  // The offer reached the schema; nothing was acted on (no act call exists on the fake source).
+  const schema = server.chats[0].response_format.json_schema.schema
+  assert.deepEqual(schema.properties.actions.items.enum.sort(), ['archive', 'markRead'])
+  await clock.advance(3000)
+  const log = await w.sec.store.readLog()
+  assert.equal(log.length, 1)
+  assert.deepEqual(log[0].would, ['file', 'markRead', 'archive'])
+})
+
+test('no snapshot() call: no content read and no model call', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, sources: [src] })
+  await w.sec.ready
+  await turns(200)
+  await clock.advance(10 * MIN)
+  assert.equal(src.contentCalls.length, 0)
+  assert.equal(w.server.chats.length, 0)
+  // Pending rows may be shown; nothing was judged.
+  assert.ok(w.annotations().every((a) => a.labels[0] === 'sec:pending'))
+})
+
+test('an armed project starts without a snapshot() call', T, async () => {
+  const clock = fakeClock()
+  const storage = fakeAppStorage()
+  storage.map.set('armed', 2)
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, sources: [src], storage })
+  await w.sec.ready
+  await until(() => w.server.chats.length === 1, 'a chat')
+  assert.equal(storage.map.get('armed'), 1)
+})
+
+test('first run "new": items older than the first snapshot are not judged until they change', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('old', 'r1', clock.now() - 60 * MIN), item('old2', 'r1', clock.now() - 30 * MIN, { read: false })])
+  const w = makeWindow({ clock, sources: [src], model: { firstRun: 'new' } })
+  await w.collect()
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 0)
+  assert.equal(w.last('mail', 'old'), undefined, 'an item not judged gets no annotation')
+  // A new item after the baseline is judged; an old one that changes is judged.
+  src.items.push(item('new', 'r1', clock.now() + 1000))
+  src.items[0] = item('old', 'r2', clock.now() - 60 * MIN)
+  w.set.emit('mail', 'sync', { items: src.items, state: 'ok' })
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.equal(w.server.chats.length, 2)
+  assert.deepEqual(w.labels('mail', 'new'), ['sec:today'])
+  assert.deepEqual(w.labels('mail', 'old'), ['sec:today'])
+  assert.equal(w.last('mail', 'old2'), undefined)
+  // The baseline is stored per project and source.
+  assert.ok([...w.appStorage.map.keys()].some((k) => k.startsWith('b:')))
+})
+
+test('first run "unread3d": unread items of the last 3 days before the baseline are judged too', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('u', 'r1', clock.now() - 2 * 86400000, { read: false }), item('r', 'r1', clock.now() - 2 * 86400000, { read: true }), item('o', 'r1', clock.now() - 4 * 86400000, { read: false })])
+  const w = makeWindow({ clock, sources: [src], model: { firstRun: 'unread3d' } })
+  await w.collect()
+  await until(() => w.server.chats.length === 1, 'one chat')
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'u'), ['sec:today'])
+})
+
+test('a new rev mid-request: the old answer is neither cached nor emitted; the new rev is judged', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  let release
+  server.chat = (body, n) => (n === 0 ? new Promise((r) => (release = () => r(chatAnswer(verdict({ summary: 'old rev' }))))) : chatAnswer(verdict({ summary: 'new rev' })))
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await until(() => release, 'the first request')
+  src.items[0] = item('a', 'r2', clock.now())
+  w.set.emit('mail', 'item', src.items[0])
+  await turns(50)
+  release()
+  await clock.advance(3000)
+  await until(() => w.last('mail', 'a') && w.last('mail', 'a').line === 'new rev', 'the new rev judged')
+  assert.ok(!w.annotations().some((a) => a.line === 'old rev'), 'the old answer was never emitted')
+  const rec = await w.sec.store.getItem('mail', 'a')
+  assert.ok(rec.verdicts.every((v) => v.rev === 'r2'), 'only the new rev is cached')
+  assert.equal(w.last('mail', 'a').rev, 'r2')
+})
+
+test('a new rev after a verdict: the old one stands in (stale) at most 60 s, then pending', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = (body, n) => (n === 0 ? chatAnswer(verdict({ group: 'filed', keep: 'fyi' })) : { hang: true })
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await until(() => w.labels('mail', 'a')[0] === 'sec:fyi', 'a verdict')
+  src.items[0] = item('a', 'r2', clock.now())
+  w.set.emit('mail', 'item', src.items[0])
+  await until(() => w.labels('mail', 'a').includes('sec:stale'), 'stale')
+  const stale = w.last('mail', 'a')
+  assert.equal(stale.rev, 'r2')
+  assert.equal(stale.labels[0], 'sec:fyi', 'never the special group')
+  assert.ok(stale.line)
+  await clock.advance(61000)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+})
+
+test('model down: items stay pending, then are judged once it answers', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  let up = false
+  server.health = () => (up ? { status: 200, json: { data: [] } } : { network: true })
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await clock.advance(10000)
+  assert.equal(server.chats.length, 0)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+  assert.equal(src.contentCalls.length, 0, 'no content read while the model is down')
+  up = true
+  await clock.advance(5 * MIN)
+  await until(() => w.labels('mail', 'a')[0] === 'sec:today', 'judged')
+  const s = await w.sec.status()
+  assert.equal(s.engine.model.state, 'ready')
+})
+
+test('an answer that never validates: retried at 1, 5 and 30 minutes, then failed with a note, in app storage', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = () => chatAnswer('not json at all')
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await until(() => server.chats.length === 1, 'first try')
+  await clock.advance(MIN + 3000)
+  assert.equal(server.chats.length, 2)
+  await clock.advance(5 * MIN + 3000)
+  assert.equal(server.chats.length, 3)
+  await clock.advance(30 * MIN + 3000)
+  assert.equal(server.chats.length, 4)
+  await clock.advance(60 * MIN)
+  assert.equal(server.chats.length, 4, 'no fifth try')
+  const last = w.last('mail', 'a')
+  assert.deepEqual(last.labels, ['sec:pending'])
+  assert.equal(last.line, 'model answer unusable')
+  const rec = await w.sec.store.getItem('mail', 'a')
+  assert.equal(rec.failed.rev, 'r1')
+  assert.equal(rec.verdicts.length, 0, 'nothing cached as a verdict')
+  // Another window skips it from the mark.
+  const w2 = makeWindow({ clock, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 100 * MIN)])], appStorage: w.appStorage, server })
+  await w2.collect()
+  await clock.advance(5000)
+  assert.equal(server.chats.length, 4)
+  assert.equal(w2.last('mail', 'a').line, 'model answer unusable')
+})
+
+test('two windows: one request per item, the second takes the cached verdict', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const items = [item('a', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - 2 * MIN), item('c', 'r1', clock.now() - 3 * MIN)]
+  const w1 = makeWindow({ clock, sources: [fakeSource('mail', items)], appStorage, server })
+  const w2 = makeWindow({ clock, sources: [fakeSource('mail', items)], appStorage, server })
+  await Promise.all([w1.collect(), w2.collect()])
+  for (let i = 0; i < 20; i++) await clock.advance(5000)
+  for (const id of ['a', 'b', 'c']) {
+    assert.deepEqual(w1.labels('mail', id), ['sec:today'])
+    assert.deepEqual(w2.labels('mail', id), ['sec:today'])
+  }
+  assert.equal(server.chats.length, 3)
+})
+
+test('queue order: unread first, then newest', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('readNew', 'r1', clock.now() - MIN, { read: true }), item('unreadOld', 'r1', clock.now() - 9 * MIN, { read: false }), item('unreadNew', 'r1', clock.now() - 2 * MIN, { read: false })])
+  const w = makeWindow({ clock, sources: [src] })
+  await w.collect()
+  for (let i = 0; i < 5; i++) await clock.advance(3000)
+  assert.deepEqual(src.contentCalls, ['unreadNew', 'unreadOld', 'readNew'])
+})
+
+test('content is paced to one call per source every 2 s', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - 2 * MIN)])
+  const w = makeWindow({ clock, sources: [src] })
+  await w.collect()
+  await turns(200)
+  assert.equal(src.contentCalls.length, 1)
+  await clock.advance(2000)
+  assert.equal(src.contentCalls.length, 2)
+})
+
+test('a gone item is cleared; a source that leaves clears its rows', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - 2 * MIN)])
+  const w = makeWindow({ clock, sources: [src] })
+  await w.collect()
+  await clock.advance(3000)
+  w.set.emit('mail', 'gone', { ids: ['a'] })
+  await turns(50)
+  assert.deepEqual(w.events('cleared').flatMap((c) => c.keys), [{ source: 'mail', id: 'a' }])
+  w.set.remove('mail')
+  await turns(100)
+  assert.deepEqual(w.events('cleared').flatMap((c) => c.keys).map((k) => k.id), ['a', 'b'])
+})
+
+test('a change of the instructions re-judges with the rows kept meanwhile', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, sources: [src] })
+  await w.collect()
+  await until(() => w.labels('mail', 'a')[0] === 'sec:today', 'judged')
+  const before = w.annotations().length
+  const text = (await w.run(['instructions', 'get', '--global'])).stdout.replace('# Groups', '# Groups\n- urgent: anything on fire')
+  const r = await w.run(['instructions', 'set', '-', '--global'], { stdin: text })
+  assert.equal(r.code, 0, r.stderr)
+  await clock.advance(3000)
+  assert.equal(w.server.chats.length, 2)
+  // No pending row between: the old verdict stayed until the new one came.
+  assert.ok(w.annotations().slice(before).every((a) => a.labels[0] !== 'sec:pending'))
+})
+
+test('a timeout holds the window\'s requests', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - 2 * MIN)])
+  const server = fakeServer()
+  server.chat = (b, n) => (n === 0 ? { hang: true } : chatAnswer(verdict()))
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await clock.advance(61000)
+  const s = await w.sec.status()
+  assert.equal(s.engine.counters.timeouts, 1)
+  assert.equal(server.chats.length, 1, 'nothing asked during the hold')
+  await clock.advance(2 * MIN)
+  await until(() => w.labels('mail', 'a')[0] === 'sec:today' && w.labels('mail', 'b')[0] === 'sec:today', 'both judged')
+})
+
+test('a signed-out or capped Claude: runs back off instead of spawning every 2 s', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const claude = fakeClaude()
+  claude.run = () => ({ code: 0, stdout: JSON.stringify({ ...claude.fixture, is_error: true, subtype: 'success', result: 'Not logged in' }) })
+  const w = makeWindow({ clock, sources: [src], claude, model: { provider: 'claude' } })
+  await w.collect()
+  for (let i = 0; i < 60; i++) await clock.advance(10000)
+  assert.ok(claude.runs.length <= 12, `${claude.runs.length} runs in 10 minutes`)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+})
+
+test('a refused key: items stay pending, never marked failed, and are judged once the key works', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  let ok = false
+  server.chat = () => (ok ? chatAnswer(verdict()) : { status: 401, json: { error: 'bad key' } })
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  for (let i = 0; i < 6; i++) await clock.advance(10 * MIN)
+  assert.ok(server.chats.length <= 65, `at most one try a minute (${server.chats.length})`)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+  assert.equal(w.last('mail', 'a').line, undefined)
+  const rec = await w.sec.store.getItem('mail', 'a')
+  assert.ok(!rec || !rec.failed)
+  assert.equal((await w.sec.status()).engine.model.state, 'misconfigured')
+  ok = true
+  await clock.advance(2 * MIN)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
+})
+
+test('a First run reads change takes effect without a restart', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('old', 'r1', clock.now() - 60 * MIN)])
+  const w = makeWindow({ clock, sources: [src], model: { firstRun: 'new' } })
+  await w.collect()
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 0)
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'saveModel', config: { firstRun: 'all' } })
+  await until(() => page.posted.length === 1, 'saved')
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'old'), ['sec:today'])
+})
+
+test('the stale deadline holds from the first stale rev, however often the rev moves', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = (b, n) => (n === 0 ? chatAnswer(verdict()) : { hang: true })
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await until(() => w.labels('mail', 'a')[0] === 'sec:today', 'judged')
+  for (const rev of ['r2', 'r3', 'r4']) {
+    src.items[0] = item('a', rev, clock.now())
+    w.set.emit('mail', 'item', src.items[0])
+    await turns(30)
+    assert.ok(w.labels('mail', 'a').includes('sec:stale'), rev)
+    await clock.advance(25000)
+  }
+  // 75 s after the first stale rev: pending, though the last rev is only 25 s old.
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+})

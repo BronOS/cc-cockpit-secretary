@@ -1,0 +1,346 @@
+'use strict'
+// Secretary's storage. App-wide (`ctx.appStorage`: main owns it, so every window reads what any window wrote) and
+// per project (`ctx.storage`). No item text in any key: keys carry `h(...)`, the first 32 hex of a sha256.
+//
+// App-wide:
+// - `i:<h(source,id)>`: one item's verdicts `{ source, id, verdicts[≤5], firstAt {rev: ms}[≤5], failed?, self?, read,
+//   jira[≤3], ax[≤20], seen }`. A verdict is `{ rev, basis, at, group, keep, score, summary, why, due, actions, by }`;
+//   only the newest keeps its text (summary, why, due): five full verdicts of 5,000 items would pass the 16 MiB a
+//   plugin may hold. Written get-then-set: two windows racing cost a re-judge, never a wrong verdict (both write an
+//   answer for the same rev and basis). Checked on read against the (source, id) it was read for.
+// - `s:<h(address)>` per sender: counts per group; `k:<h(jiraKey)>`: the items seen naming that key (history).
+// - `cl:<h(source,id,rev,basis)>:<minute>`: the judging claim, bronos.fm's: the atomic `increment` answering 1 makes it
+//   this window's for that minute and the two after; a storage failure lets the work go on (a duplicate request to
+//   the model at worst).
+// - `b:<h(projectDir,source)>`: when the source's first snapshot reached this project's Secretary (first-run reads).
+// - `ins`, `ins:v:<n>`, `ins:n`: the global instructions, their last 20 versions, the version counter.
+// - `model`: the provider settings (written only by the settings page's handler).
+// Per project: `ins`, `ins:v:<n>`, `ins:n` (the project's added text), `log` (the last 200 decisions).
+//
+// Pruning (at start and every 200 writes of this window): claims older than 10 minutes; items not seen for 30 days,
+// then the oldest past 5,000; senders and keys older than 30 days, then the oldest past 2,000 each.
+
+const { h, isObj, own, realClock, why } = require('./util')
+
+const KEEP = Object.freeze({ items: 5000, senders: 2000, keys: 2000, verdicts: 5, revs: 5, versions: 20, log: 200, jira: 3, keyItems: 10 })
+const DAY = 86400000
+const LIFETIME = 30 * DAY
+const PRUNE_EVERY = 200
+const CLAIM_MS = 60000
+const CLAIM_STALE_MIN = 10
+const TEXT_FIELDS = ['summary', 'why', 'due']
+
+const itemKey = (source, id) => `i:${h(source, id)}`
+const senderKey = (address) => `s:${h(String(address).toLowerCase())}`
+const jiraKey = (key) => `k:${h(String(key).toUpperCase())}`
+const claimBase = (source, id, rev, basis) => `cl:${h(source, id, rev, basis)}:`
+const baselineKey = (projectDir, source) => `b:${h(projectDir, source)}`
+
+const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '')
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+/** A stored verdict, checked; null when its key parts are missing. */
+function verdictOf(raw) {
+  if (!isObj(raw) || typeof own(raw, 'rev') !== 'string' || typeof own(raw, 'basis') !== 'string' || typeof own(raw, 'group') !== 'string') return null
+  return {
+    rev: own(raw, 'rev'),
+    basis: own(raw, 'basis'),
+    at: num(own(raw, 'at')),
+    group: str(own(raw, 'group'), 32),
+    keep: typeof own(raw, 'keep') === 'string' ? str(own(raw, 'keep'), 32) : null,
+    score: Math.min(100, Math.max(0, Math.round(num(own(raw, 'score'))))),
+    summary: str(own(raw, 'summary'), 200),
+    why: str(own(raw, 'why'), 160),
+    due: str(own(raw, 'due'), 80),
+    actions: Array.isArray(own(raw, 'actions')) ? own(raw, 'actions').filter((a) => typeof a === 'string').slice(0, 4) : [],
+    by: own(raw, 'by') === 'person' ? 'person' : 'model',
+    // Judged from title and preview because the source's full item kept failing (only for a content source).
+    ...(own(raw, 'fallback') === true ? { fallback: true } : {}),
+    ...(typeof own(raw, 'ms') === 'number' ? { ms: own(raw, 'ms') } : {}),
+  }
+}
+
+/** A stored item record checked against the (source, id) it was read for; null when it is not that item's. */
+function recordOf(raw, source, id) {
+  if (!isObj(raw) || own(raw, 'source') !== source || own(raw, 'id') !== id) return null
+  const firstAt = {}
+  const fa = own(raw, 'firstAt')
+  if (isObj(fa)) for (const [rev, at] of Object.entries(fa).slice(0, KEEP.revs)) if (typeof at === 'number') firstAt[rev] = at
+  const failed = own(raw, 'failed')
+  return {
+    source,
+    id,
+    verdicts: Array.isArray(own(raw, 'verdicts')) ? own(raw, 'verdicts').map(verdictOf).filter(Boolean).slice(0, KEEP.verdicts) : [],
+    firstAt,
+    failed: isObj(failed) && typeof failed.rev === 'string' && typeof failed.basis === 'string' ? { rev: failed.rev, basis: failed.basis, at: num(failed.at) } : null,
+    read: own(raw, 'read') === true,
+    jira: Array.isArray(own(raw, 'jira')) ? own(raw, 'jira').filter((k) => typeof k === 'string').slice(0, KEEP.jira) : [],
+    ax: Array.isArray(own(raw, 'ax')) ? own(raw, 'ax').filter((k) => typeof k === 'string').slice(0, 20) : [],
+    seen: num(own(raw, 'seen')),
+  }
+}
+
+/** `app`: ctx.appStorage; `project`: ctx.storage (or null); `opts`: `clock`, `log`. */
+function createStore(app, project, opts = {}) {
+  const clock = opts.clock || realClock
+  const log = opts.log || { warn() {} }
+  let writes = 0
+  let pruning = null
+  const mine = new Map() // claim base -> the minute this window took it in
+
+  const counted = () => {
+    if (++writes % PRUNE_EVERY === 0) void prune()
+  }
+
+  async function getItem(source, id) {
+    try {
+      return recordOf(await app.get(itemKey(source, id)), source, id)
+    } catch (e) {
+      log.warn(`store: get: ${why(e)}`)
+      return null
+    }
+  }
+
+  /** The verdict for (rev, basis) in a record, or null. */
+  const verdictFor = (rec, rev, basis) => (rec ? rec.verdicts.find((v) => v.rev === rev && v.basis === basis) || null : null)
+
+  /**
+   * Write `v` for (source, id). `still()`, when given, is asked right before the write: false skips it (the item
+   * moved on meanwhile). `extra`: `{ read, jira }` to keep on the record. Returns the record written, or null.
+   */
+  async function putVerdict(source, id, v, still, extra = {}) {
+    const key = itemKey(source, id)
+    const now = clock.now()
+    const rec = (await getItem(source, id)) || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: now }
+    if (still && !still()) return null
+    const clean = verdictOf(v)
+    if (!clean) return null
+    const others = rec.verdicts.filter((x) => !(x.rev === clean.rev && x.basis === clean.basis))
+    const verdicts = [clean, ...others].slice(0, KEEP.verdicts).map((x, i) => (i === 0 ? x : stripText(x)))
+    const firstAt = { ...rec.firstAt }
+    if (firstAt[clean.rev] === undefined) firstAt[clean.rev] = clean.at || now
+    const revs = Object.entries(firstAt).sort((a, b) => b[1] - a[1]).slice(0, KEEP.revs)
+    const out = {
+      source,
+      id,
+      verdicts,
+      firstAt: Object.fromEntries(revs),
+      ...(rec.failed && !(rec.failed.rev === clean.rev && rec.failed.basis === clean.basis) ? { failed: rec.failed } : {}),
+      read: extra.read === undefined ? rec.read : extra.read === true,
+      jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
+      ax: rec.ax,
+      seen: now,
+    }
+    await app.set(key, out)
+    counted()
+    return recordOf(out, source, id)
+  }
+
+  /** Mark (rev, basis) as given up on (answers never validated): other windows skip it until a new rev or basis. */
+  async function markFailed(source, id, rev, basis) {
+    const rec = (await getItem(source, id)) || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: clock.now() }
+    await app.set(itemKey(source, id), { ...rec, failed: { rev, basis, at: clock.now() }, seen: clock.now() })
+    counted()
+  }
+
+  /** Refresh `seen` (at most once a day per item) for an item still in a feed. */
+  async function touch(source, id, rec) {
+    const now = clock.now()
+    if (!rec || now - rec.seen < DAY) return
+    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, seen: now }).catch(() => {})
+  }
+
+  async function noteSender(address, group) {
+    if (typeof address !== 'string' || !address) return
+    const key = senderKey(address)
+    try {
+      const raw = await app.get(key)
+      const counts = isObj(raw) && isObj(raw.counts) ? { ...raw.counts } : {}
+      counts[group] = num(counts[group]) + 1
+      await app.set(key, { counts: Object.fromEntries(Object.entries(counts).slice(0, 25)), at: clock.now() })
+      counted()
+    } catch (e) {
+      log.warn(`store: sender: ${why(e)}`)
+    }
+  }
+
+  async function noteJira(jkey, source, id) {
+    const key = jiraKey(jkey)
+    try {
+      const raw = await app.get(key)
+      const items = isObj(raw) && Array.isArray(raw.items) ? raw.items.filter((x) => isObj(x) && !(x.source === source && x.id === id)) : []
+      await app.set(key, { items: [{ source, id, at: clock.now() }, ...items].slice(0, KEEP.keyItems) })
+      counted()
+    } catch (e) {
+      log.warn(`store: jira key: ${why(e)}`)
+    }
+  }
+
+  // ---- claims (bronos.fm's) ----
+
+  async function claim(source, id, rev, basis) {
+    const base = claimBase(source, id, rev, basis)
+    const minute = Math.floor(clock.now() / CLAIM_MS)
+    const held = mine.get(base)
+    if (held !== undefined && minute - held <= 2) return true
+    try {
+      // Someone took it in one of the last two minutes and it is not ours: still theirs. Read before the
+      // increment, so a lost attempt leaves no key that would block a later attempt.
+      for (const m of [minute - 1, minute - 2]) if ((await app.get(`${base}${m}`)) !== undefined) return false
+      const n = await app.increment(`${base}${minute}`)
+      if (n !== 1) return false
+      mine.set(base, minute)
+      return true
+    } catch (e) {
+      log.warn(`store: claim: ${why(e)}`)
+      return true
+    }
+  }
+
+  async function release(source, id, rev, basis) {
+    const base = claimBase(source, id, rev, basis)
+    const minute = mine.get(base)
+    if (minute === undefined) return
+    mine.delete(base)
+    await Promise.all([app.delete(`${base}${minute}`), app.delete(`${base}${minute + 1}`)]).catch(() => {})
+  }
+
+  // ---- first-run baseline ----
+
+  /** When the source's first snapshot reached this project's Secretary: the stored time, else `now` stored now. */
+  async function baseline(projectDir, source) {
+    const key = baselineKey(projectDir, source)
+    try {
+      const raw = await app.get(key)
+      if (isObj(raw) && typeof raw.at === 'number') return raw.at
+      const at = clock.now()
+      await app.set(key, { at })
+      return at
+    } catch (e) {
+      log.warn(`store: baseline: ${why(e)}`)
+      return null
+    }
+  }
+
+  // ---- instructions ----
+
+  const level = (lv) => (lv === 'project' ? project : app)
+
+  /** `{ text, at }` of a level, or null when none was saved. */
+  async function getIns(lv) {
+    const s = level(lv)
+    if (!s) return null
+    const raw = await s.get('ins')
+    return isObj(raw) && typeof raw.text === 'string' ? { text: raw.text, at: num(raw.at) } : null
+  }
+
+  async function nextVersion(s) {
+    if (typeof s.increment === 'function') return s.increment('ins:n')
+    const n = num(await s.get('ins:n')) + 1
+    await s.set('ins:n', n)
+    return n
+  }
+
+  /** Store a level's text (already validated) and a version; drop versions past 20. Returns the version number. */
+  async function setIns(lv, text) {
+    const s = level(lv)
+    if (!s) throw new Error('no project storage')
+    const at = clock.now()
+    const n = await nextVersion(s)
+    await s.set(`ins:v:${n}`, { text, at })
+    await s.set('ins', { text, at, v: n })
+    if (n > KEEP.versions) await s.delete(`ins:v:${n - KEEP.versions}`).catch(() => {})
+    return n
+  }
+
+  /** The kept versions of a level, newest first: `{ n, at, bytes }`. */
+  async function versions(lv) {
+    const s = level(lv)
+    if (!s) return []
+    const top = num(await s.get('ins:n'))
+    const out = []
+    for (let n = top; n > Math.max(0, top - KEEP.versions); n--) {
+      const raw = await s.get(`ins:v:${n}`)
+      if (isObj(raw) && typeof raw.text === 'string') out.push({ n, at: num(raw.at), bytes: Buffer.byteLength(raw.text) })
+    }
+    return out
+  }
+
+  async function version(lv, n) {
+    const s = level(lv)
+    if (!s || !Number.isInteger(n) || n < 1) return null
+    const raw = await s.get(`ins:v:${n}`)
+    return isObj(raw) && typeof raw.text === 'string' ? { text: raw.text, at: num(raw.at) } : null
+  }
+
+  // ---- the model settings (written by the page's handler only) ----
+
+  const getModel = () => app.get('model').catch(() => undefined)
+  const setModel = (v) => app.set('model', v)
+
+  // ---- the project's decision log ----
+
+  async function appendLog(entries) {
+    if (!project || !entries.length) return
+    const raw = await project.get('log').catch(() => undefined)
+    const list = Array.isArray(raw) ? raw : []
+    await project.set('log', [...list, ...entries].slice(-KEEP.log))
+  }
+  const readLog = async () => {
+    if (!project) return []
+    const raw = await project.get('log').catch(() => undefined)
+    return Array.isArray(raw) ? raw.filter(isObj) : []
+  }
+
+  // ---- pruning ----
+
+  function prune() {
+    if (pruning) return pruning
+    pruning = (async () => {
+      try {
+        const keys = await app.keys()
+        const now = clock.now()
+        const minute = Math.floor(now / CLAIM_MS)
+        const groups = { i: [], s: [], k: [] }
+        for (const k of keys) {
+          if (k.startsWith('cl:')) {
+            const m = Number(k.slice(k.lastIndexOf(':') + 1))
+            if (!Number.isFinite(m) || minute - m > CLAIM_STALE_MIN) await app.delete(k).catch(() => {})
+          } else if (k.startsWith('i:')) groups.i.push(k)
+          else if (k.startsWith('s:')) groups.s.push(k)
+          else if (k.startsWith('k:')) groups.k.push(k)
+        }
+        const sweep = async (list, cap, ageOf) => {
+          const dated = []
+          for (const k of list) {
+            const v = await app.get(k).catch(() => undefined)
+            const at = ageOf(v)
+            if (now - at > LIFETIME) await app.delete(k).catch(() => {})
+            else dated.push([k, at])
+          }
+          dated.sort((a, b) => b[1] - a[1])
+          for (const [k] of dated.slice(cap)) await app.delete(k).catch(() => {})
+        }
+        await sweep(groups.i, KEEP.items, (v) => (isObj(v) ? num(v.seen) : 0))
+        await sweep(groups.s, KEEP.senders, (v) => (isObj(v) ? num(v.at) : 0))
+        await sweep(groups.k, KEEP.keys, (v) => (isObj(v) && Array.isArray(v.items) && v.items[0] ? num(v.items[0].at) : 0))
+      } catch (e) {
+        log.warn(`store: prune: ${why(e)}`)
+      } finally {
+        pruning = null
+      }
+    })()
+    return pruning
+  }
+
+  return { getItem, verdictFor, putVerdict, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
+}
+
+/** A verdict without its text (only the newest one keeps it). */
+function stripText(v) {
+  const out = { ...v }
+  for (const f of TEXT_FIELDS) delete out[f]
+  return out
+}
+
+module.exports = { createStore, recordOf, verdictOf, itemKey, senderKey, jiraKey, claimBase, baselineKey, KEEP, LIFETIME, CLAIM_MS, PRUNE_EVERY }

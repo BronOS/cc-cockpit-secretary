@@ -1,0 +1,70 @@
+{
+  "id": "chatcmpl-7ed86207ab742c2b4173f8525a08188e",
+  "object": "chat.completion",
+  "created": 1796945152,
+  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"group\": \"filed\", \"keep\": \"now\", \"score\": 0, \"actions\": [\"markRead\"], \"summary\": \"Jira automation: CP-123 moved from Ready to test to Done (assignee Priya).\", \"reason\": \"Automated Jira status-change notification; no action needed.\"\n  ,\"due_text\": \"\"}"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 274,
+    "completion_tokens": 79,
+    "total_tokens": 353,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "prefix_tokens": 0,
+      "state_source": null,
+      "lost_state": false,
+      "reuse_end": "nothing_matched",
+      "reuse_end_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  },
+  "metrics": {
+    "prefill": {
+      "tokens": 274
+    },
+    "decode": {
+      "tokens": 78
+    },
+    "request_latency": {
+      "start_to_first_token_ms": 314.202,
+      "first_token_to_done_ms": 702.58,
+      "wall_ms": 1024.282,
+      "ttft_ms": 321.7019999999999,
+      "queue_to_start_ms": 7.499999999999886,
+      "stream_tokens_per_second": 111.0193856927325
+    },
+    "cache": {
+      "status": "miss",
+      "matched_tokens": 0,
+      "deduplicated_tokens": 0,
+      "lane": 1
+    },
+    "speculation": {
+      "drafted_tokens": 173,
+      "accepted_draft_tokens": 47,
+      "cycles": 31
+    }
+  },
+  "timings": {
+    "prompt_n": 274,
+    "prompt_ms": 314.202,
+    "prompt_per_second": 872.0504643509589,
+    "predicted_n": 79,
+    "predicted_ms": 702.58,
+    "predicted_per_second": 111.0193856927325,
+    "cache_n": 0,
+    "draft_n": 173,
+    "draft_n_accepted": 47
+  }
+}

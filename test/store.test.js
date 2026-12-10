@@ -1,0 +1,167 @@
+'use strict'
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const T = { timeout: 5000 }
+const { createStore, recordOf, itemKey } = require('../dist/lib/store')
+const { fakeAppStorage, fakeClock } = require('./helpers')
+
+const v = (rev, basis, extra = {}) => ({ rev, basis, at: 1, group: 'now', keep: 'now', score: 5, summary: 's', why: 'w', due: '', actions: [], by: 'model', ...extra })
+
+test('verdicts: at most 5, the text only on the newest, checked against the item it was read for', T, async () => {
+  const app = fakeAppStorage()
+  const s = createStore(app, null, { clock: fakeClock() })
+  for (let i = 0; i < 7; i++) await s.putVerdict('mail', 'a', v(`r${i}`, 'b'))
+  const rec = await s.getItem('mail', 'a')
+  assert.equal(rec.verdicts.length, 5)
+  assert.equal(rec.verdicts[0].rev, 'r6')
+  assert.equal(rec.verdicts[0].summary, 's')
+  assert.ok(rec.verdicts.slice(1).every((x) => x.summary === ''))
+  assert.ok(Object.keys(rec.firstAt).length <= 5)
+  // A record under another item's key is not that item's.
+  app.map.set(itemKey('mail', 'b'), app.map.get(itemKey('mail', 'a')))
+  assert.equal(await s.getItem('mail', 'b'), null)
+  assert.equal(recordOf({ source: 'x', id: 'y' }, 'x', 'z'), null)
+})
+
+test('a write is skipped when the item moved on meanwhile', T, async () => {
+  const s = createStore(fakeAppStorage(), null, { clock: fakeClock() })
+  assert.equal(await s.putVerdict('mail', 'a', v('r1', 'b'), () => false), null)
+  assert.equal(await s.getItem('mail', 'a'), null)
+})
+
+test('failed marks hold for their (rev, basis) and a verdict for it clears them', T, async () => {
+  const s = createStore(fakeAppStorage(), null, { clock: fakeClock() })
+  await s.markFailed('mail', 'a', 'r1', 'b')
+  assert.deepEqual((await s.getItem('mail', 'a')).failed.rev, 'r1')
+  await s.putVerdict('mail', 'a', v('r1', 'b'))
+  assert.equal((await s.getItem('mail', 'a')).failed, null)
+})
+
+test('claims: one window wins a minute; a lost race leaves nothing behind; a release frees it', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const a = createStore(app, null, { clock })
+  const b = createStore(app, null, { clock })
+  // Both ask at once: the increment decides.
+  const [ra, rb] = await Promise.all([a.claim('mail', 'x', 'r1', 'B'), b.claim('mail', 'x', 'r1', 'B')])
+  assert.deepEqual([ra, rb].sort(), [false, true])
+  const winner = ra ? a : b
+  const loser = ra ? b : a
+  // The winner keeps it for its minute and the next two; the loser keeps losing.
+  await clock.advance(60000)
+  assert.equal(await winner.claim('mail', 'x', 'r1', 'B'), true)
+  assert.equal(await loser.claim('mail', 'x', 'r1', 'B'), false)
+  // After the winner's three minutes, anyone may take it.
+  await clock.advance(3 * 60000)
+  assert.equal(await loser.claim('mail', 'x', 'r1', 'B'), true)
+  await loser.release('mail', 'x', 'r1', 'B')
+  assert.equal(await winner.claim('mail', 'x', 'r1', 'B'), true)
+  // Another rev or basis is another claim.
+  assert.equal(await loser.claim('mail', 'x', 'r2', 'B'), true)
+})
+
+test('a storage failure lets the claim go on', T, async () => {
+  const app = fakeAppStorage()
+  app.fail = (op) => op === 'increment'
+  assert.equal(await createStore(app, null, { clock: fakeClock() }).claim('m', 'x', 'r', 'b'), true)
+})
+
+test('the baseline is stored once per project and source', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const s = createStore(app, null, { clock })
+  const t = await s.baseline('/p', 'mail')
+  await clock.advance(60000)
+  assert.equal(await s.baseline('/p', 'mail'), t)
+  assert.notEqual(await s.baseline('/q', 'mail'), t)
+})
+
+test('instruction versions: numbered, the last 20 kept, per level', T, async () => {
+  const app = fakeAppStorage()
+  const proj = fakeAppStorage()
+  const s = createStore(app, proj, { clock: fakeClock() })
+  for (let i = 1; i <= 22; i++) await s.setIns('global', `text ${i}`)
+  await s.setIns('project', 'p')
+  const vs = await s.versions('global')
+  assert.equal(vs.length, 20)
+  assert.equal(vs[0].n, 22)
+  assert.equal((await s.version('global', 22)).text, 'text 22')
+  assert.equal(await s.version('global', 1), null)
+  assert.equal((await s.getIns('global')).text, 'text 22')
+  assert.equal((await s.getIns('project')).text, 'p')
+  assert.equal((await s.versions('project')).length, 1)
+})
+
+test('prune: old claims, items past 30 days and past 5,000 go', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const s = createStore(app, null, { clock })
+  const minute = Math.floor(clock.now() / 60000)
+  app.map.set(`cl:abc:${minute - 20}`, 1)
+  app.map.set(`cl:abc:${minute}`, 1)
+  app.map.set('i:old', { source: 'm', id: 'o', seen: clock.now() - 31 * 86400000 })
+  app.map.set('i:new', { source: 'm', id: 'n', seen: clock.now() })
+  app.map.set('model', { provider: 'other' })
+  await s.prune()
+  assert.deepEqual([...app.map.keys()].sort(), [`cl:abc:${minute}`, 'i:new', 'model'])
+})
+
+test('the log keeps the last 200', T, async () => {
+  const s = createStore(fakeAppStorage(), fakeAppStorage(), { clock: fakeClock() })
+  await s.appendLog(Array.from({ length: 150 }, (_, i) => ({ i })))
+  await s.appendLog(Array.from({ length: 100 }, (_, i) => ({ i: 150 + i })))
+  const log = await s.readLog()
+  assert.equal(log.length, 200)
+  assert.equal(log[199].i, 249)
+})
+
+/** An appStorage whose calls can be held: `hold(op, key)` returns a release; held calls wait until it is called. */
+function gated(app) {
+  const holds = []
+  const wrap = (op) => async (...a) => {
+    const h = holds.find((x) => x.op === op && a[0].startsWith(x.prefix) && !x.done)
+    if (h) await h.wait
+    return app[op](...a)
+  }
+  return {
+    store: { ...app, get: wrap('get'), increment: wrap('increment') },
+    hold(op, prefix) {
+      let release
+      const h = { op, prefix, done: false, wait: new Promise((r) => (release = r)) }
+      holds.push(h)
+      return () => {
+        h.done = true
+        release()
+      }
+    },
+  }
+}
+
+test('claims: a window that read before another incremented still loses at the increment', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const g = gated(app)
+  const a = createStore(g.store, null, { clock })
+  const b = createStore(app, null, { clock })
+  const release = g.hold('increment', 'cl:')
+  const pa = a.claim('mail', 'x', 'r1', 'B') // reads, then waits at its increment
+  await new Promise((r) => setImmediate(r))
+  assert.equal(await b.claim('mail', 'x', 'r1', 'B'), true)
+  release()
+  assert.equal(await pa, false)
+})
+
+test('claims across a minute boundary: both may win (accepted: one duplicate request, the cache write is the same)', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock(Date.UTC(2026, 11, 10, 12, 0, 59, 500))
+  const g = gated(app)
+  const a = createStore(g.store, null, { clock })
+  const b = createStore(app, null, { clock })
+  const release = g.hold('increment', 'cl:')
+  const pa = a.claim('mail', 'x', 'r1', 'B') // read minute m-1 and m-2 empty, increments minute m later
+  await new Promise((r) => setImmediate(r))
+  await clock.advance(1000) // now minute m+1: b reads m and m-1 (both still empty)
+  assert.equal(await b.claim('mail', 'x', 'r1', 'B'), true)
+  release()
+  assert.equal(await pa, true)
+})

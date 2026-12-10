@@ -1,0 +1,734 @@
+'use strict'
+// The work of one window: which feed items Secretary judges, one model request at a time, and the annotations.
+//
+// Items come from the feed store (sources.js, Inbox's own checks, over `useAll('inbox-feed')`). After any change of
+// a source, `reconcile(pluginId)` compares its items with what this window holds.
+//
+// - Armed: nothing is read through `content` and nothing is asked of the model until a collector has called the
+//   annotate `snapshot()` (or an earlier life of this plugin in this project saw one: plugin.js). No Inbox, no work.
+// - First run reads (a page setting): per project and source, `b:` is when the source's first snapshot reached this
+//   project's Secretary. `new` (the default) judges only items whose time is after it, or whose rev changes while
+//   this window watches; `unread3d` also unread items no older than 3 days before it; `all` everything. An item not
+//   judged gets no annotation: Inbox places it by its own rules.
+// - Basis: what a verdict was made from, `h(instructions in force, provider and model, PROMPT_VERSION)` plus
+//   `:content` or `:preview`. An item needs work when no verdict exists for its rev and basis. A change of the
+//   instructions or the model re-judges every item, the rows keeping their old verdict meanwhile (only re-placed).
+// - The queue is worked unread first, then newest; an item whose rev moved while it was being judged goes to the
+//   front. One entry at a time: (1) the app-wide cache (another window, an earlier run); (2) with the model ready,
+//   the claim, the cache once more, the full item (`content`, paced to one call per source every 2 s: a source
+//   answers at most 30 a minute), one request; (3) the answer checked.
+// - An answer that is not usable (not JSON, an unknown group, a score that is no integer, Claude's error) is retried
+//   at 1, 5 and 30 minutes, then marked failed for that rev and basis in app storage: other windows skip it, and the
+//   row says "not judged yet" until a new rev or basis. A model that is down or misconfigured leaves every item
+//   pending and is asked again on its backoff; a request that times out holds this window's requests 1, 2, then 5
+//   minutes (a busy local server queues one generation at a time).
+// - A new rev while an older verdict is shown: the old verdict stands in (`sec:stale`, never the special group) at
+//   most 60 s while the model is healthy, then the row is pending. An answer for a rev that moved on is neither
+//   cached nor emitted.
+// - Trial mode is always on in this slice: nothing is acted on; the picks show as would-do labels and in the log.
+// Logs carry counts and fixed words only, never item text, a title or an answer.
+
+const { annotationOf } = require('./annotate')
+const { schemaOf, checkAnswer } = require('./answer')
+const { contentOf } = require('./content')
+const { offerOf } = require('./offer')
+const { PROMPT_VERSION, CHARS_PER_TOKEN, systemOf, userOf, freshTags, zone } = require('./prompt')
+const { dayOf, h, keyOf, realClock, why, withTimeout } = require('./util')
+
+const RETRY_MS = Object.freeze([60000, 5 * 60000, 30 * 60000])
+const CONTENT_MS = 25000
+const CONTENT_GAP_MS = 2000
+const SOURCE_NULLS = 3
+const SOURCE_BACKOFF_MS = 5 * 60000
+const HOLD_MS = Object.freeze([60000, 2 * 60000, 5 * 60000])
+const LOSER_WAIT_MS = 15000
+const STALE_MS = 60000
+const MISCONFIGURED_RECHECK_MS = 60000
+const UNREAD_WINDOW_MS = 3 * 86400000
+const CLEARED_MAX = 500
+const MAX_ANNOTATIONS = 5000
+const LOG_FLUSH_MS = 2000
+const MS_KEEP = 50
+// HTTP answers to a chat that say the setup is wrong (key, payment, path, the model name), not the item.
+const SETUP_CODES = new Set([401, 402, 403, 404])
+
+/**
+ * `deps`: `sources` (getter: the feed store), `store`, `model` (model.js), `emit(event, data)` (inbox-annotate),
+ * `instructions()` → the merged instructions (`merge()`'s result), `modelKey()` → a string naming provider and
+ * model, `firstRun()` → 'new' | 'unread3d' | 'all', `projectDir`, `clock`, `log`, `rand` (tag hex, tests).
+ */
+function createEngine(deps) {
+  const clock = deps.clock || realClock
+  const log = deps.log || { info() {}, warn() {} }
+  const sources = () => (typeof deps.sources === 'function' ? deps.sources() : deps.sources)
+  /** key -> { source, id, rev, time, read, item, hasContent, kind, label, eligible } */
+  const items = new Map()
+  /** key -> verdict this window holds for the item's current rev (cache or model) */
+  const results = new Map()
+  /** key -> { rev, state: 'pending' | 'judged' | 'stale' | 'failed', verdict?, until? } what was emitted last */
+  const shown = new Map()
+  /** key -> { rev, basis } given up on */
+  const failed = new Map()
+  /** key -> queue entry */
+  const queue = new Map()
+  /** source -> { nulls, notBefore, nextContentAt } */
+  const sourceState = new Map()
+  /** source -> b: time (loaded once per source) */
+  const baselines = new Map()
+  /** key -> the first rev this window saw for the item (a later rev is a change: judged whatever its time) */
+  const firstSeen = new Map()
+  const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
+  const msList = []
+  let today = { day: dayOf(clock.now()), placed: 0, would: 0 }
+  let lastError = null
+  let modelState = { state: 'unknown', reason: '', checkedAt: 0, nextAt: 0 }
+  let holdUntil = 0
+  let holdStreak = 0
+  let collected = false
+  let busy = false
+  let immediate = false
+  let wakeTimer = null
+  let disposed = false
+  let eff = null // the merged instructions in force
+  let basisCore = null
+  const logged = new Set()
+  let pendingLog = []
+  let logTimer = null
+  const staleTimers = new Map()
+
+  const noteError = (category, code) => {
+    lastError = { category, code: code ?? null, at: clock.now() }
+  }
+
+  let emitFailed = false
+  function emit(event, data) {
+    try {
+      deps.emit(event, data)
+    } catch {
+      if (!emitFailed) log.warn(`emit ${event}: failed (later failures are not logged)`)
+      emitFailed = true
+    }
+  }
+
+  // ---- what to judge ----
+
+  /** The instructions in force and the basis they give; recomputed on `rebasis()`. */
+  async function refreshBasis() {
+    eff = await deps.instructions()
+    basisCore = eff && eff.ok ? h(eff.text, deps.modelKey(), PROMPT_VERSION) : null
+  }
+  const basisOf = (kind) => (basisCore ? `${basisCore}:${kind}` : null)
+
+  /** Whether `v` is a verdict this window may show for item `it` now. */
+  function fits(v, it) {
+    if (!v || v.rev !== it.rev) return false
+    if (v.basis === basisOf('content')) return it.hasContent
+    if (v.basis === basisOf('preview')) return !it.hasContent || v.fallback === true
+    return false
+  }
+
+  function eligibleOf(it, b) {
+    const mode = deps.firstRun()
+    if (mode === 'all') return true
+    if (b === null || b === undefined) return false
+    if (it.time > b) return true
+    const first = firstSeen.get(keyOf(it.source, it.id))
+    if (first !== undefined && first !== it.rev) return true
+    if (mode === 'unread3d') return it.read === false && it.time >= b - UNREAD_WINDOW_MS
+    return false
+  }
+
+  // ---- emitting ----
+
+  function show(key, state, v) {
+    const it = items.get(key)
+    if (!it) return
+    const prev = shown.get(key)
+    shown.set(key, { rev: it.rev, state, verdict: v || null })
+    if (state !== 'stale') clearStale(key)
+    const a = annotationOf(it.source, it.id, it.rev, v, state, eff ? eff.special : null)
+    if (prev && prev.rev === it.rev && prev.state === state && JSON.stringify(prev.verdict) === JSON.stringify(v || null)) return
+    emit('annotation', a)
+  }
+
+  function clear(keys) {
+    const list = []
+    for (const key of keys) {
+      if (!shown.has(key)) continue
+      shown.delete(key)
+      clearStale(key)
+      const [source, id] = key.split('\u0000')
+      list.push({ source, id })
+    }
+    for (let i = 0; i < list.length; i += CLEARED_MAX) emit('cleared', { keys: list.slice(i, i + CLEARED_MAX) })
+  }
+
+  function clearStale(key) {
+    const t = staleTimers.get(key)
+    if (t !== undefined) {
+      clock.clearTimeout(t)
+      staleTimers.delete(key)
+    }
+  }
+
+  /** The annotations this window shows now: a snapshot answer. */
+  function current() {
+    const out = []
+    for (const [key, s] of shown) {
+      if (out.length >= MAX_ANNOTATIONS) break
+      const it = items.get(key)
+      if (it && it.rev === s.rev) out.push(annotationOf(it.source, it.id, it.rev, s.verdict, s.state, eff ? eff.special : null))
+    }
+    return out
+  }
+
+  // ---- reconcile ----
+
+  function enqueue(it, front = false) {
+    const key = keyOf(it.source, it.id)
+    const q = queue.get(key)
+    if (q && q.rev === it.rev) {
+      q.time = it.time
+      q.read = it.read
+      if (front) q.front = true
+      return
+    }
+    queue.set(key, { source: it.source, id: it.id, rev: it.rev, time: it.time, read: it.read, attempts: 0, timeouts: 0, notBefore: 0, looked: false, front, fallback: false })
+  }
+
+  function needsWork(key, it) {
+    if (!it.eligible || !basisCore) return false
+    if (fits(results.get(key), it)) return false
+    const f = failed.get(key)
+    if (f && f.rev === it.rev && (f.basis === basisOf('content') || f.basis === basisOf('preview'))) return false
+    return true
+  }
+
+  /** Bring this window in line with one source's items now (any change of the source). */
+  async function reconcile(pluginId) {
+    if (disposed) return
+    const view = sources() ? sources().get(pluginId) : null
+    if (view && view.loaded && !baselines.has(pluginId)) {
+      const b = await deps.store.baseline(deps.projectDir, pluginId)
+      if (disposed) return
+      baselines.set(pluginId, b)
+    }
+    const fresh = new Map()
+    if (view) {
+      const hasContent = view.features.has('content')
+      for (const it of view.items) {
+        const key = keyOf(pluginId, it.id)
+        if (!firstSeen.has(key)) firstSeen.set(key, it.rev)
+        fresh.set(key, { source: pluginId, id: it.id, rev: it.rev, time: it.time, read: it.read, item: it, hasContent, kind: view.desc.kind, label: view.desc.label })
+      }
+    }
+    const gone = []
+    for (const [key, it] of items) {
+      if (it.source !== pluginId || fresh.has(key)) continue
+      // Gone, missing from an ok sync, or the source left: no longer this window's business.
+      items.delete(key)
+      queue.delete(key)
+      results.delete(key)
+      failed.delete(key)
+      firstSeen.delete(key)
+      gone.push(key)
+    }
+    clear(gone)
+    const b = baselines.has(pluginId) ? baselines.get(pluginId) : null
+    for (const [key, it] of fresh) {
+      const before = items.get(key)
+      it.eligible = eligibleOf(it, b) || (before ? before.eligible && before.rev === it.rev : false)
+      items.set(key, it)
+      if (!it.eligible) {
+        queue.delete(key)
+        if (shown.has(key)) clear([key])
+        continue
+      }
+      const r = results.get(key)
+      if (r && r.rev !== it.rev) results.delete(key)
+      const s = shown.get(key)
+      if (s && s.rev !== it.rev) {
+        // A new rev while an older verdict shows: it stands in at most 60 s while the model is healthy.
+        if (s.verdict && (s.state === 'judged' || s.state === 'stale') && modelState.state === 'ready') startStale(key, s.verdict)
+        else show(key, 'pending', null)
+      } else if (!s) show(key, 'pending', null)
+      if (needsWork(key, it)) enqueue(it, !!before && before.rev !== it.rev && wasWorking(key))
+      else queue.delete(key)
+    }
+    wake()
+  }
+
+  const working = new Set()
+  const wasWorking = (key) => working.has(key)
+
+  // The 60 s run from when the row first went stale: a thread whose rev keeps moving must not hold an old verdict
+  // for good, so a later rev keeps the deadline it found.
+  function startStale(key, v) {
+    const running = staleTimers.has(key)
+    show(key, 'stale', v)
+    if (running) return
+    staleTimers.set(
+      key,
+      clock.setTimeout(() => {
+        staleTimers.delete(key)
+        const s = shown.get(key)
+        if (s && s.state === 'stale') show(key, 'pending', null)
+      }, STALE_MS)
+    )
+  }
+
+  /** The model left `ready`: rows standing in with an old verdict go pending now. */
+  function staleToPending() {
+    for (const [key, s] of shown) if (s.state === 'stale') show(key, 'pending', null)
+  }
+
+  // ---- the worker ----
+
+  function wake() {
+    if (disposed || immediate) return
+    immediate = true
+    setImmediate(() => {
+      immediate = false
+      void pump()
+    })
+  }
+
+  function wakeAt(at) {
+    if (wakeTimer !== null) clock.clearTimeout(wakeTimer)
+    wakeTimer = clock.setTimeout(() => {
+      wakeTimer = null
+      wake()
+    }, Math.max(0, at - clock.now()))
+  }
+
+  const better = (a, b) => {
+    // Front first, then unread before read, then newest.
+    if (!!a.front !== !!b.front) return !!a.front
+    const ua = a.read === false
+    const ub = b.read === false
+    if (ua !== ub) return ua
+    return a.time > b.time
+  }
+
+  /** The next entry: a cache look first (no model needed), else a due one when the model may be asked. */
+  function pick() {
+    const now = clock.now()
+    let look = null
+    let best = null
+    let soonest = Infinity
+    const mayAsk = collected && modelState.state === 'ready' && holdUntil <= now
+    for (const q of queue.values()) {
+      if (!q.looked) {
+        if (!look || better(q, look)) look = q
+        continue
+      }
+      if (!collected) continue
+      const st = sourceState.get(q.source)
+      const it = items.get(keyOf(q.source, q.id))
+      const usesContent = !!it && it.hasContent && !q.fallback
+      const due = Math.max(q.notBefore, st && usesContent ? Math.max(st.notBefore || 0, st.nextContentAt || 0) : 0)
+      if (due > now) {
+        soonest = Math.min(soonest, due)
+        continue
+      }
+      if (!mayAsk) continue
+      if (!best || better(q, best)) best = q
+    }
+    if (look) return { q: look, soonest }
+    if (!mayAsk && collected && queue.size && [...queue.values()].some((q) => q.looked)) {
+      soonest = Math.min(soonest, holdUntil > now ? holdUntil : Infinity, modelState.nextAt || Infinity)
+    }
+    return { q: best, soonest }
+  }
+
+  async function pump() {
+    if (busy || disposed) return
+    busy = true
+    try {
+      if (collected && queue.size && modelState.state !== 'ready' && clock.now() >= modelState.nextAt) await checkHealth()
+      for (;;) {
+        if (disposed) return
+        const { q, soonest } = pick()
+        if (!q) {
+          if (soonest !== Infinity) wakeAt(soonest)
+          return
+        }
+        await work(q)
+      }
+    } catch (e) {
+      log.warn(`engine: ${why(e)}`)
+    } finally {
+      busy = false
+    }
+  }
+
+  async function checkHealth() {
+    let r
+    try {
+      r = await deps.model.health()
+    } catch {
+      r = { state: 'down', reason: 'health check failed' }
+    }
+    const was = modelState.state
+    const now = clock.now()
+    const nextAt = r.state === 'ready' ? 0 : r.state === 'misconfigured' ? now + MISCONFIGURED_RECHECK_MS : r.retryAt || now + 2000
+    modelState = { state: r.state, reason: r.reason || '', checkedAt: now, nextAt }
+    if (was === 'ready' && r.state !== 'ready') staleToPending()
+    if (r.state !== 'ready') noteError(r.state)
+  }
+
+  function modelFailed(kind, code) {
+    const now = clock.now()
+    const was = modelState.state
+    const down = kind === 'down'
+    const reason = down ? 'the model stopped answering' : kind === 'http' ? `the server refused the request (${code})` : 'the model is not set up'
+    modelState = { state: down ? 'down' : 'misconfigured', reason, checkedAt: now, nextAt: now + (down ? 2000 : MISCONFIGURED_RECHECK_MS) }
+    if (was === 'ready') staleToPending()
+  }
+
+  /** Drop `q` from the queue only while it is still the item's entry (a newer rev may have replaced it). */
+  const drop = (q) => {
+    const key = keyOf(q.source, q.id)
+    if (queue.get(key) === q) queue.delete(key)
+  }
+
+  const live = (q) => {
+    const it = items.get(keyOf(q.source, q.id))
+    return !!it && it.rev === q.rev && it.eligible && !disposed
+  }
+
+  /** The cache for the queued rev: a hit is shown; a failed mark for this basis ends the item's work for this rev. */
+  async function fromCache(q) {
+    q.looked = true
+    const key = keyOf(q.source, q.id)
+    const rec = await deps.store.getItem(q.source, q.id)
+    if (!live(q)) {
+      drop(q)
+      return true
+    }
+    const it = items.get(key)
+    const v = rec ? rec.verdicts.find((x) => fits(x, it)) : null
+    if (v) {
+      counters.cacheHits++
+      await deps.store.touch(q.source, q.id, rec)
+      apply(key, v, rec)
+      return true
+    }
+    if (rec && rec.failed && rec.failed.rev === q.rev && (rec.failed.basis === basisOf('content') || rec.failed.basis === basisOf('preview'))) {
+      failed.set(key, { rev: rec.failed.rev, basis: rec.failed.basis })
+      drop(q)
+      show(key, 'failed', null)
+      return true
+    }
+    return false
+  }
+
+  /** Show a verdict and log it once. */
+  function apply(key, v) {
+    const it = items.get(key)
+    if (!it || it.rev !== v.rev) return
+    results.set(key, v)
+    const q = queue.get(key)
+    if (q && q.rev === v.rev) queue.delete(key)
+    show(key, 'judged', v)
+    const lk = `${key}\u0000${v.rev}\u0000${v.basis}`
+    if (!logged.has(lk)) {
+      logged.add(lk)
+      const d = dayOf(clock.now())
+      if (d !== today.day) today = { day: d, placed: 0, would: 0 }
+      today.placed++
+      const would = [...(eff && eff.special && v.group === eff.special ? ['file'] : []), ...v.actions]
+      if (would.length) today.would++
+      pendingLog.push({ at: clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would, by: v.by })
+      scheduleLog()
+    }
+  }
+
+  function scheduleLog() {
+    if (logTimer !== null) return
+    logTimer = clock.setTimeout(() => {
+      logTimer = null
+      const batch = pendingLog.splice(0)
+      deps.store.appendLog(batch).catch((e) => log.warn(`log: ${why(e)}`))
+    }, LOG_FLUSH_MS)
+  }
+
+  function retry(q, kind) {
+    const key = keyOf(q.source, q.id)
+    q.attempts++
+    q.back = true
+    if (q.attempts <= RETRY_MS.length) {
+      q.notBefore = clock.now() + RETRY_MS[q.attempts - 1]
+      return
+    }
+    // Spent: marked failed for this rev and basis, so no window asks again until something changes.
+    drop(q)
+    counters.failed++
+    const basis = basisOf(q.kind || 'preview')
+    failed.set(key, { rev: q.rev, basis })
+    show(key, 'failed', null)
+    deps.store.markFailed(q.source, q.id, q.rev, basis).catch((e) => log.warn(`store: failed mark: ${why(e)}`))
+    log.info(`judge: an item gave no usable answer after ${RETRY_MS.length + 1} tries (${kind})`)
+  }
+
+  async function fetchContent(q) {
+    const handle = sources() ? sources().handle(q.source) : null
+    const st = sourceState.get(q.source) || { nulls: 0, notBefore: 0, nextContentAt: 0 }
+    sourceState.set(q.source, st)
+    st.nextContentAt = clock.now() + CONTENT_GAP_MS
+    let answer = null
+    if (handle && typeof handle.content === 'function') {
+      try {
+        answer = await withTimeout(handle.content(q.id), CONTENT_MS, `${q.source} content`, clock)
+      } catch (e) {
+        answer = undefined
+        noteError(e && e.timeout ? 'contentTimeout' : 'content')
+      }
+    }
+    const c = contentOf(answer, q.rev)
+    if (c.ok) {
+      st.nulls = 0
+      return c
+    }
+    counters.contentNulls++
+    if (++st.nulls >= SOURCE_NULLS) {
+      st.nulls = 0
+      st.notBefore = clock.now() + SOURCE_BACKOFF_MS
+    }
+    return null
+  }
+
+  async function work(q) {
+    const key = keyOf(q.source, q.id)
+    if (!live(q)) return void drop(q)
+    if (!q.looked) {
+      if (await fromCache(q)) return
+      return // looked now: picked again once the model may be asked
+    }
+    if (!(await deps.store.claim(q.source, q.id, q.rev, basisCore))) {
+      counters.claimsLost++
+      q.looked = false
+      q.notBefore = clock.now() + LOSER_WAIT_MS
+      // Behind the others: a cache look is due again only after the other window had time to answer.
+      q.front = false
+      return
+    }
+    working.add(key)
+    try {
+      q.looked = false
+      if (await fromCache(q)) return
+      q.looked = true
+      const it = items.get(key)
+      let parts = null
+      let pictures = 0
+      let dropped = 0
+      let kind = 'preview'
+      if (it.hasContent && !q.fallback) {
+        const c = await fetchContent(q)
+        if (!live(q)) return
+        if (!c) {
+          // Content kept failing: after the retries the item is judged from its title and preview.
+          q.contentFails = (q.contentFails || 0) + 1
+          if (q.contentFails > RETRY_MS.length) {
+            q.fallback = true
+            q.notBefore = 0
+          } else q.notBefore = clock.now() + RETRY_MS[q.contentFails - 1]
+          return
+        }
+        kind = 'content'
+        parts = c.parts.length ? c.parts : null
+        pictures = c.pictures
+        dropped = c.dropped
+        if (!parts && !pictures) kind = 'preview'
+      }
+      q.kind = kind
+      const basis = basisOf(kind)
+      const offer = offerOf(it.item, eff)
+      const groups = eff.groups.map((g) => g.id)
+      const sent = { groups, special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
+      const tags = freshTags(deps.rand)
+      const user = userOf({
+        now: clock.now(),
+        tz: zone(),
+        tags,
+        source: { label: it.label, kind: it.kind },
+        item: it.item,
+        parts,
+        pictures,
+        dropped,
+        offer,
+        history: [],
+        lookups: [],
+        budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
+      })
+      counters.requests++
+      const res = await deps.model.judge({ system: systemOf(eff.text), user: user.text, schema: schemaOf(sent) })
+      if (!res.ok) {
+        if (res.kind === 'timeout') {
+          counters.timeouts++
+          noteError('timeout')
+          holdUntil = clock.now() + HOLD_MS[Math.min(holdStreak, HOLD_MS.length - 1)]
+          holdStreak++
+          q.timeouts++
+          if (q.timeouts >= 2 && live(q)) {
+            q.timeouts = 0
+            retry(q, 'timeout')
+          } else q.notBefore = clock.now() + RETRY_MS[0]
+          return
+        }
+        // A refused key, a payment wall or a wrong path is the setup's fault, not the item's: every item stays
+        // pending (checked again in a minute) instead of being marked failed, which no key fix would undo.
+        if (res.kind === 'down' || res.kind === 'refused' || (res.kind === 'http' && SETUP_CODES.has(res.code))) {
+          noteError(res.kind, res.code)
+          modelFailed(res.kind, res.code)
+          return
+        }
+        noteError(res.kind, res.code)
+        counters.invalid++
+        if (live(q)) retry(q, res.kind)
+        return
+      }
+      holdStreak = 0
+      const checked = checkAnswer(res.json, sent)
+      if (!checked.ok) {
+        counters.invalid++
+        noteError(`answer:${checked.why}`)
+        if (live(q)) retry(q, checked.why)
+        return
+      }
+      if (!live(q)) {
+        // The rev moved on while the model answered: the answer is for an item that is no longer there.
+        counters.dropped++
+        return
+      }
+      const a = checked.answer
+      const v = { rev: q.rev, basis, at: clock.now(), group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms: res.ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      counters.verdicts++
+      msList.push(res.ms)
+      if (msList.length > MS_KEEP) msList.shift()
+      const still = () => {
+        const now = items.get(key)
+        return !!now && now.rev === q.rev
+      }
+      try {
+        if (still()) await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true })
+      } catch (e) {
+        noteError('cache')
+        log.warn(`store: put: ${why(e)}`)
+      }
+      if (!still()) {
+        counters.dropped++
+        return
+      }
+      apply(key, v)
+      if (it.item.from && it.item.from.address) void deps.store.noteSender(it.item.from.address, a.group)
+      for (const k of jiraKeysOf(it.item).slice(0, 3)) void deps.store.noteJira(k, q.source, q.id)
+    } finally {
+      working.delete(key)
+      await deps.store.release(q.source, q.id, q.rev, basisCore).catch(() => {})
+    }
+  }
+
+  return {
+    reconcile,
+    /** Every source again (First run reads changed: which items are judged is decided in reconcile). */
+    async reconcileAll() {
+      const s = sources()
+      if (!s) return
+      for (const v of s.list()) await reconcile(v.pluginId)
+    },
+    wake,
+    /** Read the instructions and model again (a save, a provider change): a new basis re-judges, rows stay meanwhile. */
+    async rebasis() {
+      const before = basisCore
+      await refreshBasis()
+      modelState = { state: 'unknown', reason: '', checkedAt: 0, nextAt: 0 }
+      if (before === basisCore) return wake()
+      failed.clear()
+      for (const [key, it] of items) {
+        if (needsWork(key, it)) {
+          const q = queue.get(key)
+          if (q && q.rev === it.rev) Object.assign(q, { looked: false, attempts: 0, notBefore: 0, fallback: false, contentFails: 0 })
+          else enqueue(it)
+        }
+      }
+      wake()
+    },
+    /** The annotate `snapshot()`: the first call starts the work. */
+    snapshot() {
+      if (!collected && !disposed) {
+        collected = true
+        wake()
+      }
+      return { annotations: current() }
+    },
+    /** Start without a `snapshot()` call (an earlier life of this plugin in this project was collected). */
+    arm() {
+      if (disposed || collected) return
+      collected = true
+      wake()
+    },
+    async start() {
+      await refreshBasis()
+      try {
+        for (const e of await deps.store.readLog()) if (e.source && e.id && e.rev && e.basis) logged.add(`${keyOf(e.source, e.id)}\u0000${e.rev}\u0000${e.basis}`)
+      } catch {}
+    },
+    /** A verdict this window shows for (source, id), with the item's facts: for `ccc secretary why`. */
+    explain(source, id) {
+      const key = keyOf(source, id)
+      const it = items.get(key)
+      if (!it) return null
+      const s = shown.get(key)
+      return { item: it.item, rev: it.rev, eligible: it.eligible, state: s ? s.state : 'not judged (first run)', verdict: results.get(key) || null, offer: offerOf(it.item, eff), basis: basisCore, queued: queue.has(key), failed: failed.has(key), special: eff ? eff.special : null }
+    },
+    status() {
+      const sorted = [...msList].sort((a, b) => a - b)
+      const d = dayOf(clock.now())
+      return {
+        collected,
+        model: { state: modelState.state, reason: modelState.reason },
+        instructions: eff ? { ok: eff.ok, groups: eff.groups.map((g) => g.id), special: eff.special } : null,
+        queue: queue.size,
+        items: items.size,
+        judged: [...shown.values()].filter((s) => s.state === 'judged').length,
+        pending: [...shown.values()].filter((s) => s.state === 'pending' || s.state === 'stale').length,
+        failed: [...shown.values()].filter((s) => s.state === 'failed').length,
+        heldMs: Math.max(0, holdUntil - clock.now()),
+        medianMs: sorted.length ? sorted[Math.floor(sorted.length / 2)] : null,
+        today: d === today.day ? { placed: today.placed, would: today.would } : { placed: 0, would: 0 },
+        counters: { ...counters },
+        lastError,
+      }
+    },
+    dispose() {
+      disposed = true
+      if (wakeTimer !== null) clock.clearTimeout(wakeTimer)
+      if (logTimer !== null) {
+        clock.clearTimeout(logTimer)
+        logTimer = null
+        const batch = pendingLog.splice(0)
+        if (batch.length) deps.store.appendLog(batch).catch(() => {})
+      }
+      for (const t of staleTimers.values()) clock.clearTimeout(t)
+      staleTimers.clear()
+    },
+  }
+}
+
+/** Jira-style keys the item names in its labels (`jira:CP-1`) or title, upper case, at most 3. */
+function jiraKeysOf(item) {
+  const out = []
+  const add = (k) => {
+    const u = k.toUpperCase()
+    if (!out.includes(u) && out.length < 3) out.push(u)
+  }
+  for (const l of item.labels || []) {
+    const m = /^jira:([A-Za-z][A-Za-z0-9]{1,9}-\d{1,7})$/.exec(l)
+    if (m) add(m[1])
+  }
+  for (const m of String(item.title || '').matchAll(/\b([A-Z][A-Z0-9]{1,9}-\d{1,7})\b/g)) add(m[1])
+  return out
+}
+
+module.exports = { createEngine, jiraKeysOf, RETRY_MS, CONTENT_MS, CONTENT_GAP_MS, HOLD_MS, STALE_MS, LOSER_WAIT_MS, UNREAD_WINDOW_MS }
