@@ -18,8 +18,13 @@
 //   must not send the item on to another host), the API key as a Bearer token when set, answers read up to 1 MiB.
 //   Sampling by model name: a Qwen gets the measured profile (thinking off), any other only a temperature, since
 //   OpenAI-style servers refuse parameters they do not know. `response_format: json_schema` is sent until a server
-//   answers 400 or 422 to it; then the request is sent again without it once, and that (URL, model) is remembered.
-// - Health: Claude: `--help` lists every flag; Other: `GET /models` answers. Down backs off 2 s, doubling to 5 min.
+//   answers 400 or 422 to it; then the request is sent again without it once, and that (URL, model) is remembered
+//   for this window's life (a new window pays one refused request again).
+// - Health: Claude: `--help` lists every flag; Other: `GET /models` answers. Down backs off 2 s, doubling to 5 min;
+//   only an answer from `judge` ends the doubling: a health check passes while the CLI is signed out or at a plan
+//   limit (`--help` still runs) or while a server lists its models but fails every chat, and resetting there would
+//   spawn a run every 2 s for as long as that lasts.
+// - A `ctx.exec` past its `timeoutMs` resolves with `code: null` (the app kills the process group): a timeout.
 // - `describe().sendsTo`: where item text goes (null for a loopback server), for the page's one plain line.
 // Nothing here logs item text, an answer or a key: only fixed words and numbers.
 
@@ -101,10 +106,12 @@ const missingFlags = (help, flags) => flags.filter((f) => !hasFlag(help, f))
 /** The sampling profile for a model name. */
 const samplingOf = (model) => (/qwen/i.test(String(model)) ? { ...QWEN } : { ...PLAIN })
 
+const KEY_SECRET = 'apiKey'
+
 /**
  * `cfg()`: the `model` record now (read fresh: the page changes it). `deps`: `exec(argv, { stdin, cwd, timeoutMs })`
- * (ctx.exec), `fetch`, `secret()` (the API key or undefined), `memory` (ctx.appStorage: the remembered servers
- * that refuse json_schema), `clock`, `log`, `dataDir` (the empty cwd for claude is made under it).
+ * (ctx.exec), `fetch`, `secrets` (ctx.secrets: the API key under `apiKey`), `clock`, `log`, `dataDir` (the empty
+ * cwd for claude is made under it).
  */
 function createModel(cfg, deps) {
   const clock = deps.clock || realClock
@@ -139,10 +146,14 @@ function createModel(cfg, deps) {
     downUntil = clock.now() + Math.min(BACKOFF.max, BACKOFF.first * 2 ** downStreak)
     downStreak++
   }
+  // A passing health check ends the wait but not the doubling; a usable answer from judge ends both.
   const markUp = () => {
-    downStreak = 0
     downUntil = 0
     downReason = ''
+  }
+  const answered = () => {
+    markUp()
+    downStreak = 0
   }
 
   function cwd() {
@@ -200,6 +211,7 @@ function createModel(cfg, deps) {
     }
     const ms = clock.now() - t0
     if (!r || r.code !== 0) helpStale = true
+    if (r && r.code === null) return { ok: false, kind: 'timeout' }
     let out = null
     try {
       out = JSON.parse(String((r && r.stdout) || '').trim())
@@ -221,7 +233,7 @@ function createModel(cfg, deps) {
       return { ok: false, kind: 'invalid' }
     }
     isErrors = 0
-    markUp()
+    answered()
     if (own(out, 'structured_output') !== undefined) return { ok: true, json: own(out, 'structured_output'), ms }
     if (typeof own(out, 'result') === 'string') return { ok: true, json: own(out, 'result'), ms }
     return { ok: false, kind: 'invalid' }
@@ -273,7 +285,7 @@ function createModel(cfg, deps) {
     const out = json ? { 'content-type': 'application/json' } : {}
     let key
     try {
-      key = await deps.secret()
+      key = deps.secrets ? await deps.secrets.get(KEY_SECRET) : undefined
     } catch {}
     if (typeof key === 'string' && key) out.authorization = `Bearer ${key}`
     return out
@@ -283,11 +295,6 @@ function createModel(cfg, deps) {
     const base = baseUrl(c.url)
     if (!base || !c.model) return { ok: false, kind: 'refused' }
     const mk = h(base, c.model)
-    if (!noSchema.has(mk) && deps.memory) {
-      try {
-        if ((await deps.memory.get(`rf:${mk}`)) === false) noSchema.set(mk, true)
-      } catch {}
-    }
     const t0 = clock.now()
     for (let attempt = 0; attempt < 2; attempt++) {
       const withSchema = !noSchema.has(mk)
@@ -310,7 +317,6 @@ function createModel(cfg, deps) {
       }
       if ((r.status === 400 || r.status === 422) && withSchema && attempt === 0) {
         noSchema.set(mk, true)
-        if (deps.memory) deps.memory.set(`rf:${mk}`, false).catch(() => {})
         log.info(`model: the server refused response_format (${r.status}); sending without it`)
         continue
       }
@@ -328,7 +334,7 @@ function createModel(cfg, deps) {
       const msg = isObj(choice) ? own(choice, 'message') : null
       const content = isObj(msg) ? own(msg, 'content') : null
       if (!isObj(choice) || own(choice, 'finish_reason') !== 'stop' || typeof content !== 'string') return { ok: false, kind: 'invalid' }
-      markUp()
+      answered()
       return { ok: true, json: content, ms: clock.now() - t0 }
     }
     return { ok: false, kind: 'invalid' }
@@ -394,4 +400,4 @@ function createModel(cfg, deps) {
   }
 }
 
-module.exports = { createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+module.exports = { KEY_SECRET, createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

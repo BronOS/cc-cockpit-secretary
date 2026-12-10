@@ -27,12 +27,14 @@ const THIS_PROJECT = '# This project'
 const DEFAULT_TEXT = `# Groups
 - now: Needs me now. Someone waits on me today, something is broken, or a person asks me something directly.
 - today: I must act today, not this minute.
-- fyi: Worth reading, nothing to do.
+- fyi: Worth reading, nothing to do, and anything that would be noise but mentions me (an @-mention, or my name in the text).
 - rest: Everything else.
 - filed (special): Not mine or already handled: automatic notices about work that is not mine, newsletters, promotions.
 
 # What may be marked read
-- Everything in filed. Never anything that asks me something or mentions me.
+- Everything in filed.
+- Never file or mark read anything that mentions me (an @-mention, or my name in the text): put it in fyi instead.
+- Never file or mark read anything that asks me something: put it in today instead.
 
 # Working hours
 - 9:00-18:00, Monday to Friday. Outside them only incidents are "now".

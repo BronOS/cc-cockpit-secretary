@@ -30,8 +30,9 @@
     $('other').hidden = p !== 'other'
   }
 
-  function render() {
-    if (!state) return
+  // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
+  // other reply refresh the status lines alone, so nothing the person is typing is overwritten.
+  function renderModel() {
     const c = state.config
     for (const el of document.querySelectorAll('input[name="provider"]')) el.checked = el.value === c.provider
     options($('claudeModel'), state.choices.claudeModels, c.claudeModel)
@@ -39,12 +40,14 @@
     $('url').value = c.url
     $('model').value = c.model
     $('firstRun').value = c.firstRun
+    showProvider()
+  }
+
+  function renderStatus() {
     $('keyState').textContent = state.keySet ? 'Set' : 'Not set'
     $('clearKey').disabled = !state.keySet
     const d = state.describe
     $('sendsTo').textContent = d.sendsTo ? `Your items are sent to ${d.sendsTo}.` : 'Your items stay on this Mac.'
-    showProvider()
-    renderIns()
     const s = state.status
     const lines = [
       `Model: ${d.label}, ${s.model.state}${s.model.reason ? `: ${s.model.reason}` : ''}`,
@@ -96,8 +99,11 @@
     if (!m || typeof m !== 'object') return
     $('error').textContent = m.error ? String(m.error) : ''
     if (m.state) {
+      const first = !state
       state = m.state
-      render()
+      if (first || m.op === 'saved') renderModel()
+      if (first) renderIns()
+      renderStatus()
     }
     if (m.op === 'test' && m.test) {
       const t = m.test

@@ -39,6 +39,13 @@ Sections start with `# ` (one hash and a space). Code reads only two lists; the 
   line above.
 - `# Autopilot`: `- <playbook name>: <when to start it>`. In this version nothing is started (Trial mode).
 - Every other section is free text for the model: who matters, what is urgent, what may be marked read.
+- **A "never" rule names where the item goes instead.** "Never file or mark read anything that mentions me: put it in
+  fyi instead" holds; a bare "Never mark read anything that mentions me" loses to a broader rule such as "Everything
+  in filed may be marked read" (the model files the item first, and filing then allows the mark). When you add or
+  edit a "never" rule, always end it with ": put it in <group> instead", using a group id from `# Groups`.
+- **Make every scope explicit.** Spell out what a word covers, as the default text does with "mentions me (an
+  @-mention, or my name in the text)": the model otherwise reads "mentions me" as the formal @-mention only. A rule for
+  the person's name in plain text is best effort with a small local model; say so to the person when they rely on it.
 - This project's text is added under `# This project`; a `# Groups` list there replaces the global one whole.
 - At most 16 KB per level.
 

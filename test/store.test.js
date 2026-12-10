@@ -114,3 +114,54 @@ test('the log keeps the last 200', T, async () => {
   assert.equal(log.length, 200)
   assert.equal(log[199].i, 249)
 })
+
+/** An appStorage whose calls can be held: `hold(op, key)` returns a release; held calls wait until it is called. */
+function gated(app) {
+  const holds = []
+  const wrap = (op) => async (...a) => {
+    const h = holds.find((x) => x.op === op && a[0].startsWith(x.prefix) && !x.done)
+    if (h) await h.wait
+    return app[op](...a)
+  }
+  return {
+    store: { ...app, get: wrap('get'), increment: wrap('increment') },
+    hold(op, prefix) {
+      let release
+      const h = { op, prefix, done: false, wait: new Promise((r) => (release = r)) }
+      holds.push(h)
+      return () => {
+        h.done = true
+        release()
+      }
+    },
+  }
+}
+
+test('claims: a window that read before another incremented still loses at the increment', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const g = gated(app)
+  const a = createStore(g.store, null, { clock })
+  const b = createStore(app, null, { clock })
+  const release = g.hold('increment', 'cl:')
+  const pa = a.claim('mail', 'x', 'r1', 'B') // reads, then waits at its increment
+  await new Promise((r) => setImmediate(r))
+  assert.equal(await b.claim('mail', 'x', 'r1', 'B'), true)
+  release()
+  assert.equal(await pa, false)
+})
+
+test('claims across a minute boundary: both may win (accepted: one duplicate request, the cache write is the same)', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock(Date.UTC(2026, 11, 10, 12, 0, 59, 500))
+  const g = gated(app)
+  const a = createStore(g.store, null, { clock })
+  const b = createStore(app, null, { clock })
+  const release = g.hold('increment', 'cl:')
+  const pa = a.claim('mail', 'x', 'r1', 'B') // read minute m-1 and m-2 empty, increments minute m later
+  await new Promise((r) => setImmediate(r))
+  await clock.advance(1000) // now minute m+1: b reads m and m-1 (both still empty)
+  assert.equal(await b.claim('mail', 'x', 'r1', 'B'), true)
+  release()
+  assert.equal(await pa, true)
+})

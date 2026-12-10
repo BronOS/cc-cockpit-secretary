@@ -10,7 +10,7 @@
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
-const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS } = require('./model')
+const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { DEFAULT_TEXT, MAX_BYTES, merge, validate } = require('./instructions')
@@ -23,7 +23,6 @@ const ANNOTATE = 'inbox-annotate'
 const FEED = 'inbox-feed'
 const ARMED_KEY = 'armed'
 const ARMED_LIVES = 3
-const KEY_SECRET = 'apiKey'
 const MAX_KEY = 4096
 const REFRESH_MS = 60000
 
@@ -42,8 +41,7 @@ function start(ctx, opts = {}) {
   const model = createModel(() => cfg, {
     exec: (argv, o) => ctx.exec(argv, o),
     fetch: opts.fetch || ((...a) => globalThis.fetch(...a)),
-    secret: () => (ctx.secrets ? ctx.secrets.get(KEY_SECRET) : undefined),
-    memory: ctx.appStorage,
+    secrets: ctx.secrets,
     clock,
     log,
     dataDir: ctx.dataDir,
@@ -68,7 +66,8 @@ function start(ctx, opts = {}) {
 
   /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
   async function refresh() {
-    const before = `${modelKey()}\u0000${cfg.firstRun}\u0000${effective.text}\u0000${effective.ok}`
+    const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
+    const firstRunBefore = cfg.firstRun
     try {
       cfg = configOf(await store.getModel())
       const g = await store.getIns('global')
@@ -79,8 +78,10 @@ function start(ctx, opts = {}) {
     } catch (e) {
       log.warn(`settings: ${why(e)}`)
     }
-    const after = `${modelKey()}\u0000${cfg.firstRun}\u0000${effective.text}\u0000${effective.ok}`
+    const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     if (after !== before) await engine.rebasis()
+    // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
+    if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
   }
 
   let set = null
@@ -89,9 +90,15 @@ function start(ctx, opts = {}) {
   } catch (e) {
     log.warn(`useAll(${FEED}): ${why(e)}`)
   }
-  const ready = (async () => {
+  // `base`: the settings and the engine; `ready`: the feeds too. A snapshot() waits only for `base`, so a slow
+  // source never holds up Inbox's collect.
+  const base = (async () => {
     await refresh()
     await engine.start()
+  })()
+  const ready = (async () => {
+    await base
+    void store.prune()
     if (set) {
       sources = createSources(set, { log, clock, onChange: (pluginId) => void engine.reconcile(pluginId) })
       await sources.start().catch(() => log.warn('feeds: start failed'))
@@ -123,7 +130,7 @@ function start(ctx, opts = {}) {
         asked = true
         if (projectStorage) projectStorage.set(ARMED_KEY, ARMED_LIVES).catch((e) => log.warn(`storage: ${why(e)}`))
       }
-      await ready
+      await base
       return engine.snapshot()
     },
   })

@@ -3,7 +3,7 @@
 
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
-const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, item, chatAnswer, verdict, turns, until, cleanup } = require('./helpers')
+const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, fakeClaude, item, chatAnswer, verdict, turns, until, cleanup } = require('./helpers')
 
 afterEach(cleanup)
 const T = { timeout: 10000 }
@@ -267,4 +267,70 @@ test('a timeout holds the window\'s requests', T, async () => {
   assert.equal(server.chats.length, 1, 'nothing asked during the hold')
   await clock.advance(2 * MIN)
   await until(() => w.labels('mail', 'a')[0] === 'sec:today' && w.labels('mail', 'b')[0] === 'sec:today', 'both judged')
+})
+
+test('a signed-out or capped Claude: runs back off instead of spawning every 2 s', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const claude = fakeClaude()
+  claude.run = () => ({ code: 0, stdout: JSON.stringify({ ...claude.fixture, is_error: true, subtype: 'success', result: 'Not logged in' }) })
+  const w = makeWindow({ clock, sources: [src], claude, model: { provider: 'claude' } })
+  await w.collect()
+  for (let i = 0; i < 60; i++) await clock.advance(10000)
+  assert.ok(claude.runs.length <= 12, `${claude.runs.length} runs in 10 minutes`)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+})
+
+test('a refused key: items stay pending, never marked failed, and are judged once the key works', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  let ok = false
+  server.chat = () => (ok ? chatAnswer(verdict()) : { status: 401, json: { error: 'bad key' } })
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  for (let i = 0; i < 6; i++) await clock.advance(10 * MIN)
+  assert.ok(server.chats.length <= 65, `at most one try a minute (${server.chats.length})`)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+  assert.equal(w.last('mail', 'a').line, undefined)
+  const rec = await w.sec.store.getItem('mail', 'a')
+  assert.ok(!rec || !rec.failed)
+  assert.equal((await w.sec.status()).engine.model.state, 'misconfigured')
+  ok = true
+  await clock.advance(2 * MIN)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
+})
+
+test('a First run reads change takes effect without a restart', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('old', 'r1', clock.now() - 60 * MIN)])
+  const w = makeWindow({ clock, sources: [src], model: { firstRun: 'new' } })
+  await w.collect()
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 0)
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'saveModel', config: { firstRun: 'all' } })
+  await until(() => page.posted.length === 1, 'saved')
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'old'), ['sec:today'])
+})
+
+test('the stale deadline holds from the first stale rev, however often the rev moves', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = (b, n) => (n === 0 ? chatAnswer(verdict()) : { hang: true })
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await until(() => w.labels('mail', 'a')[0] === 'sec:today', 'judged')
+  for (const rev of ['r2', 'r3', 'r4']) {
+    src.items[0] = item('a', rev, clock.now())
+    w.set.emit('mail', 'item', src.items[0])
+    await turns(30)
+    assert.ok(w.labels('mail', 'a').includes('sec:stale'), rev)
+    await clock.advance(25000)
+  }
+  // 75 s after the first stale rev: pending, though the last rev is only 25 s old.
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
 })

@@ -49,6 +49,8 @@ const CLEARED_MAX = 500
 const MAX_ANNOTATIONS = 5000
 const LOG_FLUSH_MS = 2000
 const MS_KEEP = 50
+// HTTP answers to a chat that say the setup is wrong (key, payment, path, the model name), not the item.
+const SETUP_CODES = new Set([401, 402, 403, 404])
 
 /**
  * `deps`: `sources` (getter: the feed store), `store`, `model` (model.js), `emit(event, data)` (inbox-annotate),
@@ -259,9 +261,12 @@ function createEngine(deps) {
   const working = new Set()
   const wasWorking = (key) => working.has(key)
 
+  // The 60 s run from when the row first went stale: a thread whose rev keeps moving must not hold an old verdict
+  // for good, so a later rev keeps the deadline it found.
   function startStale(key, v) {
+    const running = staleTimers.has(key)
     show(key, 'stale', v)
-    clearStale(key)
+    if (running) return
     staleTimers.set(
       key,
       clock.setTimeout(() => {
@@ -372,13 +377,13 @@ function createEngine(deps) {
     if (r.state !== 'ready') noteError(r.state)
   }
 
-  function modelFailed(kind) {
+  function modelFailed(kind, code) {
     const now = clock.now()
-    if (kind === 'down' || kind === 'refused') {
-      const was = modelState.state
-      modelState = { state: kind === 'down' ? 'down' : 'misconfigured', reason: kind === 'down' ? 'the model stopped answering' : 'the model is not set up', checkedAt: now, nextAt: now + (kind === 'down' ? 2000 : MISCONFIGURED_RECHECK_MS) }
-      if (was === 'ready') staleToPending()
-    }
+    const was = modelState.state
+    const down = kind === 'down'
+    const reason = down ? 'the model stopped answering' : kind === 'http' ? `the server refused the request (${code})` : 'the model is not set up'
+    modelState = { state: down ? 'down' : 'misconfigured', reason, checkedAt: now, nextAt: now + (down ? 2000 : MISCONFIGURED_RECHECK_MS) }
+    if (was === 'ready') staleToPending()
   }
 
   /** Drop `q` from the queue only while it is still the item's entry (a newer rev may have replaced it). */
@@ -571,9 +576,11 @@ function createEngine(deps) {
           } else q.notBefore = clock.now() + RETRY_MS[0]
           return
         }
-        if (res.kind === 'down' || res.kind === 'refused') {
-          noteError(res.kind)
-          modelFailed(res.kind)
+        // A refused key, a payment wall or a wrong path is the setup's fault, not the item's: every item stays
+        // pending (checked again in a minute) instead of being marked failed, which no key fix would undo.
+        if (res.kind === 'down' || res.kind === 'refused' || (res.kind === 'http' && SETUP_CODES.has(res.code))) {
+          noteError(res.kind, res.code)
+          modelFailed(res.kind, res.code)
           return
         }
         noteError(res.kind, res.code)
@@ -624,6 +631,12 @@ function createEngine(deps) {
 
   return {
     reconcile,
+    /** Every source again (First run reads changed: which items are judged is decided in reconcile). */
+    async reconcileAll() {
+      const s = sources()
+      if (!s) return
+      for (const v of s.list()) await reconcile(v.pluginId)
+    },
     wake,
     /** Read the instructions and model again (a save, a provider change): a new basis re-judges, rows stay meanwhile. */
     async rebasis() {

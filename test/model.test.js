@@ -3,7 +3,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const T = { timeout: 5000 }
 const { createModel, baseUrl, isLoopback, configOf, samplingOf, CLAUDE_FIXED } = require('../dist/lib/model')
-const { fakeClaude, fakeServer, fakeClock, fakeAppStorage, chatAnswer, verdict, tempDir, cleanup } = require('./helpers')
+const { fakeClaude, fakeServer, fakeClock, chatAnswer, verdict, tempDir, cleanup } = require('./helpers')
 const { afterEach } = require('node:test')
 
 afterEach(cleanup)
@@ -89,7 +89,7 @@ test('Other: URLs, loopback and sendsTo', T, () => {
 test('Other: the request shape, the qwen sampling, the key, redirect refused', T, async () => {
   const srv = fakeServer()
   srv.chat = () => chatAnswer(verdict())
-  const m = createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'Qwen4-test' }, { fetch: srv.fetch, secret: async () => 'sk-test', clock: fakeClock() })
+  const m = createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'Qwen4-test' }, { fetch: srv.fetch, secrets: { get: async (k) => (k === 'apiKey' ? 'sk-test' : undefined) }, clock: fakeClock() })
   const r = await m.judge(req)
   assert.equal(r.ok, true)
   const call = srv.calls[0]
@@ -103,19 +103,45 @@ test('Other: the request shape, the qwen sampling, the key, redirect refused', T
   assert.deepEqual(samplingOf('gpt-x'), { temperature: 0.2 })
 })
 
-test('Other: a 400 to response_format is sent again without it once, and remembered', T, async () => {
+test('Other: a 400 to response_format is sent again without it once, and remembered for the window', T, async () => {
   const srv = fakeServer()
   srv.chat = (b) => (b.response_format ? { status: 400, json: { error: 'no' } } : chatAnswer(verdict()))
-  const memory = fakeAppStorage()
-  const m = createModel({ provider: 'other', url: 'http://h.example/v1', model: 'm' }, { fetch: srv.fetch, memory, clock: fakeClock() })
+  const m = createModel({ provider: 'other', url: 'http://h.example/v1', model: 'm' }, { fetch: srv.fetch, clock: fakeClock() })
   assert.equal((await m.judge(req)).ok, true)
   assert.equal((await m.judge(req)).ok, true)
   assert.equal(srv.chats.length, 3)
   assert.ok(!srv.chats[2].response_format)
-  // A new instance reads it back from app storage.
-  const m2 = createModel({ provider: 'other', url: 'http://h.example/v1', model: 'm' }, { fetch: srv.fetch, memory, clock: fakeClock() })
+  // Another model on the same server is asked with the schema again.
+  const m2 = createModel({ provider: 'other', url: 'http://h.example/v1', model: 'other-model' }, { fetch: srv.fetch, clock: fakeClock() })
   await m2.judge(req)
-  assert.ok(!srv.chats[3].response_format)
+  assert.ok(srv.chats[3].response_format)
+})
+
+test('Claude: a run past its timeout (ctx.exec resolves code null) is a timeout', T, async () => {
+  const cl = fakeClaude()
+  cl.run = () => ({ code: null, stdout: '', stderr: '' })
+  const { m } = claudeModel(cl)
+  assert.equal((await m.judge(req)).kind, 'timeout')
+})
+
+test('a passing health check does not end the backoff doubling; an answer does', T, async () => {
+  const srv = fakeServer()
+  const clock = fakeClock()
+  srv.chat = () => ({ status: 503, json: {} })
+  const m = createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'm' }, { fetch: srv.fetch, clock })
+  const waits = []
+  for (let i = 0; i < 5; i++) {
+    await m.judge(req)
+    waits.push(m.state().downUntil - clock.now())
+    await clock.advance(waits[i])
+    assert.equal((await m.health()).state, 'ready')
+  }
+  assert.deepEqual(waits, [2000, 4000, 8000, 16000, 32000])
+  srv.chat = () => chatAnswer(verdict())
+  assert.equal((await m.judge(req)).ok, true)
+  srv.chat = () => ({ status: 503, json: {} })
+  await m.judge(req)
+  assert.equal(m.state().downUntil - clock.now(), 2000)
 })
 
 test('Other: a cut answer is invalid; 5xx and network errors are down; a hang times out', T, async () => {
