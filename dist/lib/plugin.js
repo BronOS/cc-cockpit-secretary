@@ -263,7 +263,15 @@ function start(ctx, opts = {}) {
    * Read the settings and both texts again; tell the engine when what a verdict rests on changed. `o.savedFrom`: the
    * eval tag before this window's own Save (the page's, or `ccc`'s here), whose re-check this window starts.
    */
-  async function refresh(o = {}) {
+  // One refresh at a time: a minute's tick (or the model's `changed`) that read the old state before a Save's own
+  // refresh would otherwise finish after it, see a change with no Save of its own and cancel that Save's re-check.
+  let refreshing = Promise.resolve()
+  function refresh(o = {}) {
+    const p = refreshing.catch(() => {}).then(() => refreshNow(o))
+    refreshing = p
+    return p
+  }
+  async function refreshNow(o = {}) {
     const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     const firstRunBefore = cfg.firstRun
     try {

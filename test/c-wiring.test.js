@@ -222,3 +222,33 @@ test('a model Save on the page re-checks here; another window\'s change stops a 
   assert.equal((await x.w.sec.evals.status()).running, null)
   assert.equal(await x.w.sec.evals.wait(), null, 'cancelled, nothing written')
 })
+
+test('a refresh that started before a Save does not cancel that Save\'s re-check', T, async () => {
+  const x = await setup()
+  await wrong(x, 'a', { group: 'today' })
+  await until(() => x.w.sec.cases.count() === 1, 'saved')
+  x.server.chat = byTitle
+  // A minute's refresh reads the old state, then waits on the model settings' read.
+  let release
+  const gate = new Promise((r) => (release = r))
+  const get = x.w.appStorage.get.bind(x.w.appStorage)
+  let hold = true
+  x.w.appStorage.get = async (k) => {
+    if (k === 'model' && hold) {
+      hold = false
+      await gate
+    }
+    return get(k)
+  }
+  const tick = x.w.sec.refresh()
+  await turns(10)
+  const saving = x.w.run(['instructions', 'set', '-', '--global'], { stdin: DEFAULT_TEXT + '\n# Notes\nfrom here\n' })
+  await turns(20)
+  release()
+  await tick
+  assert.equal((await saving).code, 0)
+  await settle(x)
+  const st = await x.w.sec.evals.status()
+  assert.ok(st.last, 'the Save re-checked')
+  assert.equal(st.stale, false)
+})

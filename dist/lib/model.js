@@ -251,7 +251,9 @@ function createModel(cfg, deps) {
         markDown('claude reported an error twice (a plan limit or signed out?)')
         return { ok: false, kind: 'down' }
       }
-      return { ok: false, kind: 'invalid' }
+      // Claude said it could not answer (a plan limit, signed out): not this request's answer, so a re-check keeps its
+      // last result (`unavailable`); the live queue reads it as any invalid answer.
+      return { ok: false, kind: 'invalid', unavailable: true }
     }
     isErrors = 0
     answered()
