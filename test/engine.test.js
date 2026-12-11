@@ -3,7 +3,7 @@
 
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
-const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, fakeClaude, item, chatAnswer, verdict, turns, until, cleanup } = require('./helpers')
+const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, fakeClaude, item, chatAnswer, verdict, turns, until, cleanup, goLive } = require('./helpers')
 
 afterEach(cleanup)
 const T = { timeout: 10000 }
@@ -510,4 +510,256 @@ test('reconcile passes of one source never overtake each other: a slow first-sig
   assert.ok(w.sec.engine.explain('mail', 'n'), 'the new mail is still there')
   assert.deepEqual(w.labels('mail', 'n'), ['sec:today'])
   assert.deepEqual(w.labels('mail', 'y'), ['sec:today'], 'y changed after the first sight: judged at r2')
+})
+
+// ---- an item read after it was judged unread: judged again, only placed ----
+
+/** A model that answers per item: `answers[id][n]` for the item's n-th request (its last one after that). */
+function perItem(server, answers) {
+  const asked = {}
+  server.chat = (body) => {
+    const id = Object.keys(answers).find((k) => body.messages[1].content.includes(`Title ${k}`))
+    const list = answers[id] || [{}]
+    const n = (asked[id] = (asked[id] || 0) + 1) - 1
+    return chatAnswer(verdict(list[Math.min(n, list.length - 1)]))
+  }
+  return (id) => server.chats.filter((c) => c.messages[1].content.includes(`Title ${id}`)).length
+}
+
+/** The person reads (or unreads) the item in its app: same rev, the offered action flips, the source tells. */
+function readIn(w, src, id, read = true) {
+  const it = src.items.find((x) => x.id === id)
+  it.read = read
+  it.actions = [{ id: 'open', label: 'Open' }, read ? { id: 'markUnread', label: 'Mark unread' } : { id: 'markRead', label: 'Mark read' }]
+  w.set.emit('mail', 'item', { ...it })
+}
+
+const settleAll = async (clock) => {
+  for (let i = 0; i < 5; i++) await clock.advance(2000)
+}
+
+test('read after a verdict made unread: judged again once under the instructions, the new verdict placed', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, { group: 'rest', keep: 'rest' }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  assert.equal(chats('a'), 1)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  readIn(w, src, 'a')
+  await settleAll(clock)
+  assert.equal(chats('a'), 2, 'one request for the read')
+  assert.match(server.chats[1].messages[1].content, /read: yes/)
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+  await settleAll(clock)
+  assert.equal(chats('a'), 2)
+})
+
+test('a re-judge after a read never acts, even with Trial off (a first verdict with the same answer files)', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  const server = fakeServer()
+  const filed = { group: 'filed', keep: 'rest', actions: ['markRead'] }
+  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, filed], c: [filed] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN), item('c', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, appStorage, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  // The control: the same answer as the rev's first verdict acts (filed, marked read).
+  assert.equal(w.placement('mail', 'c').group, 'filed')
+  assert.deepEqual(src.acts, [{ id: 'c', action: 'markRead' }])
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  readIn(w, src, 'a')
+  await settleAll(clock)
+  assert.equal(chats('a'), 2)
+  assert.deepEqual(src.acts, [{ id: 'c', action: 'markRead' }], 'nothing run for a')
+  const p = w.placement('mail', 'a')
+  assert.equal(p.group, 'rest', 'not filed: placed in its keep group only')
+  assert.ok(!(p.notes || []).includes('filed to Filed'))
+  // The log keeps one line per rev and basis (the first verdict's); nothing done for a in it either.
+  const log = (await w.sec.store.readLog()).filter((e) => e.id === 'a')
+  assert.ok(log.length >= 1 && log.every((e) => e.did.length === 0))
+})
+
+test('read by the verdict itself (its Mark read, would-do in Trial mode) or filed: not judged again', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  const chats = perItem(server, {
+    m: [{ group: 'fyi', keep: 'fyi', actions: ['markRead'] }, { group: 'rest', keep: 'rest' }],
+    f: [{ group: 'filed', keep: 'rest' }, { group: 'rest', keep: 'rest' }],
+    b: [{ group: 'now', keep: 'now' }, { group: 'rest', keep: 'rest' }],
+  })
+  const src = fakeSource('mail', [item('m', 'r1', clock.now() - MIN), item('f', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  for (const id of ['m', 'f', 'b']) readIn(w, src, id)
+  await settleAll(clock)
+  assert.equal(chats('b'), 2, 'the control is judged again')
+  assert.equal(chats('m'), 1, 'its own Mark read')
+  assert.equal(chats('f'), 1, 'filed stays in Filed')
+  assert.equal(w.placement('mail', 'm').group, 'fyi')
+  assert.ok(w.labels('mail', 'f').includes('sec:would-file'))
+})
+
+test('a rev the person corrected is not judged again when read', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'today' }, { group: 'rest', keep: 'rest' }], b: [{ group: 'today' }, { group: 'rest', keep: 'rest' }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  await w.ctx.provided['inbox-placement'].rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'now' })
+  readIn(w, src, 'a')
+  readIn(w, src, 'b')
+  await settleAll(clock)
+  assert.equal(chats('b'), 2, 'the control is judged again')
+  assert.equal(chats('a'), 1)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+})
+
+test('read, unread, read again at the same rev: judged again once', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, { group: 'rest', keep: 'rest' }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  for (const read of [true, false, true, false, true]) {
+    readIn(w, src, 'a', read)
+    await settleAll(clock)
+  }
+  assert.equal(chats('a'), 2)
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+})
+
+test('unread again before its re-judge started: judged unread then, and the next read of the rev is not judged again', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  // The re-judge's claim waits until released, so the item is unread again when the judge reads it.
+  let hold = null
+  let waiting = 0
+  const inc = appStorage.increment.bind(appStorage)
+  appStorage.increment = async (k, by) => {
+    if (hold && k.startsWith('cl:')) {
+      waiting++
+      await hold
+    }
+    return inc(k, by)
+  }
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, { group: 'rest', keep: 'rest' }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, appStorage, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  let release
+  hold = new Promise((r) => (release = r))
+  readIn(w, src, 'a')
+  await until(() => waiting === 1, 'the re-judge waits on its claim')
+  readIn(w, src, 'a', false)
+  await turns(20)
+  hold = null
+  release()
+  await settleAll(clock)
+  assert.equal(chats('a'), 2)
+  assert.match(server.chats[1].messages[1].content, /read: no/)
+  readIn(w, src, 'a')
+  await settleAll(clock)
+  assert.equal(chats('a'), 2, 'once per rev')
+})
+
+test('read while its first judge was on the way: judged again once that verdict lands', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  let release
+  const gate = new Promise((r) => (release = r))
+  server.chat = (body, n) => (n === 0 ? gate.then(() => chatAnswer(verdict({ group: 'now', keep: 'now' }))) : chatAnswer(verdict({ group: 'rest', keep: 'rest' })))
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src] })
+  await w.collect()
+  await until(() => server.chats.length === 1, 'the first request')
+  readIn(w, src, 'a')
+  await turns(30)
+  release()
+  await settleAll(clock)
+  assert.match(server.chats[0].messages[1].content, /read: no/)
+  assert.equal(server.chats.length, 2)
+  assert.match(server.chats[1].messages[1].content, /read: yes/)
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+})
+
+test('read while no window watched: the next start judges it again from the verdict stored unread, once', T, async () => {
+  const { itemKey } = require('../dist/lib/store')
+  for (const legacy of [false, true]) {
+    const clock = fakeClock()
+    const appStorage = fakeAppStorage()
+    const server = fakeServer()
+    const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, { group: 'rest', keep: 'rest' }] })
+    const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+    await a.collect()
+    await settleAll(clock)
+    a.dispose()
+    if (legacy) {
+      // As 0.1.1 stored it: no read state on the verdict, only the record's.
+      const rec = appStorage.map.get(itemKey('mail', 'a'))
+      assert.equal(rec.read, false)
+      for (const v of rec.verdicts) delete v.read
+    }
+    const readItem = () => item('a', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }] })
+    const b = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [readItem()])] })
+    await b.collect()
+    await settleAll(clock)
+    assert.equal(chats('a'), 2, `judged again (legacy ${legacy})`)
+    assert.equal(b.placement('mail', 'a').group, 'rest')
+    b.dispose()
+    const c = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [readItem()])] })
+    await c.collect()
+    await settleAll(clock)
+    assert.equal(chats('a'), 2, 'the stored verdict now says read')
+    assert.equal(c.placement('mail', 'a').group, 'rest')
+  }
+})
+
+test('read re-judges wait behind unread items: a start after reads elsewhere asks for new unread mail first', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const chats = perItem(server, { old: [{ group: 'now', keep: 'now' }, { group: 'rest', keep: 'rest' }], n: [{ group: 'today' }] })
+  const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('old', 'r1', clock.now() - MIN)])] })
+  await a.collect()
+  await settleAll(clock)
+  a.dispose()
+  const src = fakeSource('mail', [item('old', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }] }), item('n', 'r1', clock.now() - 2 * MIN)])
+  const b = makeWindow({ clock, appStorage, server, sources: [src] })
+  await b.collect()
+  await settleAll(clock)
+  assert.equal(chats('old'), 2)
+  assert.deepEqual(src.contentCalls, ['n', 'old'])
+})
+
+test('a read re-judge never acts even when the first verdict was never stored', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, { group: 'filed', keep: 'rest', actions: ['markRead'] }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  // The item's record cannot be read while it is first judged: that verdict is shown, not stored.
+  appStorage.fail = (op, k) => op === 'get' && k.startsWith('i:')
+  const w = makeWindow({ clock, appStorage, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  appStorage.fail = null
+  readIn(w, src, 'a')
+  await settleAll(clock)
+  assert.equal(chats('a'), 2)
+  assert.equal(src.acts.length, 0)
+  assert.equal(w.placement('mail', 'a').group, 'rest', 'placed in its keep group, not filed')
 })

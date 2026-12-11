@@ -1,7 +1,7 @@
 {
   "id": "bronos.secretary",
   "name": "Secretary",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "api": 1,
   "main": "dist/host.js",
   "description": "A model reads each Inbox item and sorts it by your own instructions, written in plain words: the group, a one-line summary, why, and what to do. Inbox shows its groups (inbox-placement); with Trial mode off it marks read or files what your instructions ask, where you allow it, within a daily limit, with Undo. Claude on your own subscription or any OpenAI-compatible server (a local model keeps your mail on this Mac). Needs Inbox.",

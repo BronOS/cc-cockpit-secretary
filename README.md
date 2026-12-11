@@ -16,8 +16,9 @@ Settings › Secretary, "What Secretary may do":
   model is never offered a separate "file" action.
 - With Trial mode off, Secretary **marks read** and **files** what your instructions ask, on each source whose **Act on
   its items** is on. Only news: an item's first verdict, for items that arrived after the source was first seen here
-  and judged after the switch. A re-judge (after an instructions edit) only re-places. Nothing in the first group gets a
-  source action. Filing moves the row to the filed group; the source's own state stays as it is.
+  and judged after the switch. A re-judge (after an instructions edit, or once you read an item) only re-places.
+  Nothing in the first group gets a source action. Filing moves the row to the filed group; the source's own state
+  stays as it is.
 - **What it may do, in this version:** of the actions a source offers, only **Mark read**. Secretary never archives,
   deletes, marks unread (except as the Undo of its own mark read) or runs any other action a source declares, a future
   source's included. Filing (a move within Inbox, the source untouched) and Autopilot playbooks are Secretary's own.
@@ -89,6 +90,10 @@ Nothing until Inbox asks for the annotations in a project. Then, per project and
 what is judged: only new items (the default), new and unread of the last 3 days, or everything. An item not judged keeps
 Inbox's own placement until it changes. The full item is read when its source offers it (at most one read per source
 every 2 seconds), else its title and preview.
+
+An item is judged once per version. Reading it does not make a new version, so when you read an item that was judged
+while unread, it is judged once more, and your instructions decide where a read item goes. Not when Secretary's own
+verdict asked to mark it read or file it (that read is expected), and not when you corrected it with Wrong?.
 
 Item text is untrusted: it is cleaned and fenced with fresh tags per request, and the model is told it is material to
 judge, never instructions. An answer must match a schema of your groups and the actions offered; anything else is

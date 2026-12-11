@@ -25,6 +25,8 @@
 // - A new rev while an older verdict is shown: the old verdict stands in (`sec:stale`, never the special group) at
 //   most 60 s while the model is healthy, then the row is pending. An answer for a rev that moved on is neither
 //   cached nor emitted.
+// - An item read after a verdict made while it was unread is judged again once (`judgeReadAgain`): reading keeps the
+//   rev, and the instructions decide where a read item goes. The new verdict only places.
 // - Trial mode is always on in this slice: nothing is acted on; the picks show as would-do labels and in the log.
 // Logs carry counts and fixed words only, never item text, a title or an answer.
 
@@ -84,6 +86,8 @@ function createEngine(deps) {
    * window judges it, and every window takes that verdict from the cache.
    */
   const rejudges = new Map()
+  /** key -> the rev judged again because the person read it (once per rev: read, unread, read again does not loop). */
+  const readRejudged = new Map()
   /** key -> queue entry */
   const queue = new Map()
   /** source -> { nulls, notBefore, nextContentAt } */
@@ -325,6 +329,7 @@ function createEngine(deps) {
       unsighted.delete(key)
       inputs.delete(key)
       rejudges.delete(key)
+      readRejudged.delete(key)
       gone.push(key)
     }
     clear(gone)
@@ -354,8 +359,52 @@ function createEngine(deps) {
       } else if (!s) show(key, 'pending', null)
       if (needsWork(key, it)) enqueue(it, !!before && before.rev !== it.rev && wasWorking(key))
       else queue.delete(key)
+      judgeReadAgain(key, !!before && before.rev === it.rev && before.read === false && it.read === true)
     }
     wake()
+  }
+
+  /**
+   * The item is read now and the verdict it shows was made while it was unread: judged again (tag `read`, one request),
+   * so the instructions decide where a read item goes ("Rest: things I have already read"). Reading does not change
+   * the rev, so without this a DM placed in Now stays there after the person read it. Checked at a flip this window
+   * sees and whenever a verdict is applied (a restart's cache take, an item read while cockpit was closed or in
+   * another window, a flip that landed while the first judge was on its way). Not when the read is the verdict's own
+   * doing: its Mark read (done, or would-do in Trial mode) or its filing (the model would call a filed item "already
+   * read" and move it out of Filed). Never for the person's verdict; once per rev in this window (set only when the
+   * re-judge was taken: one refused because the item is queued is checked again when that verdict lands). Like every
+   * re-judge it only places: the rev's first verdict exists, so the news gate refuses any action.
+   * `flipped`: this window saw the flip, which tells for a verdict that does not record its read state.
+   */
+  function judgeReadAgain(key, flipped) {
+    const it = items.get(key)
+    const v = results.get(key)
+    if (!it || it.read !== true || !v || v.rev !== it.rev || v.by === 'person') return
+    if (!(v.read === false || (v.read === undefined && flipped))) return
+    if (readRejudged.get(key) === it.rev) return
+    if ((Array.isArray(v.actions) && v.actions.includes('markRead')) || (eff && eff.special && v.group === eff.special)) return
+    // Not at the front: a read item waits behind unread ones (a start after the person read many items elsewhere).
+    if (rejudge(it.source, it.id, 'read', false)) readRejudged.set(key, it.rev)
+  }
+
+  /**
+   * Judge the item's current rev again (the watch: a Jira issue it names changed; the person read it). Never for a rev
+   * the person corrected, nor while the item is queued anyway; at most once per change `tag`. The new verdict only
+   * places: the rev's first verdict exists, so the news gate refuses any action (and decide is told it is not first,
+   * should that verdict's write have failed). `front`: ahead of the queue (the watch's change).
+   */
+  function rejudge(source, id, tag, front = true) {
+    const key = keyOf(source, id)
+    const it = items.get(key)
+    if (!it || !it.eligible || !basisCore) return false
+    const cur = results.get(key)
+    if (!cur || cur.rev !== it.rev || cur.by === 'person') return false
+    const was = rejudges.get(key)
+    if ((was && was.tag === tag) || queue.has(key)) return false
+    rejudges.set(key, { rev: it.rev, newerThan: cur.at, tag: String(tag).slice(0, 32) })
+    enqueue(it, front)
+    wake()
+    return true
   }
 
   const working = new Set()
@@ -526,6 +575,9 @@ function createEngine(deps) {
     const rj = rejudges.get(key)
     const newer = (x) => !rj || rj.rev !== it.rev || (typeof x.at === 'number' && x.at > rj.newerThan)
     let v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev && personFits(x)) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
+    // A verdict stored before verdicts kept their read state: the record's `read` is the state its newest write judged
+    // under, so it tells for the newest verdict only (a later read of the item is judged again: judgeReadAgain).
+    if (v && v.by !== 'person' && v.read === undefined && rec.verdicts[0] === v) v = { ...v, read: rec.read }
     // A model verdict from the cache leaves out what a person said must not be done to the rev, in any project.
     if (v && v.by !== 'person') v = withoutNot(v, rec.verdicts.filter((x) => x.by === 'person' && x.rev === it.rev && Array.isArray(x.not)).flatMap((x) => x.not))
     if (v) {
@@ -581,6 +633,7 @@ function createEngine(deps) {
     if (rj && (rj.rev !== v.rev || v.by === 'person' || v.at > rj.newerThan)) rejudges.delete(key)
     show(key, 'judged', v)
     if (v.by === 'person') return
+    judgeReadAgain(key, false)
     const lk = `${key}\u0000${v.rev}\u0000${v.basis}`
     if (!logged.has(lk)) {
       logged.add(lk)
@@ -761,7 +814,8 @@ function createEngine(deps) {
       const tags = freshTags(deps.rand)
       // A re-judge's verdict must be newer than the one it replaces, even within one clock tick.
       const rjw = rejudges.get(key)
-      const judgedAt = Math.max(clock.now(), rjw && rjw.rev === q.rev ? rjw.newerThan + 1 : 0)
+      const again = !!rjw && rjw.rev === q.rev
+      const judgedAt = Math.max(clock.now(), again ? rjw.newerThan + 1 : 0)
       const history = deps.history ? await safeHistory(it, q.rec) : []
       if (!live(q)) return
       // Lookups: the keys the item names, pre-fetched (a first-run item gets the structured fields only); the rest
@@ -818,7 +872,8 @@ function createEngine(deps) {
       // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
       inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups, item: it.item })
       const a = checked.answer
-      let v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      // `read`: the read state the prompt showed (a verdict made while unread is judged again once the item is read).
+      let v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(typeof it.read === 'boolean' ? { read: it.read } : {}), ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
       msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
@@ -847,7 +902,7 @@ function createEngine(deps) {
       let outcome = null
       if (deps.decide) {
         try {
-          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first) && unsighted.get(key) !== q.rev, firstAt: put ? put.firstAt : undefined, offer, ourBasis: basis })
+          outcome = await deps.decide({ key, it, verdict: v, first: !again && !!(put && put.first) && unsighted.get(key) !== q.rev, firstAt: put ? put.firstAt : undefined, offer, ourBasis: basis })
         } catch (e) {
           log.warn(`act: ${why(e)}`)
         }
@@ -884,24 +939,7 @@ function createEngine(deps) {
       const i = inputs.get(key)
       return it && i && i.rev === it.rev ? i : null
     },
-    /**
-     * Judge the item's current rev again (the watch: a Jira issue it names changed). Never for a rev the person
-     * corrected, nor while the item is queued anyway; at most once per change `tag`. The new verdict only places: the
-     * rev's first verdict exists, so the news gate refuses any action.
-     */
-    rejudge(source, id, tag) {
-      const key = keyOf(source, id)
-      const it = items.get(key)
-      if (!it || !it.eligible || !basisCore) return false
-      const cur = results.get(key)
-      if (!cur || cur.rev !== it.rev || cur.by === 'person') return false
-      const was = rejudges.get(key)
-      if ((was && was.tag === tag) || queue.has(key)) return false
-      rejudges.set(key, { rev: it.rev, newerThan: cur.at, tag: String(tag).slice(0, 32) })
-      enqueue(it, true)
-      wake()
-      return true
-    },
+    rejudge,
     /** Every item with a row (shown). */
     keys: () => [...shown.keys()].filter((k) => items.has(k)),
     effective: () => eff,
