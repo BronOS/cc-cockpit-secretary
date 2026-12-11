@@ -584,7 +584,13 @@ function start(ctx, opts = {}) {
           if (page.scope !== 'app') return { error: 'refused' }
           const patch = own(m, 'patch')
           if (!isObj(patch)) return { error: 'bad request' }
-          actor.setPolicy(await writePolicy(ctx.appStorage, patch, clock.now()))
+          try {
+            actor.setPolicy(await writePolicy(ctx.appStorage, patch, clock.now()))
+          } catch (e) {
+            // Unreadable settings: nothing is saved (a save from the defaults would turn Act back on); the page says so.
+            if (e && e.locked) return { error: e.message }
+            throw e
+          }
           provider.refreshAll()
           return state()
         })

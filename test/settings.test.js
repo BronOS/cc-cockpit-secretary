@@ -86,3 +86,14 @@ test('the page: the policy is written by the app page only, times stamped here, 
   assert.equal(page.posted[1].state.policy.trial, false)
   assert.ok(Array.isArray(page.posted[1].state.recent))
 })
+
+test('the page: a policy save while the settings are unreadable is refused with a reload hint, nothing written', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  w.appStorage.map.set('policy', 'garbage')
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'savePolicy', patch: { trial: false } })
+  await until(() => page.posted.length === 1, 'answer')
+  assert.match(page.posted[0].error, /could not be read, so nothing was saved: reload the page/)
+  assert.equal(w.appStorage.map.get('policy'), 'garbage')
+})

@@ -63,10 +63,12 @@ async function readPolicy(app) {
 /**
  * The record after the page's change. `patch`: `{ trial?: boolean, sources?: { [pluginId]: { act?, sessions? } },
  * playbooks?: { [name]: { mode } } }`, untrusted; `now`: the handler's clock. A locked policy is not a base to
- * build on: the change starts from the defaults with Trial on, so a store that failed to read never widens by a save.
+ * build on: there is no change from it (throws). Building from the defaults would turn Act back on for every source the
+ * person had switched off, whatever the patch, as soon as a read failed once.
  */
 function nextPolicy(current, patch, now) {
-  const base = current && current.ok ? current : { ...defaults() }
+  if (!current || !current.ok) throw lockedError()
+  const base = current
   const out = { v: 1, trial: base.trial, trialOffAt: base.trialOffAt, sources: { ...base.sources }, playbooks: { ...base.playbooks } }
   if (!isObj(patch)) return out
   const t = own(patch, 'trial')
@@ -98,7 +100,9 @@ function nextPolicy(current, patch, now) {
   return out
 }
 
-/** Store a change (the page handler only). Returns the policy as read back. */
+const lockedError = () => Object.assign(new Error("Secretary's settings could not be read, so nothing was saved: reload the page and try again"), { locked: true })
+
+/** Store a change (the page handler only). Returns the policy as read back. Refuses (throws) while the record is unreadable. */
 async function writePolicy(app, patch, now) {
   const next = nextPolicy(await readPolicy(app), patch, now)
   await app.set(KEY, next)
