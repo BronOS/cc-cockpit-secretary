@@ -368,3 +368,18 @@ test('a fresh answer that picks an action not offered: dropped, no label, nothin
   assert.deepEqual((await w.sec.store.readLog())[0].would, [])
 })
 
+test('a restart that takes its verdicts from the cache does not log them again', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const storage = fakeAppStorage()
+  const a = makeWindow({ clock, appStorage, server, storage, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  await a.collect()
+  await clock.advance(3000)
+  assert.equal((await a.sec.store.readLog()).length, 1)
+  const b = makeWindow({ clock, appStorage, server, storage, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  await b.collect()
+  await clock.advance(3000)
+  assert.equal(server.chats.length, 1)
+  assert.equal((await b.sec.store.readLog()).length, 1)
+})

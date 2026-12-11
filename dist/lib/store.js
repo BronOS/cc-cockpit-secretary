@@ -376,7 +376,19 @@ function createStore(app, project, opts = {}) {
     const job = logChain.then(async () => {
       const raw = await project.get('log').catch(() => undefined)
       const list = Array.isArray(raw) ? raw : []
-      await project.set('log', [...list, ...entries].slice(-KEEP.log))
+      // A decision is logged once per (item, rev, basis): each start shows the verdicts it takes from the cache again,
+      // and with the judge time kept they would come back as exact copies.
+      const idOf = (e) => (isObj(e) && e.kind !== 'session' && typeof e.basis === 'string' ? JSON.stringify([e.source, e.id, e.rev, e.basis]) : null)
+      const seen = new Set(list.map(idOf).filter(Boolean))
+      const fresh = entries.filter((e) => {
+        const k = idOf(e)
+        if (!k) return true
+        if (seen.has(k)) return false
+        seen.add(k)
+        return true
+      })
+      if (!fresh.length) return
+      await project.set('log', [...list, ...fresh].slice(-KEEP.log))
     })
     logChain = job.catch(() => {})
     return job
