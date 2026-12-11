@@ -478,3 +478,36 @@ test('a throw while judging ends the pass but not the work: the queue is picked 
   assert.equal(w.server.chats.length, 1)
   assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
 })
+
+test('reconcile passes of one source never overtake each other: a slow first-sight look does not bring back an old rev', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  // The start pass's first-sight lookups (reads of the items' records) wait until released.
+  let release
+  const gate = new Promise((r) => (release = r))
+  let held = 0
+  const get = appStorage.get.bind(appStorage)
+  appStorage.get = async (k) => {
+    if (k.startsWith('i:') && held < 2) {
+      held++
+      await gate
+    }
+    return get(k)
+  }
+  const src = fakeSource('mail', [item('x', 'r1', clock.now() - 60 * MIN), item('y', 'r1', clock.now() - 60 * MIN)])
+  const w = makeWindow({ clock, appStorage, sources: [src], model: { firstRun: 'new' } })
+  const collecting = w.collect()
+  await until(() => held === 2, 'the start pass waits on its lookups')
+  // Meanwhile y changes and a new mail arrives: a later pass reads them.
+  src.items[1] = item('y', 'r2', clock.now() - 60 * MIN)
+  src.items.push(item('n', 'r1', clock.now() + 1000))
+  w.set.emit('mail', 'sync', { items: src.items, state: 'ok' })
+  await turns(20)
+  release()
+  await collecting
+  for (let i = 0; i < 6; i++) await clock.advance(2000)
+  assert.equal(w.sec.engine.explain('mail', 'y').rev, 'r2')
+  assert.ok(w.sec.engine.explain('mail', 'n'), 'the new mail is still there')
+  assert.deepEqual(w.labels('mail', 'n'), ['sec:today'])
+  assert.deepEqual(w.labels('mail', 'y'), ['sec:today'], 'y changed after the first sight: judged at r2')
+})

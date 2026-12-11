@@ -119,8 +119,9 @@ case <id>                                one saved correction and the item as th
 
 Each Wrong? on a row is saved in the project's plugin data (`cases/`): the item as it was judged (read afresh at Wrong?
 time; only its title and preview when the full item is gone, marked partial), what Secretary decided and what you
-expected, never the prompt itself. After a Save of the instructions they are replayed once through the model, after the
-items waiting to be judged; Re-check on the page or `ccc secretary eval --runs 3` replays each three times. The page
+expected, never the prompt itself. After a Save of the instructions or the model they are replayed once through the
+model, after the items waiting to be judged, in the window you saved in; other open windows mark their last result as
+changed since, for a Re-check there. Re-check on the page or `ccc secretary eval --runs 3` replays each three times. The page
 shows "61 of 64 still right" and lists the ones that are not, with Open. With Claude each replay is a turn on your
 subscription; the page says how many. "Improve with Claude" in Wrong? opens a Claude tab on that correction: it reads the
 case through `ccc secretary case`, changes the cheapest sentence of your instructions, re-checks the draft, and is told to

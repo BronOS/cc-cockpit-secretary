@@ -95,6 +95,8 @@ function createEngine(deps) {
   const baselineRetry = new Set()
   /** key -> the rev this window took from the cache: never news in this window (its re-judge only re-places). */
   const unsighted = new Map()
+  /** pluginId -> the newest reconcile pass's promise (passes of one source run one after another). */
+  const reconcileChains = new Map()
   /** key -> the first rev this window saw for the item (a later rev is a change: judged whatever its time) */
   const firstSeen = new Map()
   const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
@@ -248,8 +250,22 @@ function createEngine(deps) {
     return true
   }
 
-  /** Bring this window in line with one source's items now (any change of the source). */
-  async function reconcile(pluginId) {
+  /**
+   * Bring this window in line with one source's items now (any change of the source), one pass at a time per source: a pass awaits (the first-sight time,
+   * first-sight lookups) holding the snapshot it read, and a later pass that finished first was overwritten by it
+   * (older revs back, items it added deleted as gone). A pass queued behind another reads the view afresh.
+   */
+  function reconcile(pluginId) {
+    const prev = reconcileChains.get(pluginId) || Promise.resolve()
+    const p = prev.catch(() => {}).then(() => reconcileNow(pluginId))
+    reconcileChains.set(pluginId, p)
+    p.catch(() => {}).finally(() => {
+      if (reconcileChains.get(pluginId) === p) reconcileChains.delete(pluginId)
+    })
+    return p
+  }
+
+  async function reconcileNow(pluginId) {
     if (disposed) return
     const view = sources() ? sources().get(pluginId) : null
     if (view && view.loaded && !baselines.has(pluginId)) {
@@ -484,6 +500,18 @@ function createEngine(deps) {
   }
 
   /** The cache for the queued rev: a hit is shown; a failed mark for this basis ends the item's work for this rev. */
+  /**
+   * A model verdict without the actions a person's "Should not …" ruled out for its rev (`nots`), in any project: a
+   * "not file" also takes it out of the special group (to its keep group, else the first other group).
+   */
+  function withoutNot(v, nots) {
+    if (!nots.length) return v
+    const special = eff && eff.special
+    const unfile = nots.includes('file') && special && v.group === special
+    const keep = v.keep && v.keep !== special ? v.keep : ((eff.groups.find((g) => g.id !== special) || { id: v.group }).id)
+    return { ...v, actions: v.actions.filter((x) => !nots.includes(x)), ...(unfile ? { group: keep } : {}) }
+  }
+
   async function fromCache(q) {
     q.looked = true
     const key = keyOf(q.source, q.id)
@@ -497,7 +525,9 @@ function createEngine(deps) {
     // The person's verdict for the rev first, whatever basis it was written under.
     const rj = rejudges.get(key)
     const newer = (x) => !rj || rj.rev !== it.rev || (typeof x.at === 'number' && x.at > rj.newerThan)
-    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev && personFits(x)) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
+    let v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev && personFits(x)) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
+    // A model verdict from the cache leaves out what a person said must not be done to the rev, in any project.
+    if (v && v.by !== 'person') v = withoutNot(v, rec.verdicts.filter((x) => x.by === 'person' && x.rev === it.rev && Array.isArray(x.not)).flatMap((x) => x.not))
     if (v) {
       counters.cacheHits++
       // This project has now seen the rev with a verdict: a later re-judge here (an instructions edit, the Jira watch)
@@ -788,7 +818,7 @@ function createEngine(deps) {
       // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
       inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups, item: it.item })
       const a = checked.answer
-      const v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      let v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
       msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
@@ -811,6 +841,8 @@ function createEngine(deps) {
         counters.dropped++
         return
       }
+      // The person said, in another project, what must not be done to this rev: not here either (shown and acted).
+      if (put && Array.isArray(put.not)) v = withoutNot(v, put.not)
       // Acting is decided only on a verdict this window wrote (a failed write is no news: no action).
       let outcome = null
       if (deps.decide) {

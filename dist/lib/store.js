@@ -243,7 +243,10 @@ function createStore(app, project, opts = {}) {
     counted()
     const record = recordOf(out, source, id)
     const firstOfRev = project && firstBy[project] ? firstBy[project][clean.rev] : record.firstAt[clean.rev]
-    return { record, first, firstAt: firstOfRev }
+    // A person's "Should not …" for this rev binds every project, even one where that verdict's group does not stand
+    // (another project's Groups): the caller leaves those actions out.
+    const not = [...new Set(rec.verdicts.filter((x) => x.by === 'person' && x.rev === clean.rev && Array.isArray(x.not)).flatMap((x) => x.not))]
+    return { record, first, firstAt: firstOfRev, ...(not.length ? { not } : {}) }
   }
 
   /**

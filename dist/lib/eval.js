@@ -3,9 +3,12 @@
 //
 // - No side effects: a replay calls `model.judge` and nothing else: no verdict written, no action, no log entry,
 //   no claim, no counter of the live engine.
-// - One run at a time. A Save of the instructions starts `--runs 1` at the lowest priority: each case waits until
-//   the live queue is empty (a Save also re-judges every row), and a newer Save cancels it and starts over. `--runs 3`
-//   only from Re-check or `ccc secretary eval`, which replaces nothing that runs.
+// - One run at a time. A Save of the instructions or the model starts `--runs 1` at the lowest priority, in the
+//   window that saved only: each case waits until the live queue is empty (a Save also re-judges every row), and a
+//   newer Save cancels it and starts over. Another window's change cancels a run of the saved text here and marks the
+//   last result stale (`tag`). `--runs 3` only from Re-check or `ccc secretary eval`, which replaces nothing that runs.
+// - A result is written only when every call reached the model (an answer that does not validate counts, as the
+//   case's own "without a usable answer"); else the last result stays.
 // - `start` answers at once (a `ccc` call has 30 s); `status` reads the progress and the last result.
 // - Results carry ids and counts only. A case whose expected group is not in today's groups is skipped (not counted);
 //   a `partial` case (title and preview only) is replayed and counted like any other, and listed.
@@ -74,7 +77,10 @@ function createEval(deps) {
 
   async function run(job) {
     const eff = job.effective || deps.effective()
+    const tag = deps.tag ? deps.tag() : null
     const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, passed: [], wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
+    // Calls that failed for want of the model (down, timed out, refused), not for an answer that did not validate.
+    let outages = 0
     const groups = new Set(eff && eff.ok ? eff.groups.map((g) => g.id) : [])
     const ids = deps.cases.ids()
     job.total = ids.length
@@ -100,8 +106,10 @@ function createEval(deps) {
         } catch (e) {
           r = { error: why(e) }
         }
-        if (r.error) err++
-        else if (r.ok) pass++
+        if (r.error) {
+          err++
+          if (r.error !== 'unusable') outages++
+        } else if (r.ok) pass++
       }
       if (err === job.runs) {
         result.errors.push(id)
@@ -124,11 +132,15 @@ function createEval(deps) {
     }
     // The instructions changed while it ran (a Save here or in another window, which starts its own run): this is
     // a result for a text no longer in force, and must not be shown as the new one's.
+    // The model too: a result for another model is not this one's.
     const nowEff = deps.effective()
-    if (!nowEff || nowEff.text !== eff.text) return null
-    // Every counted case failed with an error (the model went away): the last good result stays.
-    if (result.counted === 0 && result.errors.length > 0) {
-      log.warn(`eval: ${result.errors.length} errors, nothing counted; the last result is kept`)
+    if (!nowEff || nowEff.text !== eff.text || (deps.tag && deps.tag() !== tag)) return null
+    if (tag !== null) result.tag = tag
+    // A call the model was not there for (it went away partway) is a hole in the result, even one call of a 3-run
+    // (it turns a right case flaky): the last good result stays. An answer that never validates is the case's own
+    // result ("without a usable answer"), never a reason to keep an older one, or one such case would freeze it.
+    if (outages > 0) {
+      log.warn(`eval: ${outages} calls without the model; the last result is kept`)
       return result
     }
     const last = job.runs === 3 ? await deps.storage.get(LAST3_KEY).catch(() => undefined) : undefined
@@ -184,6 +196,8 @@ function createEval(deps) {
       running: current ? { runs: current.runs, reason: current.reason, draft: !!current.effective, done: current.done, total: current.total, startedAt: current.startedAt } : null,
       last: last && typeof last === 'object' ? last : null,
       draft: draft && typeof draft === 'object' ? draft : null,
+      // The last result was run under another text or model than today's (a result from before tags: not known).
+      stale: !!(last && typeof last === 'object' && typeof last.tag === 'string' && deps.tag && last.tag !== deps.tag()),
       cases: deps.cases.count(),
     }
   }
@@ -197,7 +211,16 @@ function createEval(deps) {
     return eff && eff.ok ? userFor(c, eff).user.text : null
   }
 
-  return { start, status, cost, userText, wait: () => latest || Promise.resolve(null), cancel: () => current && (current.cancelled = true) }
+  return {
+    start,
+    status,
+    cost,
+    userText,
+    wait: () => latest || Promise.resolve(null),
+    cancel: () => current && (current.cancelled = true),
+    /** Cancel a run of the saved text (not a draft's): what it rests on changed. */
+    cancelSaved: () => current && !current.effective && (current.cancelled = true),
+  }
 }
 
 module.exports = { createEval, LAST_KEY, LAST3_KEY, DRAFT_KEY }

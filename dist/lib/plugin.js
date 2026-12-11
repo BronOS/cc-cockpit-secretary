@@ -207,6 +207,7 @@ function start(ctx, opts = {}) {
     cases,
     model,
     effective: () => effective,
+    tag: () => evalTag(),
     // Nothing due to be judged and the model is not known to be down. After a Save its state reads "unknown"
     // until the next request (the live queue may be empty: corrected rows are not re-judged), so "ready" would wait
     // for ever. An item waiting out its retry is not due: one answer that never validates held a run for ~36 minutes.
@@ -255,9 +256,14 @@ function start(ctx, opts = {}) {
     provider.refreshAll()
   }
 
-  let refreshedOnce = false
-  /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
-  async function refresh() {
+  /** What a re-check's result rests on: the model and the instructions in force (a result under others is stale). */
+  const evalTag = () => require('./util').h(`${modelKey()}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
+
+  /**
+   * Read the settings and both texts again; tell the engine when what a verdict rests on changed. `o.savedFrom`: the
+   * eval tag before this window's own Save (the page's, or `ccc`'s here), whose re-check this window starts.
+   */
+  async function refresh(o = {}) {
     const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     const firstRunBefore = cfg.firstRun
     try {
@@ -277,10 +283,14 @@ function start(ctx, opts = {}) {
     }
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     if (after !== before) await engine.rebasis()
-    // The saved corrections are re-checked once at each change of what a verdict rests on: this window's Save, or one
-    // another window made (a global text is every project's), or a model change. Never at the first read.
-    if (after !== before && refreshedOnce && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
-    refreshedOnce = true
+    // The saved corrections are re-checked once after a Save, in the window that saved: with Claude these are real
+    // turns, and every open project window re-checking every change spent them many times over. Other windows show
+    // their last result as stale (its tag is not today's) with Re-check beside it. Compared with the tag from before
+    // the write, so a minute's refresh that read the new text first does not swallow the Save's re-check.
+    if (o.savedFrom !== undefined && o.savedFrom !== evalTag() && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
+    // Changed elsewhere: a re-check running here is for the old text or model and would be dropped at its end; stop
+    // it now rather than spend its turns (a draft's run is for its own text and goes on).
+    else if (after !== before && o.savedFrom === undefined) evals.cancelSaved()
     await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
     if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
@@ -399,10 +409,11 @@ function start(ctx, opts = {}) {
       const empty = level === 'project' && !text.trim()
       const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
       if (!v.ok) return { ok: false, errors: v.errors }
+      const savedFrom = evalTag()
       const version = await store.setIns(level, empty ? '' : text, by)
       // refresh() starts the re-check of the saved corrections (lowest priority, after the live re-judge; a newer
       // Save replaces the run; never awaited: the answer is the save's).
-      await refresh()
+      await refresh({ savedFrom })
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
@@ -486,7 +497,8 @@ function start(ctx, opts = {}) {
   /** The Saved corrections card: counts, the last result and the run in progress; never a case's text. */
   async function correctionsView() {
     const s = await evalStatus()
-    const last = s.last ? { at: s.last.at, runs: s.last.runs, right: s.last.right, counted: s.last.counted, flaky: s.last.flaky.length, wrong: s.last.wrong.length } : null
+    // `stale`: the result is for another text or model than today's (a Save in another window): "changed since".
+    const last = s.last ? { at: s.last.at, runs: s.last.runs, right: s.last.right, counted: s.last.counted, flaky: s.last.flaky.length, wrong: s.last.wrong.length, stale: !!s.stale } : null
     return {
       count: s.cases,
       last,
@@ -542,6 +554,12 @@ function start(ctx, opts = {}) {
   }
 
   const CHANGED_ELSEWHERE = 'the instructions were changed elsewhere since this page read them: nothing was saved'
+  const MODEL_CHANGED_ELSEWHERE = 'the model settings were changed elsewhere since this page read them: nothing was saved'
+  /**
+   * The model settings' base, as the page was given them: a hash of the stored settings (as read), so a page open since
+   * before another window's change cannot write that window's choice back with its next save (it spreads every field).
+   */
+  const configBaseOf = (stored) => require('./util').h(JSON.stringify(configOf(stored))).slice(0, 16)
   /**
    * Whether the level's newest version is no longer the one the page edited (`base`: the version number it was given).
    * A page that sends no base is not checked (an older page); one that does never overwrites a newer `ccc` set.
@@ -569,11 +587,18 @@ function start(ctx, opts = {}) {
       // showing another window's old choice writes it back with its next Save or Test.
       let config = cfg
       let configUnread = false
+      let configBase = null
       try {
-        config = configOf(await store.getModel())
+        const stored = await store.getModel()
+        config = configOf(stored)
+        configBase = configBaseOf(stored)
       } catch {
         configUnread = true
       }
+      // The versions before the texts: a Save landing between the two reads then pairs the new text with the old number,
+      // and this page's next Save is refused (changed elsewhere); the other order paired the old text with the new
+      // number, and that Save overwrote the new text.
+      const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       const shown = { ...texts }
       try {
         const g = await store.getIns('global')
@@ -588,7 +613,6 @@ function start(ctx, opts = {}) {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
         keyServer = keySet ? (await ctx.secrets.get(KEY_ORIGIN)) || null : null
       } catch {}
-      const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
       const isStart = (e) => e.kind === 'session' && e.step === 'start'
       const groupName = groupNames(effective)
@@ -600,6 +624,8 @@ function start(ctx, opts = {}) {
           // Ids for the page's logic, with the group's name as written and each action's label beside them for display.
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, actionLabel: actionLabel(r.action), undone: r.undone !== undefined })),
           config,
+          // Sent back as `base` with saveModel: a save over settings changed since is refused (`changed: true`).
+          configBase,
           ...(configUnread ? { configUnread: true } : {}),
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
@@ -627,11 +653,16 @@ function start(ctx, opts = {}) {
       if (op === 'saveModel') {
         return void reply('saved', async () => {
           // Over the stored settings, not this window's copy; unreadable ones are not written over.
-          const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
+          const stored = await store.getModel()
+          // A page that sends no base is not checked (an older page); one that does never overwrites a newer save.
+          const b = own(m, 'base')
+          if (b !== undefined && b !== configBaseOf(stored)) return { error: MODEL_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
+          const next = configOf({ ...configOf(stored), ...(isObj(own(m, 'config')) ? m.config : {}) })
           const bad = next.provider === 'other' ? urlProblem(next.url) : null
           if (bad) return { error: bad }
+          const savedFrom = evalTag()
           await store.setModel(next)
-          await refresh()
+          await refresh({ savedFrom })
           return state()
         })
       }

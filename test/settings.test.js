@@ -189,3 +189,57 @@ test('Test right after the server comes up: no backoff carried from the window\'
   await until(() => page.posted.length === 1, 'test')
   assert.equal(page.posted[0].test.health.state, 'ready')
 })
+
+test('a model save carries the settings it edited; settings changed elsewhere since are not written back', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  const base = page.posted[0].state.configBase
+  assert.equal(typeof base, 'string')
+  // Another window switches to Claude meanwhile; this page, still showing Other, changes First run.
+  w.appStorage.map.set('model', { ...w.appStorage.map.get('model'), provider: 'claude' })
+  page.send({ op: 'saveModel', base, config: { ...page.posted[0].state.config, firstRun: 'unread3d' } })
+  await until(() => page.posted.length === 2, 'refused')
+  assert.equal(page.posted[1].changed, true)
+  assert.match(page.posted[1].error, /changed elsewhere/)
+  assert.equal(page.posted[1].state.config.provider, 'claude', 'the stored values, to show')
+  assert.equal(w.appStorage.map.get('model').provider, 'claude', 'nothing written')
+  assert.notEqual(w.appStorage.map.get('model').firstRun, 'unread3d')
+  // With the base it was just given, the save goes through.
+  page.send({ op: 'saveModel', base: page.posted[1].state.configBase, config: { firstRun: 'unread3d' } })
+  await until(() => page.posted.length === 3, 'saved')
+  assert.equal(page.posted[2].error, undefined)
+  assert.equal(w.appStorage.map.get('model').firstRun, 'unread3d')
+  assert.equal(w.appStorage.map.get('model').provider, 'claude')
+})
+
+test('a Save landing between the page state\'s reads never lets this page overwrite it', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  const { DEFAULT_TEXT } = require('../dist/lib/instructions')
+  // While the state reads the global text, another window's Save lands (version, then text, as the store writes).
+  const get = w.appStorage.get.bind(w.appStorage)
+  let armed = true
+  w.appStorage.get = async (k) => {
+    const v = await get(k)
+    if (armed && k === 'ins') {
+      armed = false
+      const n = (w.appStorage.map.get('ins:n') || 0) + 1
+      const text = DEFAULT_TEXT + '\n# Notes\nfrom elsewhere\n'
+      w.appStorage.map.set('ins:n', n)
+      w.appStorage.map.set(`ins:v:${n}`, { text, at: 1, by: 'cli' })
+      w.appStorage.map.set('ins', { text, at: 1, v: n })
+    }
+    return v
+  }
+  page.send({ op: 'state' })
+  await until(() => page.posted.length === 1, 'state')
+  const s = page.posted[0].state
+  const base = (s.versions.global[0] || { n: 0 }).n
+  page.send({ op: 'saveIns', level: 'global', base, text: s.instructions.global + '\n# Notes\nmine\n' })
+  await until(() => page.posted.length === 2, 'answered')
+  assert.match(w.appStorage.map.get('ins').text, /from elsewhere/, 'not overwritten')
+})
