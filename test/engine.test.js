@@ -29,18 +29,19 @@ test('trial: a filed verdict shows its keep group, would-file and every picked a
   const clock = fakeClock()
   const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN, { actions: [{ id: 'markRead', label: 'Mark read' }, { id: 'flag', label: 'Flag' }] })])
   const server = fakeServer()
-  server.chat = () => chatAnswer(verdict({ group: 'filed', keep: 'fyi', actions: ['markRead', 'flag'] }))
+  server.chat = () => chatAnswer(verdict({ group: 'filed', keep: 'fyi', actions: ['markRead'] }))
   const w = makeWindow({ clock, sources: [src], server })
   await w.collect()
   await until(() => w.labels('mail', 'a').includes('sec:fyi'), 'a verdict')
-  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi', 'sec:would-file', 'sec:would-markRead', 'sec:would-flag'])
-  // The offer reached the schema; nothing was acted on (no act call exists on the fake source).
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi', 'sec:would-file', 'sec:would-markRead'])
+  // The offer reached the schema (markRead only: a source's other actions, Flag here, are never offered); nothing
+  // was acted on.
   const schema = server.chats[0].response_format.json_schema.schema
-  assert.deepEqual(schema.properties.actions.items.enum.sort(), ['flag', 'markRead'])
+  assert.deepEqual(schema.properties.actions.items.enum, ['markRead'])
   await clock.advance(3000)
   const log = await w.sec.store.readLog()
   assert.equal(log.length, 1)
-  assert.deepEqual(log[0].would, ['file', 'markRead', 'flag'])
+  assert.deepEqual(log[0].would, ['file', 'markRead'])
 })
 
 test('no snapshot() call: no content read and no model call', T, async () => {
