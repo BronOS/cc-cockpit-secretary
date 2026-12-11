@@ -61,7 +61,22 @@
     return JSON.stringify(data === undefined ? null : data)
   }
 
-  const api = { refillModel, testText, sendsToText, errorTarget, dataKey }
+  /**
+   * One level's instructions (all projects, this project) against a new state. `shown` is the saved text the page last
+   * put in the box for that level, `edited` whether the person changed the box (or the level's kept draft) since.
+   * Claude saves through `ccc secretary instructions set` (D2) and another window through its own page, so the saved
+   * text can change while this page is open; the box used to keep the old text and Save wrote it back over the newer
+   * version without a word.
+   * - 'same': nothing changed.
+   * - 'redraw': changed elsewhere and untouched here: show the new text.
+   * - 'stale': changed elsewhere and edited here: keep the person's text, say Save would replace the other version.
+   */
+  function insSync({ saved, shown, edited }) {
+    if (saved === shown) return 'same'
+    return edited ? 'stale' : 'redraw'
+  }
+
+  const api = { refillModel, testText, sendsToText, errorTarget, dataKey, insSync }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

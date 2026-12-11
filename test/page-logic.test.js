@@ -51,3 +51,10 @@ test('dataKey: the same data gives the same key, a change a new one', () => {
   assert.notEqual(P.dataKey(a), P.dataKey([{ ...a[0], act: false }]))
   assert.equal(P.dataKey(undefined), P.dataKey(null))
 })
+
+test('insSync: text saved elsewhere replaces an untouched box, and is flagged over an edited one', () => {
+  assert.equal(P.insSync({ saved: 'a', shown: 'a', edited: false }), 'same')
+  assert.equal(P.insSync({ saved: 'a', shown: 'a', edited: true }), 'same')
+  assert.equal(P.insSync({ saved: 'b', shown: 'a', edited: false }), 'redraw')
+  assert.equal(P.insSync({ saved: 'b', shown: 'a', edited: true }), 'stale')
+})

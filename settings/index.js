@@ -7,8 +7,11 @@
   const $ = (id) => document.getElementById(id)
   let state = null
   let level = 'global'
-  let dirty = { global: false, project: false }
   let drafts = { global: null, project: null }
+  // The saved text last put in the box per level, and the levels whose saved text changed elsewhere (Claude, another
+  // window) while the person was editing them here (logic.js insSync).
+  const shown = { global: null, project: null }
+  const stale = { global: false, project: false }
   // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
   let ownSave = false
   // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
@@ -85,12 +88,38 @@
     }
   }
 
+  // The saved instructions changed elsewhere: an untouched level shows the new text, an edited one keeps the person's
+  // text and says Save would replace the other version (with Load the saved text to take it instead).
+  function syncIns() {
+    const ins = state.instructions
+    let redraw = false
+    for (const lvl of ['global', 'project']) {
+      const saved = lvl === 'project' ? ins.project : ins.global
+      const mine = lvl === level ? $('text').value : drafts[lvl]
+      const edited = mine !== null && mine !== shown[lvl]
+      const what = P.insSync({ saved, shown: shown[lvl], edited })
+      if (what === 'redraw') {
+        drafts[lvl] = null
+        stale[lvl] = false
+        if (lvl === level) redraw = true
+        else shown[lvl] = saved
+      } else if (what === 'stale') stale[lvl] = true
+    }
+    if (redraw) renderIns()
+    else $('insStale').hidden = !stale[level]
+  }
+
   function renderIns() {
     const ins = state.instructions
     const projectRadio = document.querySelector('input[name="level"][value="project"]')
     projectRadio.disabled = !ins.hasProject
     const saved = level === 'project' ? ins.project : ins.global
-    $('text').value = drafts[level] !== null ? drafts[level] : saved
+    if (drafts[level] !== null) $('text').value = drafts[level]
+    else {
+      $('text').value = saved
+      shown[level] = saved
+    }
+    $('insStale').hidden = !stale[level]
     const list = $('insErrors')
     list.textContent = ''
     for (const e of ins.ok ? [] : ins.errors) {
@@ -313,6 +342,8 @@
         modelAsk = null
       }
       if (first) renderIns()
+      // A save answers through its own branch below; any other state may carry text saved elsewhere.
+      else if (m.op !== 'savedIns') syncIns()
       renderStatus()
       renderPolicy()
       renderCorrections()
@@ -326,6 +357,7 @@
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
         drafts[level] = null
+        stale[level] = false
         say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`)
         renderIns()
       } else {
@@ -378,6 +410,12 @@
     send({ op: 'clearKey' })
   })
   $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
+  $('loadSaved').addEventListener('click', () => {
+    drafts[level] = null
+    stale[level] = false
+    say('insResult', '')
+    renderIns()
+  })
   $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value }))
   $('revert').addEventListener('click', () => {
     const n = Number($('versions').value)
