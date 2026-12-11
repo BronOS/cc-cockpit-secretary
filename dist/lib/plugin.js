@@ -504,6 +504,8 @@ function start(ctx, opts = {}) {
       closed = true
     })
     const state = async () => {
+      // The policy as stored now: another window's save shows here at once, not at this window's next minute.
+      actor.setPolicy(await readPolicy(ctx.appStorage))
       let keySet = false
       try {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'

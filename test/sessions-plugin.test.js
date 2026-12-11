@@ -250,6 +250,50 @@ test('a cached verdict judged first over 30 minutes ago starts nothing', T, asyn
   assert.deepEqual(await b.sessionLog(), [])
 })
 
+/** Two windows started before window 1's page saves `patch`; the item reaches window 1 first, then window 2 (cache). */
+async function savedAfterStart(patch, live = {}) {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'], ...live })
+  const srcA = H.fakeSource('chat', [])
+  const srcB = H.fakeSource('chat', [])
+  const a = sessionsWindow({ clock, appStorage, sources: [srcA] })
+  const b = sessionsWindow({ clock, appStorage, sources: [srcB], projectDir: '/projects/other' })
+  await a.collect()
+  await b.collect()
+  const page = a.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await H.until(() => page.posted.length === 1, 'state')
+  page.send({ op: 'savePolicy', patch })
+  await H.until(() => page.posted.length === 2, 'saved')
+  await clock.advance(1000)
+  const it = night(clock)
+  srcA.items.push(it)
+  srcA.onChange({ ...it })
+  await clock.advance(3000)
+  await a.idle()
+  srcB.items.push({ ...it })
+  srcB.onChange({ ...it })
+  await clock.advance(3000)
+  await b.idle()
+  return { a, b, clock }
+}
+
+test('sessions turned on in window 1 after both started: window 2 reads it at once, "running in another window"', T, async () => {
+  const { a, b } = await savedAfterStart({ sources: { chat: { sessions: true } } }, { sessions: false })
+  await H.until(() => a.sess.opened.length === 1, 'window 1 opens')
+  await H.until(async () => (await b.sessionLog()).some((x) => /^running in another window/.test(x.skip || '')), 'window 2 logs it')
+  assert.equal(b.sess.opened.length, 0)
+  assert.deepEqual(b.placement('chat', 'night').notes, ['running in another window'])
+})
+
+test('Trial turned on in window 1 after both started: window 2 starts nothing and says would start', T, async () => {
+  const { a, b } = await savedAfterStart({ trial: true })
+  await H.until(() => (b.placement('chat', 'night') || {}).notes && b.placement('chat', 'night').notes.length > 0, 'window 2 notes the row')
+  assert.equal(a.sess.opened.length + b.sess.opened.length, 0)
+  assert.deepEqual(b.placement('chat', 'night').notes, ['would start night-incident'])
+})
+
 test('a cached verdict in Trial: the second window\'s row says would start too', T, async () => {
   const clock = H.fakeClock()
   const appStorage = H.fakeAppStorage()

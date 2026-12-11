@@ -174,17 +174,21 @@ function createActor(deps) {
     for (const a of picksOf(verdict, off, e.special)) {
       // Already done for this rev (a restart, or Trial turned back on since): nothing to say it would do.
       if (deps.ledger.live(it.source, it.id, it.rev, a.id)) continue
-      const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn() })
-      // A playbook pick that passes here comes from a verdict this window did not decide (the shared cache, or a
-      // restart): tried once per rev through the session gates (startCached), its note shown once it has one.
-      if (!s && isPlaybookAction(a.id) && deps.sessions && typeof deps.sessions.noteOf === 'function') {
+      // A playbook pick of a verdict this window did not decide (the shared cache, or a restart) is tried once per rev
+      // through the session gates (startCached). Its gates read the policy fresh there: this cached copy can be a
+      // minute old, and another window's save (sessions turned on, Trial turned on) must count at once. Its note is
+      // the try's own, shown once it has one; none is made here from the old copy.
+      if (isPlaybookAction(a.id) && sessionsOn() && typeof deps.sessions.noteOf === 'function') {
+        if (!offered.has(a.id)) continue
         const n = deps.sessions.noteOf(it.source, it.id, it.rev)
         if (n) {
           notes.push(n)
-          refused.push({ action: a.id, note: n })
-        } else if (verdict.by === 'model') startCached(it, a.id.slice(AUTOPILOT.length))
+          if (n.startsWith('would ')) would.push(a.id)
+          else refused.push({ action: a.id, note: n })
+        } else if (verdict.by === 'model') startCached(it, verdict, a, { offered, special: e.special, firstGroup, placed })
         continue
       }
+      const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn() })
       if (!s || !s.note) continue
       notes.push(s.note)
       if (s.note.startsWith('would ')) would.push(a.id)
@@ -202,16 +206,24 @@ function createActor(deps) {
    * starts nothing old), then gate 5's rev. sessions.js runs its own gates; the claim and its app-wide start mark keep
    * the rev to one session whichever window starts it. Not awaited: a row draw never waits on it.
    */
-  function startCached(it, name) {
+  function startCached(it, verdict, a, at) {
     const k = keyOf(it.source, it.id)
     if (triedCached.get(k) === it.rev) return
     if (triedCached.size > 5000) triedCached.clear()
     triedCached.set(k, it.rev)
+    const name = a.id.slice(AUTOPILOT.length)
     void (async () => {
+      // Gates 2 and 3 on the policy as stored now (as decide reads it), which also refreshes this window's copy.
+      const p = await deps.readPolicy()
+      policy = p
+      const s = staticGates({ action: a, verdict, source: it.source, policy: p, sessions: sessionsOn(), ...at })
+      if (s) {
+        if (s.note) deps.sessions.noteRow(it.source, it.id, it.rev, s.note)
+        return
+      }
       const rec = await deps.store.getItem(it.source, it.id)
       const firstAt = rec && rec.firstAt ? rec.firstAt[it.rev] : undefined
-      const p = policy
-      if (!p || !p.ok || typeof firstAt !== 'number') return
+      if (!p.ok || typeof firstAt !== 'number') return
       const since = Math.max(p.trialOffAt || 0, sourceRule(p, it.source).sessionsAt || 0)
       const baseline = deps.baselineOf(it.source)
       const fresh = deps.sessions.CACHED_FRESH_MS || 0
