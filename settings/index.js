@@ -139,6 +139,10 @@
     recent.textContent = ''
     if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
     for (const r of state.recent) {
+      if (r.kind === 'session') {
+        li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → Autopilot session ${r.playbook}: ${r.note}`)
+        continue
+      }
       const what = [...r.would.map((a) => `would ${a}`), ...r.refused].join(', ')
       li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → ${r.group}: ${what}`)
     }

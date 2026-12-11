@@ -74,7 +74,8 @@
     ],
     "provides": {
       "inbox-annotate": 1,
-      "inbox-placement": 1
+      "inbox-placement": 1,
+      "autopilot": 1
     }
   }
 }

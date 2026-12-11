@@ -284,6 +284,7 @@ function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir,
     lines: [],
     emitted: [],
     placed: [],
+    started: [],
     notices: [],
     provided: {},
     commands: {},
@@ -328,6 +329,7 @@ function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir,
     },
     emit(name, event, data) {
       if (name === 'inbox-placement') return void ctx.placed.push({ event, data: structuredClone(data) })
+      if (name === 'autopilot') return void ctx.started.push({ event, data: structuredClone(data) })
       if (name !== 'inbox-annotate') throw new Error(`emit on ${name}`)
       ctx.emitted.push({ event, data: structuredClone(data) })
     },
