@@ -114,6 +114,7 @@ test('the page: a URL with a user name, password or query is not saved; nothing 
   assert.match(page.posted[3].error, /not saved/)
   assert.ok(!JSON.stringify(w.appStorage.map.get('model') || {}).includes('pw'))
 })
+
 test('the page shows the settings as stored now, and a read error gives no defaults and saves nothing', T, async () => {
   const w = makeWindow()
   await w.sec.ready
@@ -136,4 +137,31 @@ test('the page shows the settings as stored now, and a read error gives no defau
   assert.match(page.posted[2].error, /storage down/)
   w.appStorage.fail = null
   assert.notEqual(w.appStorage.map.get('model').firstRun, 'unread', 'nothing written')
+})
+
+test('an instructions Save carries the version it edited; one made elsewhere since is not overwritten', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  const top = (p) => (p.state.versions.global[0] || { n: 0 }).n
+  const b0 = top(page.posted[0])
+  const text = page.posted[0].state.instructions.global
+  page.send({ op: 'saveIns', level: 'global', base: b0, text: text + '\n# Notes\nfrom the page\n' })
+  await until(() => page.posted.length === 2, 'saved')
+  assert.equal(page.posted[1].result.ok, true)
+  const b1 = top(page.posted[1])
+  assert.equal((await w.run(['instructions', 'set', '-'], { stdin: text + '\n# Notes\nfrom ccc\n' })).code, 0)
+  page.send({ op: 'saveIns', level: 'global', base: b1, text: text + '\n# Notes\nstale page\n' })
+  await until(() => page.posted.length === 3, 'refused')
+  assert.equal(page.posted[2].changed, true)
+  assert.match(page.posted[2].error, /changed elsewhere/)
+  assert.match(page.posted[2].state.instructions.global, /from ccc/, 'the page is given the newer text')
+  page.send({ op: 'revert', level: 'global', base: b1, n: b1 })
+  await until(() => page.posted.length === 4, 'refused')
+  assert.equal(page.posted[3].changed, true)
+  page.send({ op: 'saveIns', level: 'global', base: top(page.posted[2]), text: text + '\n# Notes\nnow\n' })
+  await until(() => page.posted.length === 5, 'saved')
+  assert.equal(page.posted[4].result.ok, true)
 })

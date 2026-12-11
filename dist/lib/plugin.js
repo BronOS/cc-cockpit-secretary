@@ -527,6 +527,17 @@ function start(ctx, opts = {}) {
     disposers.push(ctx.settingsPage.onOpen((page) => openPage(page)))
   }
 
+  const CHANGED_ELSEWHERE = 'the instructions were changed elsewhere since this page read them: nothing was saved'
+  /**
+   * Whether the level's newest version is no longer the one the page edited (`base`: the version number it was given).
+   * A page that sends no base is not checked (an older page); one that does never overwrites a newer `ccc` set.
+   */
+  async function movedSince(level, b) {
+    if (b === undefined) return false
+    const top = ((await store.versions(level))[0] || { n: 0 }).n
+    return !(Number.isInteger(b) && b === top)
+  }
+
   function openPage(page) {
     let closed = false
     const post = (m) => {
@@ -677,6 +688,7 @@ function start(ctx, opts = {}) {
       if (op === 'saveIns') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
+          if (await movedSince(level, own(m, 'base'))) return { error: CHANGED_ELSEWHERE, changed: true, ...(await state()) }
           const r = await instructions.set(level, own(m, 'text'), 'page')
           return { result: r, ...(await state()) }
         })
@@ -684,6 +696,7 @@ function start(ctx, opts = {}) {
       if (op === 'revert') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
+          if (await movedSince(level, own(m, 'base'))) return { error: CHANGED_ELSEWHERE, changed: true, ...(await state()) }
           const r = await instructions.revert(level, Number(own(m, 'n')), 'page')
           return { result: r, ...(await state()) }
         })
