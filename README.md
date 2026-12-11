@@ -105,8 +105,10 @@ expected, never the prompt itself. After a Save of the instructions they are rep
 items waiting to be judged; Re-check on the page or `ccc secretary eval --runs 3` replays each three times. The page
 shows "61 of 64 still right" and lists the ones that are not, with Open. With Claude each replay is a turn on your
 subscription; the page says how many. "Improve with Claude" in Wrong? opens a Claude tab on that correction: it reads the
-case through `ccc secretary case`, changes the cheapest sentence of your instructions, re-checks the draft, and saves only
-after you say yes in the tab.
+case through `ccc secretary case`, changes the cheapest sentence of your instructions, re-checks the draft, and is told to
+save only after you say yes in the tab. That is the tab's instruction, not something the code enforces: like your own
+Claude tabs, it can run `ccc secretary instructions set`. Every save is a numbered version, and
+`ccc secretary instructions revert <n>` (or Revert on the page) takes it back.
 
 With the Jira plugin installed, an item that names an issue key (CP-123) in its title or labels is judged with that
 issue's status, assignee, description and latest comments, capped and fenced as someone else's text; a key only in the
