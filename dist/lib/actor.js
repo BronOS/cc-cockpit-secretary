@@ -67,12 +67,7 @@ function createActor(deps) {
     // Re-read just before the effect: since gate 5, playbook starts, the cap's count and earlier acts each took up to
     // their timeout, and a source's act takes no rev. A reply that arrived meanwhile must not be marked read by the old
     // verdict, and Trial (or Act off) set in another window must stop it.
-    const now = current(it.source, it.id)
-    if (!now || now.rev !== it.rev) return false
-    if (a.id !== 'file') {
-      if (!(now.actions || []).some((x) => x.id === a.id)) return false
-      if (a.id === 'markRead' && now.read === true) return false
-    }
+    // The policy first (it awaits the store), then the item (read in the same step as the act's start).
     let p
     try {
       p = await deps.readPolicy()
@@ -80,6 +75,12 @@ function createActor(deps) {
       return false
     }
     if (!p || !p.ok || p.trial || !sourceRule(p, it.source).act) return false
+    const now = current(it.source, it.id)
+    if (!now || now.rev !== it.rev) return false
+    if (a.id !== 'file') {
+      if (!(now.actions || []).some((x) => x.id === a.id)) return false
+      if (a.id === 'markRead' && now.read === true) return false
+    }
     if (a.id !== 'file') {
       const handle = deps.sources() ? deps.sources().handle(it.source) : null
       if (!handle || typeof handle.act !== 'function') return false
