@@ -12,7 +12,7 @@ with a one-line summary and a reason. What it does follows one Markdown text in 
 
 - `ccc secretary instructions get`: the text in force (all projects, plus this project's added text).
 - `ccc secretary instructions get --global` / `--project`: one level as stored.
-- `ccc secretary why <source:id>`: how one item was judged (the group, why, what it would have done).
+- `ccc secretary why <source:id>`: how one item was judged (the group, why, what ran and what the gates said).
 - `ccc secretary log 20`: the last decisions.
 
 ## The format
@@ -37,7 +37,7 @@ Sections start with `# ` (one hash and a space). Code reads only two lists; the 
 - `# Groups`: `- <id>: <what belongs there>`, ids lower case (`a-z`, digits, `-`), 1 to 20 groups, unique. At most one
   `(special)` group: the filed one; with it there must be at least one other group. An indented line continues the
   line above.
-- `# Autopilot`: `- <playbook name>: <when to start it>`. In this version nothing is started (Trial mode).
+- `# Autopilot`: `- <playbook name>: <when to start it>`. In this version nothing is started: a row says "would start <name>".
 - Every other section is free text for the model: who matters, what is urgent, what may be marked read.
 - **A "never" rule names where the item goes instead.** "Never file or mark read anything that mentions me: put it in
   fyi instead" holds; a bare "Never mark read anything that mentions me" loses to a broader rule such as "Everything

@@ -13,6 +13,13 @@ const { createStore } = require('./store')
 const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
+const { createLedger } = require('./ledger')
+const { readPolicy, writePolicy } = require('./policy')
+const { createActor } = require('./actor')
+const { createHistory } = require('./history')
+const { createCorrections } = require('./corrections')
+const { createProvider, SERVICE: PLACEMENT } = require('./provider')
+const { DAILY_ITEMS } = require('./ledger')
 const { DEFAULT_TEXT, MAX_BYTES, merge, validate } = require('./instructions')
 const { schemaOf, checkAnswer } = require('./answer')
 const { systemOf, userOf, freshTags, zone } = require('./prompt')
@@ -50,11 +57,34 @@ function start(ctx, opts = {}) {
   const modelKey = () => (cfg.provider === 'claude' ? `claude:${cfg.claudeModel}:${cfg.claudeEffort}` : `other:${cfg.model}`)
 
   let sources = null
-  const engine = createEngine({
+  const ledger = createLedger(ctx.appStorage, { clock, log })
+  // Filled below: the engine, the actor and the provider call each other through these late bindings.
+  let engine = null
+  let provider = null
+  let corrections = null
+  const actor = createActor({
+    store,
+    ledger,
+    sources: () => sources,
+    effective: () => engine.effective(),
+    baselineOf: (pid) => engine.baselineOf(pid),
+    readPolicy: () => readPolicy(ctx.appStorage),
+    notify: (text) => (typeof ctx.notify === 'function' ? ctx.notify(text, { title: 'Secretary' }) : undefined),
+    clock,
+    log,
+  })
+  const history = createHistory({ store, ledger, memory: (source, id) => (provider ? provider.memoryOf(source, id) : null) })
+  engine = createEngine({
     emit: (event, data) => ctx.services.emit(ANNOTATE, event, data),
     sources: () => sources,
     store,
     model,
+    decide: (a) => actor.decide(a),
+    preview: (it, v) => actor.preview(it, v),
+    history,
+    onShow: (key) => provider && provider.show(key),
+    onClear: (list) => provider && provider.clear(list),
+    onReadFlip: (it) => store.noteRead(it.source, it.id, it.rev),
     instructions: async () => effective,
     modelKey,
     firstRun: () => cfg.firstRun,
@@ -63,6 +93,30 @@ function start(ctx, opts = {}) {
     log,
     rand: opts.rand,
   })
+
+  /** The header chip: the model's state first, then the day's limit, then what the actions are doing. */
+  function statusText() {
+    const s = engine.status()
+    const p = actor.policy()
+    if (s.model.state === 'down') return 'model down'
+    if (s.model.state === 'misconfigured') return 'model not set up'
+    if (actor.paused()) return 'paused for today'
+    if (!p || !p.ok) return 'settings unreadable: nothing runs'
+    if (p.trial) return `trial · ${s.today.would} would-do today`
+    return `on · ${s.today.did} acted today`
+  }
+
+  corrections = createCorrections({ store, engine, actor, ledger, clock, log })
+  provider = createProvider({ engine, ledger, actor, corrections, emit: (event, data) => ctx.services.emit(PLACEMENT, event, data), status: () => ({ text: statusText() }), log })
+
+  /** The policy and the undo records again (another window's change); re-place what moved. */
+  async function refreshActing() {
+    actor.setPolicy(await readPolicy(ctx.appStorage))
+    const watched = new Set(engine.keys())
+    const changed = await ledger.refresh((source, id) => watched.has(`${source}\u0000${id}`))
+    for (const c of changed) provider.show(`${c.source}\u0000${c.id}`)
+    provider.refreshAll()
+  }
 
   /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
   async function refresh() {
@@ -80,6 +134,7 @@ function start(ctx, opts = {}) {
     }
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     if (after !== before) await engine.rebasis()
+    await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
     if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
   }
@@ -95,6 +150,8 @@ function start(ctx, opts = {}) {
   const base = (async () => {
     await refresh()
     await engine.start()
+    // Inbox asks for a snapshot when it notices the provider; a sync right after the start covers a reload it missed.
+    provider.sync()
   })()
   const ready = (async () => {
     await base
@@ -121,6 +178,19 @@ function start(ctx, opts = {}) {
       (e) => log.warn(`storage: ${why(e)}`)
     )
   }
+
+  ctx.services.provide(PLACEMENT, {
+    describe: () => provider.service.describe(),
+    snapshot: async () => {
+      await base
+      return provider.service.snapshot()
+    },
+    memory: (arg) => provider.service.memory(arg),
+    rowAction: async (ref, action, data) => {
+      await base
+      return provider.service.rowAction(ref, action, data)
+    },
+  })
 
   ctx.services.provide(ANNOTATE, {
     describe: async () => ({ label: 'Secretary' }),
@@ -179,15 +249,37 @@ function start(ctx, opts = {}) {
     },
   }
 
-  const status = async () => ({ provider: model.describe(), firstRun: cfg.firstRun, trial: true, engine: engine.status() })
+  const status = async () => {
+    const p = actor.policy()
+    return { provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status() }
+  }
+  /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
+  const explainOf = (source, id) => {
+    const e = engine.explain(source, id)
+    if (!e) return null
+    const entry = engine.entry(source, id)
+    const p = actor.policy()
+    return {
+      ...e,
+      policy: !p || !p.ok ? 'unreadable' : p.trial ? 'trial' : 'on',
+      notes: entry && entry.verdict ? actor.notesFor(entry, engine.basis()) : [],
+      done: entry ? ledger.liveFor(source, id, entry.it.rev).map((r) => r.action) : [],
+    }
+  }
+  const policyView = () => {
+    const p = actor.policy()
+    const list = sources ? sources.list() : []
+    return { ok: !!(p && p.ok), trial: !p || p.trial, dailyItems: DAILY_ITEMS, sources: list.map((v) => ({ pluginId: v.pluginId, label: v.desc.label, ...(p && p.ok ? p.sources[v.pluginId] || { act: true, sessions: false } : { act: false, sessions: false }) })) }
+  }
 
   disposers.push(
     ctx.cli.register('secretary', (argv, call) =>
       cli.run(argv, call, {
         status,
         instructions,
-        explain: (source, id) => engine.explain(source, id),
+        explain: (source, id) => explainOf(source, id),
         readLog: () => store.readLog(),
+        policy: async () => policyView(),
         isRunTab,
       })
     )
@@ -213,8 +305,12 @@ function start(ctx, opts = {}) {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
       } catch {}
       const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
+      const recent = (await store.readLog()).filter((e) => (e.would && e.would.length) || (e.refused && e.refused.length)).slice(-30).reverse()
       return {
         state: {
+          policy: policyView(),
+          recent: recent.map((e) => ({ at: e.at, title: e.title, group: e.keep && e.group === effective.special ? e.keep : e.group, would: e.would || [], refused: (e.refused || []).map((r) => r.note), why: e.why })),
+          done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, undone: r.undone !== undefined })),
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
@@ -241,6 +337,18 @@ function start(ctx, opts = {}) {
           const next = configOf({ ...cfg, ...(isObj(own(m, 'config')) ? m.config : {}) })
           await store.setModel(next)
           await refresh()
+          return state()
+        })
+      }
+      if (op === 'savePolicy') {
+        // The one writer of the policy: this handler, on the app-scope page. The times are stamped here, never taken
+        // from the page; nextPolicy keeps only known switches. Its own op, so the model fields are not redrawn.
+        return void reply('savedPolicy', async () => {
+          if (page.scope !== 'app') return { error: 'refused' }
+          const patch = own(m, 'patch')
+          if (!isObj(patch)) return { error: 'bad request' }
+          actor.setPolicy(await writePolicy(ctx.appStorage, patch, clock.now()))
+          provider.refreshAll()
           return state()
         })
       }
@@ -311,6 +419,9 @@ function start(ctx, opts = {}) {
 
   return {
     engine,
+    ledger,
+    actor,
+    provider,
     store,
     model,
     instructions,
