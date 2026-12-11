@@ -131,9 +131,12 @@ function createEngine(deps) {
   const basisOf = (kind) => (basisCore ? `${basisCore}:${kind}` : null)
 
   /** Whether `v` is a verdict this window may show for item `it` now. The person's (Wrong?) holds for its rev. */
+  /** A person's verdict counts in this project only when its group is one of this project's (another may differ). */
+  const personFits = (v) => !!eff && eff.ok && eff.groups.some((g) => g.id === v.group)
+
   function fits(v, it) {
     if (!v || v.rev !== it.rev) return false
-    if (v.by === 'person') return true
+    if (v.by === 'person') return personFits(v)
     if (v.basis === basisOf('content')) return it.hasContent
     if (v.basis === basisOf('preview')) return !it.hasContent || v.fallback === true
     return false
@@ -448,7 +451,7 @@ function createEngine(deps) {
     // The person's verdict for the rev first, whatever basis it was written under.
     const rj = rejudges.get(key)
     const newer = (x) => !rj || rj.rev !== it.rev || (typeof x.at === 'number' && x.at > rj.newerThan)
-    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
+    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev && personFits(x)) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
     if (v) {
       counters.cacheHits++
       // This project has now seen the rev with a verdict: a later re-judge here (an instructions edit, the Jira watch)
@@ -738,7 +741,7 @@ function createEngine(deps) {
       }
       let put = null
       try {
-        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true, project: projectTag })
+        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true, project: projectTag, groups: eff.groups.map((g) => g.id) })
       } catch (e) {
         noteError('cache')
         log.warn(`store: put: ${why(e)}`)

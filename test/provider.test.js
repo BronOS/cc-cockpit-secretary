@@ -137,3 +137,23 @@ test('a project that placed another project\'s cached verdict does not act on it
   assert.equal(server.chats.length, 2, 'the re-judge ran')
   assert.deepEqual([...s1.acts, ...s2.acts], [], 'a re-judge only re-places')
 })
+
+test('a person\'s verdict from a project whose Groups differ does not stand here: this project judges the rev', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const s1 = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const s2 = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = (body) => chatAnswer(verdict(/- mine:/.test(body.messages[0].content) ? { group: 'mine', keep: 'mine', actions: [] } : { group: 'fyi', keep: 'fyi', actions: [] }))
+  const w1 = makeWindow({ clock, appStorage, sources: [s1], server })
+  await w1.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  assert.deepEqual(await w1.ctx.provided['inbox-placement'].rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'today' }), { ok: true })
+  const w2 = makeWindow({ clock, appStorage, sources: [s2], server, projectDir: '/projects/other' })
+  await w2.sec.ready
+  assert.equal((await w2.run(['instructions', 'set', '-', '--project'], { stdin: '# Groups\n- mine: what is mine\n' })).code, 0)
+  await w2.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  assert.equal(w2.placement('mail', 'a').group, 'mine')
+  assert.equal(w1.placement('mail', 'a').group, 'today', 'the person\'s verdict still stands where it was given')
+})
