@@ -53,7 +53,11 @@ function createActor(deps) {
 
   function picksOf(verdict, offer, special) {
     const labelOf = (id) => ((offer || []).find((a) => a.id === id) || {}).label || id
-    return [...(special && verdict.group === special ? [{ id: 'file', label: 'File' }] : []), ...verdict.actions.map((id) => ({ id, label: labelOf(id) }))]
+    // The filing names the special group as the instructions write it: the row shows in its keep group until filed.
+    const e = deps.effective()
+    const g = e && special ? (e.groups || []).find((x) => x.id === special) : null
+    const to = g ? g.name || g.id : special
+    return [...(special && verdict.group === special ? [{ id: 'file', label: 'File', to }] : []), ...verdict.actions.map((id) => ({ id, label: labelOf(id) }))]
   }
 
   const placedOf = (verdict, special) => (special && verdict.group === special ? verdict.keep || verdict.group : verdict.group)

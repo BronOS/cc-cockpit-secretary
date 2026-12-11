@@ -150,3 +150,18 @@ test('the log and Recent decisions name groups as written and actions in words',
   await until(() => page.posted.length === 1, 'state')
   assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.would]), [['FYI', ['mark read']]])
 })
+
+test('a filing verdict in Trial: the row, the log and the page name the special group it would go to', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'filed', keep: 'fyi', actions: [] }))
+  const w = makeWindow({ clock, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 60000)])] })
+  await w.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  assert.deepEqual(w.placement('mail', 'a').notes, ['would file to Filed'])
+  assert.match((await w.run(['log'])).stdout, /→ Filed \(shown in FYI until filed\) {2}would: file to Filed/)
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'state' })
+  await until(() => page.posted.length === 1, 'state')
+  assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.would]), [['FYI', ['file to Filed']]])
+})

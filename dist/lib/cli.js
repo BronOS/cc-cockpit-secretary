@@ -260,7 +260,7 @@ const sessionLine = (e) => `${time(e.at)}  ${oneLine(e.title || e.id || '', 60)}
 const logLine = (e) =>
   e.kind === 'session'
     ? sessionLine(e)
-    : `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (${e.keep})` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
+    : `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (shown in ${e.keep} until filed)` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
 
 function policyText(p) {
   const lines = []

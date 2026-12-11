@@ -521,7 +521,7 @@ function start(ctx, opts = {}) {
       return {
         state: {
           policy: policyView(),
-          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : { at: e.at, title: e.title, group: groupName(e.keep && e.group === effective.special ? e.keep : e.group), would: (e.would || []).map(actionWords), refused: (e.refused || []).map((r) => r.note), why: e.why })),
+          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : { at: e.at, title: e.title, group: groupName(e.keep && e.group === effective.special ? e.keep : e.group), would: (e.would || []).map((a) => actionWords(a, effective.special ? groupName(effective.special) : null)), refused: (e.refused || []).map((r) => r.note), why: e.why })),
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: actionWords(r.action), undone: r.undone !== undefined })),
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },

@@ -6,9 +6,13 @@
 
 const KNOWN = { markRead: 'mark read', markUnread: 'mark unread', file: 'file' }
 
-/** An action id in words. */
-function actionWords(id) {
+/**
+ * An action id in words. `fileTo`: the special group's name, so filing names where it goes ("file to Filed"): a filing
+ * verdict shows in its keep group until it is filed, and a bare "would file" beside "FYI" read as if the two disagreed.
+ */
+function actionWords(id, fileTo) {
   const s = String(id)
+  if (s === 'file' && fileTo) return `file to ${fileTo}`
   if (s.startsWith('autopilot:')) return `start ${s.slice(10)}`
   return KNOWN[s] || s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
 }
@@ -24,14 +28,15 @@ const groupNames = (effective) => {
 function namedEntry(e, effective) {
   if (!e || e.kind === 'session') return e
   const name = groupNames(effective)
-  const words = (list) => (Array.isArray(list) ? list.map(actionWords) : list)
+  const fileTo = effective && effective.special ? name(effective.special) : null
+  const words = (list) => (Array.isArray(list) ? list.map((a) => actionWords(a, fileTo)) : list)
   return {
     ...e,
     group: name(e.group),
     keep: e.keep ? name(e.keep) : e.keep,
     did: words(e.did),
     would: words(e.would),
-    refused: Array.isArray(e.refused) ? e.refused.map((r) => ({ ...r, action: actionWords(r.action) })) : e.refused,
+    refused: Array.isArray(e.refused) ? e.refused.map((r) => ({ ...r, action: actionWords(r.action, fileTo) })) : e.refused,
   }
 }
 
