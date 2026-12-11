@@ -35,6 +35,19 @@ function createCorrections(deps) {
    * What a saved correction freezes, read before the person's verdict is written: the facts, what this window's judge
    * had (history, lookups, its now) or, judged elsewhere, the model verdict's now; the expectation from the press.
    */
+  /**
+   * The item as the judge saw it: this window's judge kept it; otherwise the item now, with what Secretary itself did
+   * to it taken back (a Mark read it ran makes the item read and drops the action, and a case built on that could never
+   * fail "Should not mark read").
+   */
+  function judgedItem(it, inp) {
+    if (inp && inp.item) return inp.item
+    const item = it.item
+    if (!deps.ledger || !deps.ledger.live(it.source, it.id, it.rev, 'markRead')) return item
+    const actions = (item.actions || []).filter((a) => a && a.id !== 'markUnread' && a.id !== 'markRead')
+    return { ...item, read: false, actions: [{ id: 'markRead', label: 'Mark read' }, ...actions] }
+  }
+
   async function seedOf(entry, group, rejects, data) {
     const it = entry.it
     const e = deps.engine.effective()
@@ -47,7 +60,7 @@ function createCorrections(deps) {
     const special = e ? e.special : null
     return {
       source: { pluginId: it.source, label: it.label, kind: it.kind, hasContent: !!it.hasContent },
-      item: it.item,
+      item: judgedItem(it, inp),
       rev: it.rev,
       now: inp ? inp.now : mv ? mv.at : clock.now(),
       tz: inp ? inp.tz : zone(),

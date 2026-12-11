@@ -141,3 +141,25 @@ test('Wrong? "Should not be filed" on a filed row with the form\'s default group
   assert.equal(last.expected.file, false)
 })
 
+test('a case saved after Secretary marked the item read freezes the item as the judge saw it', T, async () => {
+  const { createCorrections } = require('../dist/lib/corrections')
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: ['markRead'] }, { live: true })
+  await until(() => x.src.acts.length === 1, 'marked read')
+  x.src.items[0] = { ...x.src.items[0], read: true, actions: [{ id: 'open', label: 'Open' }, { id: 'markUnread', label: 'Mark unread' }] }
+  x.w.set.emit('mail', 'item', x.src.items[0])
+  await x.clock.advance(3000)
+  const entry = x.w.sec.engine.entry('mail', 'a')
+  assert.equal(entry.it.item.read, true)
+  // Judged elsewhere first (no inputs here: the item now, with Secretary's own mark read taken back), then this window's
+  // judge's frozen item. The first Wrong? undoes the mark read, so the order matters.
+  for (const engine of [{ ...x.w.sec.engine, effective: () => x.w.sec.engine.effective(), inputsOf: () => null }, x.w.sec.engine]) {
+    const seeds = []
+    const corr = createCorrections({ store: x.w.sec.store, engine, actor: x.w.sec.actor, ledger: x.w.sec.ledger, cases: { add: async (s) => seeds.push(s) }, clock: x.clock })
+    await corr.wrong(entry, { group: 'today', actions: ['not:markRead'] })
+    await until(() => seeds.length === 1, 'the seed')
+    const s = seeds[0]
+    assert.equal(s.item.read, false)
+    assert.ok(s.item.actions.some((a) => a.id === 'markRead'))
+    assert.ok(!s.item.actions.some((a) => a.id === 'markUnread'))
+  }
+})
