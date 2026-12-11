@@ -1,0 +1,351 @@
+'use strict'
+// The list of model servers (model.js createModel): order, failover, warning state, re-checks, keys per server, the
+// migration from 0.1.2's single config and the connectionId.
+const { test, afterEach } = require('node:test')
+const assert = require('node:assert/strict')
+const T = { timeout: 5000 }
+const { createModel, configOf, storedOf, serversFrom, keyNames, legacyKeyOf, MIGRATED_ID, MAX_SERVERS, NAME_MAX, RECHECK_MS } = require('../dist/lib/model')
+const { fakeClaude, fakeServer, fakeClock, chatAnswer, verdict, tempDir, cleanup } = require('./helpers')
+
+afterEach(cleanup)
+const req = { system: 'SYS', user: 'USER TEXT', schema: { type: 'object' } }
+
+const A = { id: 'sa', type: 'other', name: 'Mac', url: 'http://127.0.0.1:8000/v1', model: 'qwen' }
+const B = { id: 'sb', type: 'other', name: 'VM', url: 'http://192.168.1.10:8000/v1', model: 'qwen' }
+const C = { id: 'sc', type: 'claude', name: '', claudeModel: 'haiku', claudeEffort: 'low' }
+
+/** Two fake servers behind one fetch, by host: `a` at 127.0.0.1:8000, `b` at 192.168.1.10:8000. */
+function twoServers() {
+  const a = fakeServer()
+  const b = fakeServer()
+  const byHost = { '127.0.0.1:8000': a, '192.168.1.10:8000': b }
+  const fetch = (url, init) => {
+    const s = byHost[new URL(url).host]
+    if (!s) throw new Error(`no fake server at ${url}`)
+    return s.fetch(url, init)
+  }
+  return { a, b, fetch }
+}
+
+function list(servers, o = {}) {
+  const net = o.net || twoServers()
+  const clock = o.clock || fakeClock()
+  const cl = o.claude || fakeClaude()
+  const cfg = { connectionId: 'conn-1', servers, firstRun: 'new' }
+  const m = createModel(o.cfg || (() => cfg), { fetch: net.fetch, exec: cl.exec, secrets: o.secrets, clock, dataDir: tempDir(), fresh: o.fresh, changed: o.changed })
+  return { m, net, clock, cl, cfg }
+}
+const byId = (m, id) => m.servers().find((s) => s.id === id)
+
+test('order: the first server answers while it works; the second is never asked', T, async () => {
+  const { m, net } = list([A, B])
+  for (let i = 0; i < 3; i++) assert.equal((await m.judge(req)).server, 'sa')
+  assert.equal(net.b.calls.length, 0)
+  assert.deepEqual(m.servers().map((s) => s.state), ['inUse', 'standby'])
+})
+
+test('failover on each failure kind: the request goes to the next at once and the failed one is warned', T, async () => {
+  const cases = [
+    { kind: 'unreachable', set: (a) => (a.chat = () => ({ network: true })) },
+    { kind: 'server', set: (a) => (a.chat = () => ({ status: 503, json: {} })), reason: /answered 503/ },
+    { kind: 'server', set: (a) => (a.chat = () => ({ status: 429, json: {} })), reason: /answered 429/ },
+    { kind: 'auth', set: (a) => (a.chat = () => ({ status: 401, json: {} })), reason: /refused the API key \(401\)/ },
+    { kind: 'http', set: (a) => (a.chat = () => ({ status: 404, json: {} })), reason: /refused the request \(404\)/ },
+    { kind: 'timeout', set: (a) => (a.chat = () => ({ hang: true })), timeoutMs: 1000 },
+  ]
+  for (const c of cases) {
+    const { m, net, clock } = list([A, B])
+    c.set(net.a)
+    const t0 = clock.now()
+    const p = m.judge({ ...req, ...(c.timeoutMs ? { timeoutMs: c.timeoutMs } : {}) })
+    if (c.timeoutMs) {
+      await new Promise((r) => setImmediate(r))
+      await clock.advance(c.timeoutMs + 10)
+    }
+    const r = await p
+    assert.equal(r.ok, true, c.kind)
+    assert.equal(r.server, 'sb', c.kind)
+    assert.equal(net.b.chats.length, 1, c.kind)
+    const a = byId(m, 'sa')
+    assert.equal(a.state, 'failed', c.kind)
+    assert.equal(a.failed.kind, c.kind)
+    if (c.reason) assert.match(a.failed.reason, c.reason)
+    assert.equal(a.failed.since, t0 + (c.timeoutMs || 0), 'since: when it failed')
+    assert.equal(byId(m, 'sb').state, 'inUse', c.kind)
+  }
+})
+
+test('failover on setup failures: a key for another server, no model name, a claude missing flags, Claude reporting an error', T, async () => {
+  // A's key was entered for another origin: nothing is sent to A, B answers.
+  {
+    const secrets = { get: async (k) => ({ apiKey: 'sk-a', apiKeyOrigin: 'https://elsewhere.example' })[k] }
+    const { m, net } = list([{ ...A, id: MIGRATED_ID }, B], { secrets })
+    assert.equal((await m.judge(req)).server, 'sb')
+    assert.equal(net.a.calls.length, 0)
+    assert.equal(byId(m, MIGRATED_ID).failed.kind, 'setup')
+    assert.match(byId(m, MIGRATED_ID).failed.reason, /entered for another server/)
+  }
+  {
+    const { m } = list([{ ...A, model: '' }, B])
+    assert.equal((await m.judge(req)).server, 'sb')
+    assert.match(byId(m, 'sa').failed.reason, /no model name/)
+  }
+  {
+    const cl = fakeClaude()
+    cl.help = cl.help.replace('--safe-mode', '--other-mode')
+    const { m } = list([C, B], { claude: cl })
+    assert.equal((await m.judge(req)).server, 'sb')
+    assert.equal(cl.runs.length, 0)
+    assert.equal(byId(m, 'sc').failed.kind, 'setup')
+    assert.match(byId(m, 'sc').failed.reason, /lacks --safe-mode/)
+  }
+  {
+    const cl = fakeClaude()
+    cl.run = () => ({ code: 0, stdout: JSON.stringify({ ...cl.fixture, is_error: true, subtype: 'error_during_execution' }) })
+    const { m } = list([C, B], { claude: cl })
+    assert.equal((await m.judge(req)).server, 'sb')
+    assert.equal(byId(m, 'sc').failed.kind, 'unavailable')
+  }
+})
+
+test('an unusable answer is the item\'s, not the server\'s: no failover, no warning (0.1.2\'s handling)', T, async () => {
+  const { m, net } = list([A, B])
+  net.a.chat = () => ({ status: 200, json: { choices: [{ finish_reason: 'length', message: { content: '{' } }] } })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind], [false, 'invalid'])
+  assert.equal(net.b.calls.length, 0)
+  assert.equal(byId(m, 'sa').state, 'inUse')
+  // And the 400-to-response_format retry stays inside the server: no failure.
+  net.a.chat = (b) => (b.response_format ? { status: 400, json: {} } : chatAnswer(verdict()))
+  assert.equal((await m.judge(req)).server, 'sa')
+  assert.equal(net.b.calls.length, 0)
+})
+
+test('a dead first server costs one failure, not one per item', T, async () => {
+  const { m, net } = list([A, B])
+  net.a.chat = () => ({ network: true })
+  for (let i = 0; i < 5; i++) assert.equal((await m.judge(req)).server, 'sb')
+  assert.equal(net.a.calls.length, 1)
+  assert.equal(net.b.chats.length, 5)
+})
+
+test('background re-check: every 60 s, since kept while it fails, then back to the first and the warning cleared', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ network: true })
+  net.a.health = () => ({ network: true })
+  await m.judge(req)
+  const since = byId(m, 'sa').failed.since
+  // Not before its time.
+  await clock.advance(30000)
+  await m.recheck()
+  assert.equal(net.a.calls.length, 1)
+  // Due: checked, still down; since stays the first failure's.
+  await clock.advance(RECHECK_MS)
+  await m.recheck()
+  assert.equal(net.a.calls.filter((c) => c.url.endsWith('/models')).length, 1)
+  assert.equal(byId(m, 'sa').failed.since, since)
+  assert.equal((await m.judge(req)).server, 'sb')
+  // Up again: the next re-check clears it, and the next request goes to the first again.
+  net.a.health = () => ({ status: 200, json: { data: [] } })
+  net.a.chat = () => chatAnswer(verdict())
+  await clock.advance(RECHECK_MS)
+  await m.recheck()
+  assert.equal(byId(m, 'sa').state, 'inUse')
+  assert.equal(byId(m, 'sa').failed, undefined)
+  assert.equal(byId(m, 'sb').state, 'standby')
+  assert.equal((await m.judge(req)).server, 'sa')
+})
+
+test('a server that passes its health check but fails every request is re-checked ever less often; an answer resets it', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ status: 500, json: {} })
+  const gaps = []
+  await m.judge(req)
+  for (let i = 0; i < 6; i++) {
+    const f = byId(m, 'sa').failed
+    gaps.push(f.checkAt - clock.now())
+    await clock.advance(f.checkAt - clock.now())
+    await m.recheck()
+    assert.equal(byId(m, 'sa').state, 'inUse', 'the health check passed')
+    await m.judge(req)
+  }
+  // 60 s, then doubling to 10 minutes (each less the tick's slack).
+  assert.deepEqual(gaps.map((g) => Math.round(g / 1000)), [55, 115, 235, 475, 595, 595])
+  net.a.chat = () => chatAnswer(verdict())
+  await clock.advance(byId(m, 'sa').failed.checkAt - clock.now())
+  await m.recheck()
+  assert.equal((await m.judge(req)).server, 'sa')
+  net.a.chat = () => ({ status: 500, json: {} })
+  await m.judge(req)
+  assert.equal(Math.round((byId(m, 'sa').failed.checkAt - clock.now()) / 1000), 55)
+})
+
+test('all down: the outage of 0.1.2 (the last failure in its kinds, each server under its own backoff)', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ status: 503, json: {} })
+  net.b.chat = () => ({ network: true })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind], [false, 'down'])
+  assert.equal(m.describe().inUse, null)
+  assert.deepEqual(m.servers().map((s) => s.state), ['failed', 'failed'])
+  // Within both backoffs: nothing is sent, down again (the engine keeps every row pending, eval keeps its result).
+  const calls = net.a.calls.length + net.b.calls.length
+  assert.equal((await m.judge(req)).kind, 'down')
+  assert.equal(net.a.calls.length + net.b.calls.length, calls)
+  // The engine's health check names both.
+  net.a.health = () => ({ network: true })
+  net.b.health = () => ({ network: true })
+  await clock.advance(5000)
+  const h = await m.health()
+  assert.equal(h.state, 'down')
+  assert.match(h.reason, /Mac: the server could not be reached; VM: the server could not be reached/)
+  // A 5xx from the last one keeps its code (eval counts it as an outage).
+  await clock.advance(10 * 60000)
+  net.b.chat = () => ({ status: 502, json: {} })
+  const r2 = await m.judge(req)
+  assert.deepEqual([r2.kind, r2.code], ['down', 502])
+  // One comes back: health is ready on it, and requests go there.
+  net.b.health = () => ({ status: 200, json: { data: [] } })
+  net.b.chat = () => chatAnswer(verdict())
+  await clock.advance(10 * 60000)
+  assert.equal((await m.health()).state, 'ready')
+  assert.equal((await m.judge(req)).server, 'sb')
+})
+
+test('a poison item every server refuses (400) ends as that item\'s failure, not a standing outage', T, async () => {
+  const { m, net } = list([A, B])
+  net.a.chat = () => ({ status: 400, json: {} })
+  net.b.chat = () => ({ status: 400, json: {} })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind, r.code], [false, 'http', 400])
+  // The next item is still tried: the failed servers are asked again when none is left.
+  net.a.chat = () => chatAnswer(verdict())
+  assert.equal((await m.judge(req)).server, 'sa')
+})
+
+test('a one-server list is 0.1.2\'s single model: kinds and backoff unchanged', T, async () => {
+  const { m, net, clock } = list([A])
+  net.a.chat = () => ({ status: 503, json: {} })
+  const waits = []
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await m.judge(req)).kind, 'down')
+    waits.push(m.state().downUntil - clock.now())
+    await clock.advance(waits[i])
+  }
+  assert.deepEqual(waits, [2000, 4000, 8000])
+  net.a.chat = () => ({ network: true })
+  await clock.advance(60000)
+  const h = await m.health()
+  assert.equal(h.state, 'ready')
+  assert.equal(h.reason, undefined)
+})
+
+test('keys never cross servers: each goes only to its own server and origin, plain http to another machine included', T, async () => {
+  const store = { 'apiKey:sa': 'sk-a', 'apiKeyOrigin:sa': 'http://127.0.0.1:8000', 'apiKey:sb': 'sk-b', 'apiKeyOrigin:sb': 'http://192.168.1.10:8000' }
+  const secrets = { get: async (k) => store[k] }
+  const { m, net } = list([A, B], { secrets })
+  net.a.chat = () => ({ network: true })
+  assert.equal((await m.judge(req)).server, 'sb')
+  const auth = (s) => s.calls.map((c) => c.init.headers && c.init.headers.authorization)
+  assert.deepEqual(auth(net.a), ['Bearer sk-a'])
+  // B is plain http to another machine: its own key is sent there (the page warns), A's never.
+  assert.deepEqual(auth(net.b), ['Bearer sk-b'])
+  // B with no key of its own: nothing, never A's.
+  delete store['apiKey:sb']
+  const two = list([A, B], { secrets })
+  two.net.a.chat = () => ({ network: true })
+  await two.m.judge(req)
+  assert.deepEqual(auth(two.net.b), [undefined])
+  // Two servers on one origin: the second never gets the first's key.
+  const same = list([A, { ...A, id: 'sd', model: 'other-model' }], { secrets })
+  same.net.a.chat = (body) => (body.model === 'qwen' ? { status: 503, json: {} } : chatAnswer(verdict()))
+  assert.equal((await same.m.judge(req)).server, 'sd')
+  assert.deepEqual(auth(same.net.a), ['Bearer sk-a', undefined])
+})
+
+test('another window changed or removed a server: nothing is sent to it, the window refreshes, no warning', T, async () => {
+  let stored = storedOf({ connectionId: 'conn-1', servers: [configOf({ servers: [A] }).servers[0], configOf({ servers: [B] }).servers[0]], firstRun: 'new' })
+  let changed = 0
+  const { m, net } = list([A, B], { fresh: async () => stored, changed: () => changed++ })
+  assert.equal((await m.judge(req)).server, 'sa')
+  stored = { ...stored, servers: [stored.servers[1]] }
+  assert.equal((await m.judge(req)).kind, 'down')
+  assert.equal(changed, 1)
+  assert.equal(net.a.chats.length, 1)
+  assert.equal(byId(m, 'sa').state, 'inUse')
+})
+
+test('an edit of a server starts its warning state over; a name change keeps it', T, async () => {
+  const cfg = { connectionId: 'conn-1', servers: [{ ...A }, { ...B }], firstRun: 'new' }
+  const { m, net } = list(null, { cfg: () => cfg })
+  net.a.chat = () => ({ network: true })
+  await m.judge(req)
+  cfg.servers = [{ ...A, name: 'My Mac' }, { ...B }]
+  assert.equal(byId(m, 'sa').state, 'failed')
+  assert.equal(byId(m, 'sa').name, 'My Mac')
+  cfg.servers = [{ ...A, name: 'My Mac', model: 'qwen-2' }, { ...B }]
+  assert.equal(byId(m, 'sa').state, 'inUse')
+})
+
+test('migration: a 0.1.2 config is a one-server list whose connectionId is 0.1.2\'s model key, its key under 0.1.2\'s names', T, () => {
+  // 0.1.2's modelKey (plugin.js), written out: the basis h(text, modelKey, PROMPT_VERSION) stays byte-identical.
+  const old = (c) => (c.provider === 'claude' ? `claude:${c.claudeModel}:${c.claudeEffort}` : `other:${new URL(c.url).origin}:${c.model}`)
+  for (const v1 of [
+    { provider: 'other', url: 'http://192.168.1.10:8000/v1/', model: 'qwen', claudeModel: 'sonnet', claudeEffort: 'low', firstRun: 'unread3d' },
+    { provider: 'claude', url: 'http://127.0.0.1:8000/v1', model: '', claudeModel: 'opus', claudeEffort: 'high', firstRun: 'all' },
+  ]) {
+    const c = configOf(v1)
+    assert.equal(c.connectionId, old(v1))
+    assert.equal(c.firstRun, v1.firstRun)
+    assert.equal(c.servers.length, 1)
+    assert.deepEqual(c.servers[0], { id: MIGRATED_ID, type: v1.provider, name: '', url: v1.url.trim(), model: v1.model, claudeModel: v1.claudeModel, claudeEffort: v1.claudeEffort })
+    // Stored: version 2, the list, and the first server mirrored in 0.1.2's fields for a downgrade.
+    const s = storedOf(c)
+    assert.equal(s.v, 2)
+    for (const k of ['provider', 'url', 'model', 'claudeModel', 'claudeEffort', 'firstRun']) assert.equal(s[k], v1[k] === undefined ? c[k] : k === 'url' ? v1.url.trim() : v1[k], k)
+    assert.deepEqual(configOf(s), c, 'read back the same')
+  }
+  // No record at all reads as 0.1.2's defaults did, with 0.1.2's default model key.
+  assert.equal(configOf(undefined).connectionId, 'other:http://127.0.0.1:8000:')
+  // The migrated server keeps 0.1.2's secret names: its key needs no move, and a downgrade finds it.
+  assert.deepEqual(keyNames(MIGRATED_ID), { key: 'apiKey', origin: 'apiKeyOrigin' })
+  assert.deepEqual(keyNames('s0a1b2c3d4e'), { key: 'apiKey:s0a1b2c3d4e', origin: 'apiKeyOrigin:s0a1b2c3d4e' })
+  assert.equal(legacyKeyOf(configOf({ provider: 'other', url: 'ftp://x', model: 'm' }).servers[0]), 'other:-:m')
+})
+
+test('the connectionId is kept through every edit of the list; a Save never takes the page\'s', T, () => {
+  const stored = configOf({ v: 2, connectionId: 'conn-xyz', servers: [A, B], firstRun: 'new' })
+  assert.equal(stored.connectionId, 'conn-xyz')
+  let n = 0
+  const r = serversFrom([{ ...B, name: 'B again' }, { type: 'claude', id: 'sa' }, { type: 'other', url: 'http://h.example/v1', id: 'forged' }], stored, () => `snew${++n}`)
+  assert.deepEqual(r.servers.map((e) => e.id), ['sb', 'sa', 'snew1'], 'known ids kept, an unknown one replaced')
+  // An id used twice: the second is new (it cannot take the first's key).
+  assert.deepEqual(serversFrom([A, A], stored, () => `snew${++n}`).servers.map((e) => e.id), ['sa', 'snew2'])
+})
+
+test('a Save\'s list is checked: 1 to 5 servers, a name of at most 40, a type, each Other URL', T, () => {
+  const stored = configOf(undefined)
+  assert.deepEqual(serversFrom([], stored), { error: 'add at least one server' })
+  assert.deepEqual(serversFrom(Array(MAX_SERVERS + 1).fill(A), stored), { error: 'at most 5 servers' })
+  assert.deepEqual(serversFrom([A, { ...B, type: 'x' }], stored), { error: 'Server 2: pick Claude or Other', index: 1 })
+  assert.deepEqual(serversFrom([{ ...A, name: 'x'.repeat(NAME_MAX + 1) }], stored), { error: 'Server 1: the name is longer than 40 characters', index: 0 })
+  assert.equal(serversFrom([{ ...A, name: 'x'.repeat(NAME_MAX) }], stored).servers[0].name.length, NAME_MAX)
+  assert.deepEqual(serversFrom([A, { ...B, url: 'https://me:pw@h.example/v1' }], stored), { error: 'Server 2: a URL with a user name, password, query or fragment is not saved: put the key in the API key field', index: 1 })
+  // A Claude server's URL is not checked (it keeps what was typed for Other).
+  assert.equal(serversFrom([{ ...C, url: 'nonsense' }], stored).servers[0].type, 'claude')
+})
+
+test('describe and servers: names default to the host or "Claude", sendsTo per server', T, () => {
+  const { m } = list([{ ...A, name: '' }, B, C])
+  const s = m.servers()
+  assert.deepEqual(
+    s.map((x) => [x.name, x.label, x.sendsTo, x.state]),
+    [
+      ['127.0.0.1:8000', 'qwen', null, 'inUse'],
+      ['VM', 'qwen', '192.168.1.10:8000', 'standby'],
+      ['Claude', 'haiku, low', 'Anthropic', 'standby'],
+    ]
+  )
+  const d = m.describe()
+  assert.deepEqual([d.provider, d.label, d.sendsTo, d.inUse], ['other', 'qwen', null, 'sa'])
+})

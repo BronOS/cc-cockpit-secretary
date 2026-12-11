@@ -33,7 +33,9 @@ test('Claude: a help text missing any flag refuses without spawning a judge run'
   const cl = fakeClaude()
   cl.help = cl.help.replace('--safe-mode', '--other-mode')
   const { m } = claudeModel(cl)
-  assert.deepEqual(await m.judge(req), { ok: false, kind: 'refused' })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind], [false, 'refused'])
+  assert.match(r.reason, /--safe-mode/)
   assert.equal(cl.runs.length, 0)
   const h = await m.health()
   assert.equal(h.state, 'misconfigured')
@@ -69,7 +71,7 @@ test('Claude: is_error is invalid; twice in a row is down with backoff', T, asyn
 })
 
 test('Claude: model and effort only from the closed lists', T, () => {
-  const c = configOf({ provider: 'claude', claudeModel: 'opus; rm -rf', claudeEffort: 'max' })
+  const c = configOf({ provider: 'claude', claudeModel: 'opus; rm -rf', claudeEffort: 'max' }).servers[0]
   assert.equal(c.claudeModel, 'haiku')
   assert.equal(c.claudeEffort, 'low')
 })

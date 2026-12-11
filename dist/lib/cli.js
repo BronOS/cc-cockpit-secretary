@@ -16,7 +16,7 @@ const { runTabRefusal } = require('./runtab')
 
 const HELP = `ccc secretary: the local model that reads your Inbox items and sorts them by your instructions.
 
-  status [--json]                         the model, the queue, today's counts (no item text)
+  status [--json]                         the model server in use and any failed, the queue, today's counts (no item text)
   instructions get [--global|--project]   the text in force (the global text with this project's added), or one level
   instructions set - [--global|--project] replace a level with stdin (default --global); checked first: the
                                           "# Groups" and "# Autopilot" lists must read, at most 16 KB
@@ -222,9 +222,35 @@ async function instructions(argv, call, deps) {
   return err('usage: ccc secretary instructions get|set|versions|revert; ccc secretary help')
 }
 
+/** A failure's time: "09:40" on the day of `now`, else the date too. */
+const since = (ms, now) => {
+  const t = time(ms)
+  return typeof now === 'number' && time(now).slice(0, 10) === t.slice(0, 10) ? t.slice(11) : t
+}
+
+/**
+ * The Model line: the server in use and every failed one, in the person's names ("using Mac (qwen), ready; omarchy VM
+ * not reachable since 09:40"). Names, labels and reasons only: the host's fixed words and the person's own names.
+ */
+function modelLine(s) {
+  const m = s.engine.model
+  const state = `${m.state === 'unknown' ? 'not checked yet' : m.state}${m.reason ? `: ${m.reason}` : ''}`
+  const servers = Array.isArray(s.servers) ? s.servers : []
+  if (!servers.length) return `Model: ${s.provider.label} (${s.provider.provider}), ${state}`
+  const inUse = servers.find((x) => x.state === 'inUse')
+  const parts = [inUse ? `using ${inUse.name} (${inUse.label}), ${state}` : `none working (${state})`]
+  for (const x of servers) {
+    if (x.state !== 'failed' || !x.failed) continue
+    const f = x.failed
+    const what = f.kind === 'unreachable' ? ' not reachable' : f.kind === 'timeout' ? ' timed out' : `: ${f.reason},`
+    parts.push(`${x.name}${what} since ${since(f.since, s.now)}`)
+  }
+  return `Model: ${parts.join('; ')}`
+}
+
 function statusText(s) {
   const lines = []
-  lines.push(`Model: ${s.provider.label} (${s.provider.provider}), ${s.engine.model.state}${s.engine.model.reason ? `: ${s.engine.model.reason}` : ''}`)
+  lines.push(modelLine(s))
   if (s.provider.sendsTo) lines.push(`Your items are sent to ${s.provider.sendsTo}.`)
   lines.push(`Acting: ${s.chip}`)
   if (!s.policyOk) lines.push('The settings of what Secretary may do cannot be read: nothing is acted on until they are saved again.')

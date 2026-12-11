@@ -1,6 +1,7 @@
 'use strict'
-// The model adapter: one provider, picked on Secretary's page. Both answer the same three calls; the engine never
-// knows which one runs.
+// The model adapter: an ordered list of servers ("connections", 1 to 5, set on Secretary's page), tried from the top;
+// Secretary uses the first that works. Each entry is Claude or Other and answers the same three calls; the engine never
+// knows which one runs. The per-entry rules below are 0.1.2's single provider's, unchanged; the list is at the end.
 //
 // - Claude: the person's own `claude -p` on their subscription, locked down as cockpit's guest Ask is: no tools,
 //   no hooks, MCP servers, plugins or CLAUDE.md (`--restricted --safe-mode --strict-mcp-config --tools ""`),
@@ -26,16 +27,47 @@
 //   spawn a run every 2 s for as long as that lasts.
 // - A `ctx.exec` past its `timeoutMs` resolves with `code: null` (the app kills the process group): a timeout.
 // - `describe().sendsTo`: where item text goes (null for a loopback server), for the page's one plain line.
+// - Keys: each Other entry has its own API key secret, tied to that entry's origin (see KEY_SECRET below): one entry's
+//   key never goes to another entry's server, even one on the same origin.
+//
+// The list (createModel):
+// - Any failure of an entry (unreachable, timeout, a refused key, any 4xx, 5xx, missing claude flags, Claude reporting
+//   an error) sends the request on to the next entry at once, and the entry gets a warning state: kind, plain-words
+//   reason and since. An unusable answer (not JSON, off the schema) is the item's, not the server's: returned as
+//   0.1.2 returned it, no failover. A failed entry is skipped for new requests until a re-check passes, so a dead first
+//   server costs one failure, not one per item.
+// - Re-checks (`recheck()`, on the plugin's minute tick): each failed entry's health check (as above) every 60 s; when
+//   it passes the entry is used again, so an earlier entry that works again is gone back to. A health check passes
+//   while Claude is signed out or a server lists its models but fails every chat, so each time an entry that passed
+//   one fails a real request again the interval doubles, to 10 minutes; only a usable answer from it resets it.
+// - All entries failed: each is tried in order, under its own backoff, as 0.1.2's one model was, and the last
+//   failure is returned with 0.1.2's kinds and codes, so the engine and eval treat it as before (an outage keeps the
+//   last result). A one-entry list behaves exactly as 0.1.2's single model.
+// - The verdict cache rests on `connectionId` (plugin.js modelKey), one for the whole list: switching between entries
+//   or editing them never re-judges.
 // Nothing here logs item text, an answer or a key: only fixed words and numbers.
 
 const fs = require('node:fs')
 const path = require('node:path')
+const crypto = require('node:crypto')
 const { h, isObj, own, realClock, why } = require('./util')
 
 const CLAUDE_MODELS = Object.freeze(['haiku', 'sonnet', 'opus'])
 const CLAUDE_EFFORTS = Object.freeze(['low', 'medium', 'high'])
 const DEFAULT_URL = 'http://127.0.0.1:8000/v1'
 const DEFAULTS = Object.freeze({ provider: 'other', claudeModel: 'haiku', claudeEffort: 'low', url: DEFAULT_URL, model: '', firstRun: 'new' })
+const FIRST_RUNS = Object.freeze(['new', 'unread3d', 'all'])
+const MAX_SERVERS = 5
+const NAME_MAX = 40
+// The one entry a 0.1.2 config becomes. Its key keeps 0.1.2's secret names (keyNames), so nothing moves at the
+// migration and a downgrade still finds its key.
+const MIGRATED_ID = 's0'
+const ID_RE = /^[a-z][a-z0-9]{0,23}$/
+const CONNECTION_ID_MAX = 600
+const RECHECK_MS = 60000
+const RECHECK_MAX_MS = 10 * 60000
+// The minute tick fires at most this much before an entry's re-check time comes due: it is checked then, not a minute late.
+const RECHECK_SLACK_MS = 5000
 const CLAUDE_BIN = 'claude'
 // The fixed part of every Claude run, in order (the argv of the probe this plugin was built against).
 const CLAUDE_FIXED = Object.freeze(['-p', '--restricted', '--safe-mode', '--strict-mcp-config', '--tools', '', '--permission-prompts', 'none', '--no-session-persistence', '--output-format', 'json'])
@@ -51,19 +83,6 @@ const MAX_TOKENS = 800
 const BACKOFF = Object.freeze({ first: 2000, max: 5 * 60000 })
 const QWEN = Object.freeze({ temperature: 0.2, top_p: 0.8, top_k: 20, presence_penalty: 1.5, reasoning_effort: 'none' })
 const PLAIN = Object.freeze({ temperature: 0.2 })
-
-/** The `model` record as stored by the page, checked; anything off falls back to the default. */
-function configOf(raw) {
-  const c = { ...DEFAULTS }
-  if (!isObj(raw)) return c
-  if (own(raw, 'provider') === 'claude' || own(raw, 'provider') === 'other') c.provider = own(raw, 'provider')
-  if (CLAUDE_MODELS.includes(own(raw, 'claudeModel'))) c.claudeModel = own(raw, 'claudeModel')
-  if (CLAUDE_EFFORTS.includes(own(raw, 'claudeEffort'))) c.claudeEffort = own(raw, 'claudeEffort')
-  if (typeof own(raw, 'url') === 'string' && own(raw, 'url').length <= 2000) c.url = own(raw, 'url').trim()
-  if (typeof own(raw, 'model') === 'string' && own(raw, 'model').length <= 200) c.model = own(raw, 'model').trim()
-  if (['new', 'unread3d', 'all'].includes(own(raw, 'firstRun'))) c.firstRun = own(raw, 'firstRun')
-  return c
-}
 
 /** The base URL to add `/chat/completions` and `/models` to, or null when it is not an http(s) URL. */
 function baseUrl(raw) {
@@ -130,37 +149,154 @@ const KEY_SECRET = 'apiKey'
 const KEY_ORIGIN = 'apiKeyOrigin'
 
 /**
- * `cfg()`: the `model` record now (read fresh: the page changes it). `deps`: `exec(argv, { stdin, cwd, timeoutMs })`
- * (ctx.exec), `fetch`, `secrets` (ctx.secrets: the API key under `apiKey`), `clock`, `log`, `dataDir` (the empty
- * cwd for claude is made under it).
+ * An entry's two secret names. The entry migrated from 0.1.2 keeps 0.1.2's names (nothing moves, a downgrade finds
+ * its key); every other entry has its own pair, `apiKey:<id>` and `apiKeyOrigin:<id>`.
  */
-function createModel(cfg, deps) {
+const keyNames = (id) => (id === MIGRATED_ID ? { key: KEY_SECRET, origin: KEY_ORIGIN } : { key: `${KEY_SECRET}:${id}`, origin: `${KEY_ORIGIN}:${id}` })
+
+const str = (v, max) => typeof v === 'string' && v.length <= max
+
+/** One entry, checked; anything off falls back to the default (as 0.1.2's single config did). */
+function entryOf(raw, id) {
+  const e = { id, type: DEFAULTS.provider, name: '', url: DEFAULTS.url, model: DEFAULTS.model, claudeModel: DEFAULTS.claudeModel, claudeEffort: DEFAULTS.claudeEffort }
+  if (!isObj(raw)) return e
+  const type = own(raw, 'type') !== undefined ? own(raw, 'type') : own(raw, 'provider')
+  if (type === 'claude' || type === 'other') e.type = type
+  if (str(own(raw, 'name'), 400) && own(raw, 'name').trim().length <= NAME_MAX) e.name = own(raw, 'name').trim()
+  if (CLAUDE_MODELS.includes(own(raw, 'claudeModel'))) e.claudeModel = own(raw, 'claudeModel')
+  if (CLAUDE_EFFORTS.includes(own(raw, 'claudeEffort'))) e.claudeEffort = own(raw, 'claudeEffort')
+  if (str(own(raw, 'url'), 2000)) e.url = own(raw, 'url').trim()
+  if (str(own(raw, 'model'), 200)) e.model = own(raw, 'model').trim()
+  return e
+}
+
+/**
+ * 0.1.2's model key for a single config: what its verdicts' basis was made from. A migrated config's connectionId is
+ * this string verbatim, so the basis `h(text, connectionId, PROMPT_VERSION)` is byte-identical and nothing re-judges.
+ */
+function legacyKeyOf(e) {
+  if (e.type === 'claude') return `claude:${e.claudeModel}:${e.claudeEffort}`
+  const base = baseUrl(e.url)
+  return `other:${base ? new URL(base).origin : '-'}:${e.model}`
+}
+
+/**
+ * The `model` record as stored, checked: `{ connectionId, servers, firstRun }`. A 0.1.2 record (no `servers`) is read as
+ * a one-entry list, `s0`, with 0.1.2's model key as its connectionId: a pure mapping, written back only by a Save
+ * (each window has its own host, and all of them read it at once). No record at all reads the same way.
+ */
+function configOf(raw) {
+  const firstRun = isObj(raw) && FIRST_RUNS.includes(own(raw, 'firstRun')) ? own(raw, 'firstRun') : DEFAULTS.firstRun
+  const list = isObj(raw) ? own(raw, 'servers') : undefined
+  if (Array.isArray(list)) {
+    const servers = []
+    for (const r of list) {
+      if (servers.length >= MAX_SERVERS) break
+      const id = own(r, 'id')
+      if (typeof id !== 'string' || !ID_RE.test(id) || servers.some((x) => x.id === id)) continue
+      servers.push(entryOf(r, id))
+    }
+    if (servers.length) {
+      const cid = own(raw, 'connectionId')
+      const connectionId = typeof cid === 'string' && cid.length > 0 && cid.length <= CONNECTION_ID_MAX && !/[\u0000-\u001f]/.test(cid) ? cid : legacyKeyOf(servers[0])
+      return { connectionId, servers, firstRun }
+    }
+  }
+  const e = entryOf(raw, MIGRATED_ID)
+  if (!isObj(raw) || own(raw, 'provider') === undefined) e.type = DEFAULTS.provider
+  return { connectionId: legacyKeyOf(e), servers: [e], firstRun }
+}
+
+/**
+ * The record to store for a config: version 2 plus a mirror of the first entry in 0.1.2's fields, so a downgrade
+ * reads the first server (0.1.2's Save rebuilds the record from those fields and drops the list).
+ */
+function storedOf(c) {
+  const f = c.servers[0]
+  return { v: 2, connectionId: c.connectionId, servers: c.servers.map((e) => ({ ...e })), firstRun: c.firstRun, provider: f.type, url: f.url, model: f.model, claudeModel: f.claudeModel, claudeEffort: f.claudeEffort }
+}
+
+/** A fresh entry id (a secret name part: `apiKey:<id>`). */
+const mintId = () => `s${crypto.randomBytes(5).toString('hex')}`
+
+/**
+ * The list a Save sends, checked against the stored one: `{ servers }` or `{ error, index? }`. A known id keeps its
+ * entry (its key, its warning state unless edited); any other id is ignored and a new one minted, so a page cannot
+ * name another entry's secrets. Every Other entry's URL is checked as 0.1.2 checked its one URL.
+ */
+function serversFrom(list, stored, mint = mintId) {
+  if (!Array.isArray(list) || list.length === 0) return { error: 'add at least one server' }
+  if (list.length > MAX_SERVERS) return { error: `at most ${MAX_SERVERS} servers` }
+  const known = new Set(stored.servers.map((e) => e.id))
+  const used = new Set()
+  const out = []
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i]
+    const at = (error) => ({ error: `Server ${i + 1}: ${error}`, index: i })
+    if (!isObj(r)) return at('not a server')
+    const type = own(r, 'type')
+    if (type !== 'claude' && type !== 'other') return at('pick Claude or Other')
+    const name = own(r, 'name')
+    if (name !== undefined && typeof name !== 'string') return at('the name is not text')
+    if (typeof name === 'string' && name.trim().length > NAME_MAX) return at(`the name is longer than ${NAME_MAX} characters`)
+    if (type === 'other') {
+      const bad = urlProblem(own(r, 'url'))
+      if (bad) return at(bad)
+      const m = own(r, 'model')
+      if (m !== undefined && !str(m, 200)) return at('the model name is longer than 200 characters')
+    }
+    let id = own(r, 'id')
+    if (typeof id !== 'string' || !known.has(id) || used.has(id)) {
+      do id = mint()
+      while (known.has(id) || used.has(id))
+    }
+    used.add(id)
+    out.push(entryOf(r, id))
+  }
+  return { servers: out }
+}
+
+/** What makes an entry another judge to talk to: an edit of these starts its warning state over (a name does not). */
+const sigOf = (e) => JSON.stringify(e.type === 'claude' ? ['claude', e.claudeModel, e.claudeEffort] : ['other', baseUrl(e.url), e.model])
+
+/** The entry's name as shown: the person's, else "Claude", else the server's host and port. */
+function displayName(e) {
+  if (e.name) return e.name
+  if (e.type === 'claude') return 'Claude'
+  const base = baseUrl(e.url)
+  return base ? new URL(base).host : 'Other server'
+}
+
+/** Where item text goes for an entry: Anthropic, the server's host, or null for a server on this computer. */
+function sendsToOf(e) {
+  if (e.type === 'claude') return 'Anthropic'
+  const base = baseUrl(e.url)
+  if (!base) return null
+  const u = new URL(base)
+  return isLoopback(u.hostname) ? null : u.host
+}
+
+/** The model an entry runs, in words: "sonnet, low", the model name, or "no model set". */
+const labelOf = (e) => (e.type === 'claude' ? `${e.claudeModel}, ${e.claudeEffort}` : e.model ? e.model.slice(0, 60) : 'no model set')
+
+/**
+ * One entry: 0.1.2's single model, for this entry's fields. `deps`: `exec(argv, { stdin, cwd, timeoutMs })`
+ * (ctx.exec), `fetch`, `secrets` (ctx.secrets: this entry's key under keyNames(id)), `clock`, `log`, `dataDir` (the
+ * empty cwd for claude is made under it). An edit of the entry makes a new connection (the list's `slot`): no
+ * backoff is carried from the old fields.
+ */
+function createConnection(c, deps) {
   const clock = deps.clock || realClock
   const log = deps.log || { info() {}, warn() {} }
-  const conf = () => configOf(typeof cfg === 'function' ? cfg() : cfg)
+  const names = keyNames(c.id)
   let help = null // { text, at, bin } | null
   let helpStale = false
   let isErrors = 0
   let downUntil = 0
   let downStreak = 0
   let downReason = ''
-  let lastKey = ''
   const noSchema = new Map() // h(url, model) -> true: that server refused response_format
   const contextTokens = new Map() // h(url, model) -> the context the server reports
-
-  // A provider or model change starts over: no backoff carried from the other one.
-  function keyNow() {
-    const c = conf()
-    const k = c.provider === 'claude' ? `claude|${c.claudeModel}|${c.claudeEffort}` : `other|${baseUrl(c.url)}|${c.model}`
-    if (k !== lastKey) {
-      lastKey = k
-      isErrors = 0
-      downUntil = 0
-      downStreak = 0
-      downReason = ''
-    }
-    return c
-  }
 
   function markDown(reason) {
     downReason = reason
@@ -206,15 +342,15 @@ function createModel(cfg, deps) {
 
   async function claudeCheck() {
     const text = await helpText()
-    if (text === null) return { state: 'down', reason: 'claude could not be run' }
+    if (text === null) return { state: 'down', kind: 'unreachable', reason: 'claude could not be run' }
     const missing = missingFlags(text, CLAUDE_FLAGS)
-    if (missing.length) return { state: 'misconfigured', reason: `this claude lacks ${missing.join(' ')}; update Claude Code` }
+    if (missing.length) return { state: 'misconfigured', kind: 'setup', reason: `this claude lacks ${missing.join(' ')}; update Claude Code` }
     return { state: 'ready' }
   }
 
   async function claudeJudge(c, req) {
     const check = await claudeCheck()
-    if (check.state === 'misconfigured') return { ok: false, kind: 'refused' }
+    if (check.state === 'misconfigured') return { ok: false, kind: 'refused', reason: check.reason }
     if (check.state !== 'ready') {
       markDown(check.reason)
       return { ok: false, kind: 'down' }
@@ -315,8 +451,8 @@ function createModel(cfg, deps) {
     let key
     let origin
     try {
-      key = deps.secrets ? await deps.secrets.get(KEY_SECRET) : undefined
-      origin = typeof key === 'string' && key ? await deps.secrets.get(KEY_ORIGIN) : undefined
+      key = deps.secrets ? await deps.secrets.get(names.key) : undefined
+      origin = typeof key === 'string' && key ? await deps.secrets.get(names.origin) : undefined
     } catch {
       return { problem: 'the API key could not be read' }
     }
@@ -332,27 +468,12 @@ function createModel(cfg, deps) {
     return { headers: out }
   }
 
-  /** Whether the stored settings still name this server and model (another window may have saved since `cfg`). */
-  async function stillCurrent(c) {
-    if (typeof deps.fresh !== 'function') return true
-    try {
-      const f = configOf(await deps.fresh())
-      return f.provider === c.provider && baseUrl(f.url) === baseUrl(c.url) && f.model === c.model
-    } catch {
-      return false
-    }
-  }
-
   async function otherJudge(c, req) {
     const base = baseUrl(c.url)
-    if (!base || !c.model) return { ok: false, kind: 'refused' }
-    // Another window saved another server: this one's settings are up to a minute old, and items must not go there.
-    if (!(await stillCurrent(c))) {
-      if (typeof deps.changed === 'function') deps.changed()
-      return { ok: false, kind: 'down' }
-    }
+    if (!base) return { ok: false, kind: 'refused', reason: 'the URL is not an http(s) address' }
+    if (!c.model) return { ok: false, kind: 'refused', reason: 'no model name set' }
     const hd = await headers(true, base)
-    if (hd.problem) return { ok: false, kind: 'refused' }
+    if (hd.problem) return { ok: false, kind: 'refused', reason: hd.problem }
     const mk = h(base, c.model)
     const t0 = clock.now()
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -399,51 +520,35 @@ function createModel(cfg, deps) {
     return { ok: false, kind: 'invalid' }
   }
 
+  // `kind` on a health answer that is not ready: the list's warning words (unreachable, server, auth, setup).
   return {
-    describe() {
-      const c = conf()
-      if (c.provider === 'claude') return { provider: 'claude', label: `Claude (${c.claudeModel}, ${c.claudeEffort})`, sendsTo: 'Anthropic' }
-      const base = baseUrl(c.url)
-      let host = null
-      if (base) {
-        const u = new URL(base)
-        host = isLoopback(u.hostname) ? null : u.host
-      }
-      return { provider: 'other', label: c.model ? c.model.slice(0, 60) : 'no model set', sendsTo: host }
-    },
     /** The budget in tokens for one request: 32K, less when the server reports a smaller context. */
     budgetTokens() {
-      const c = conf()
-      if (c.provider !== 'other') return 32000
+      if (c.type !== 'other') return 32000
       const ctxT = contextTokens.get(h(baseUrl(c.url), c.model))
       return ctxT ? Math.max(4000, Math.min(32000, ctxT - 2000)) : 32000
     },
     async health() {
-      const c = keyNow()
       const t = clock.now()
-      if (t < downUntil) return { state: 'down', reason: downReason, retryAt: downUntil }
-      if (c.provider === 'claude') {
+      if (t < downUntil) return { state: 'down', kind: 'unreachable', reason: downReason, retryAt: downUntil }
+      if (c.type === 'claude') {
         const check = await claudeCheck()
         if (check.state === 'down') markDown(check.reason)
         else if (check.state === 'ready') markUp()
         return { ...check, ms: clock.now() - t }
       }
       const base = baseUrl(c.url)
-      if (!base) return { state: 'misconfigured', reason: 'the URL is not an http(s) address' }
-      if (!c.model) return { state: 'misconfigured', reason: 'no model name set' }
-      if (!(await stillCurrent(c))) {
-        if (typeof deps.changed === 'function') deps.changed()
-        return { state: 'down', reason: 'the settings changed in another window', retryAt: clock.now() + 1000 }
-      }
+      if (!base) return { state: 'misconfigured', kind: 'setup', reason: 'the URL is not an http(s) address' }
+      if (!c.model) return { state: 'misconfigured', kind: 'setup', reason: 'no model name set' }
       const hd = await headers(false, base)
-      if (hd.problem) return { state: 'misconfigured', reason: hd.problem }
+      if (hd.problem) return { state: 'misconfigured', kind: 'setup', reason: hd.problem }
       const r = await request(`${base}/models`, { method: 'GET', headers: hd.headers }, HEALTH_TIMEOUT_MS)
       if (r.error || r.status >= 500 || r.status === 429 || r.status === 404) {
         markDown(r.error ? `the server could not be reached${r.error === 'timeout' ? ' (timed out)' : ''}` : `the server answered ${r.status}`)
-        return { state: 'down', reason: downReason, retryAt: downUntil }
+        return { state: 'down', kind: r.error ? 'unreachable' : r.status === 404 ? 'http' : 'server', reason: downReason, retryAt: downUntil }
       }
-      if (r.status === 401 || r.status === 403) return { state: 'misconfigured', reason: `the server refused the API key (${r.status})` }
-      if (r.status !== 200) return { state: 'misconfigured', reason: `the server answered ${r.status}` }
+      if (r.status === 401 || r.status === 403) return { state: 'misconfigured', kind: 'auth', reason: `the server refused the API key (${r.status})` }
+      if (r.status !== 200) return { state: 'misconfigured', kind: 'http', reason: `the server answered ${r.status}` }
       // The context the server reports for this model, when it does (Splash: `context_length`).
       try {
         const j = JSON.parse(r.text || '')
@@ -456,13 +561,229 @@ function createModel(cfg, deps) {
       return { state: 'ready', ms: clock.now() - t }
     },
     async judge(req) {
-      const c = keyNow()
       if (clock.now() < downUntil) return { ok: false, kind: 'down' }
-      return c.provider === 'claude' ? claudeJudge(c, req) : otherJudge(c, req)
+      return c.type === 'claude' ? claudeJudge(c, req) : otherJudge(c, req)
     },
-    /** For status: whether the provider is in its backoff now, and why (fixed words). */
+    /** For status: whether the entry is in its backoff now, and why (fixed words). */
     state: () => ({ downUntil, downReason, helpAt: help ? help.at : null }),
   }
 }
 
-module.exports = { KEY_SECRET, KEY_ORIGIN, urlProblem, createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+/**
+ * The warning state for a failed request, or null when the failure is the item's (an unusable answer): no failover.
+ * Fixed words only, never a server's text.
+ */
+function failureOf(r, conn) {
+  if (r.kind === 'timeout') return { kind: 'timeout', reason: 'did not answer in time' }
+  if (r.kind === 'down') {
+    if (typeof r.code === 'number') return { kind: 'server', reason: `the server answered ${r.code}` }
+    return { kind: 'unreachable', reason: conn.state().downReason || 'could not be reached' }
+  }
+  if (r.kind === 'refused') return { kind: 'setup', reason: r.reason || 'not set up' }
+  if (r.kind === 'http') {
+    if (r.code === 401 || r.code === 403) return { kind: 'auth', reason: `the server refused the API key (${r.code})` }
+    return { kind: 'http', reason: `the server refused the request (${r.code})` }
+  }
+  if (r.kind === 'invalid' && r.unavailable === true) return { kind: 'unavailable', reason: 'Claude reported an error (a plan limit or signed out?)' }
+  return null
+}
+
+/** A failed entry's words in a status line: "not reachable", "timed out", "refused the API key", ... */
+function shortWhy(f) {
+  if (f.kind === 'unreachable') return 'not reachable'
+  if (f.kind === 'timeout') return 'timed out'
+  return f.reason
+}
+
+/**
+ * The list. `cfg()`: the `model` record now (read fresh: the page changes it). `deps`: a connection's (above), plus
+ * `fresh()` (the stored record, read before each request: another window's Save takes effect before this one's
+ * refresh) and `changed()` (called when it differs).
+ */
+function createModel(cfg, deps) {
+  const clock = deps.clock || realClock
+  const log = deps.log || { info() {}, warn() {} }
+  const conf = () => configOf(typeof cfg === 'function' ? cfg() : cfg)
+  // id -> { sig, conn, failed: { kind, reason, since } | null, checkAt, streak, cleared, checking }
+  const slots = new Map()
+
+  /** The entries now, each with its slot; an edited entry gets a new connection and starts over. */
+  function entries() {
+    const c = conf()
+    const ids = new Set(c.servers.map((e) => e.id))
+    for (const id of [...slots.keys()]) if (!ids.has(id)) slots.delete(id)
+    return c.servers.map((e) => {
+      const sig = sigOf(e)
+      let s = slots.get(e.id)
+      if (!s || s.sig !== sig) {
+        s = { sig, conn: createConnection(e, deps), failed: null, checkAt: 0, streak: 0, cleared: false, checking: false }
+        slots.set(e.id, s)
+      }
+      return { e, s }
+    })
+  }
+
+  const interval = (s) => Math.min(RECHECK_MAX_MS, RECHECK_MS * 2 ** s.streak)
+  /**
+   * `f` failed the entry. `since` stays the first failure's. A real request failing right after a passing health check
+   * cleared the entry (`cleared`) is a flap: the re-check interval doubles.
+   */
+  function markFailed(s, f, fromHealth = false) {
+    const now = clock.now()
+    if (!fromHealth && s.cleared) s.streak++
+    s.cleared = false
+    s.failed = { kind: f.kind, reason: f.reason, since: s.failed ? s.failed.since : now }
+    s.checkAt = now + interval(s) - RECHECK_SLACK_MS
+  }
+  function healthPassed(s) {
+    if (!s.failed) return
+    s.failed = null
+    s.cleared = true
+  }
+  function answered(s) {
+    s.failed = null
+    s.cleared = false
+    s.streak = 0
+  }
+
+  /**
+   * Whether every entry still stands as stored (another window may have saved since `cfg`): an entry whose server or
+   * model changed there, or that was removed, must not be sent items. Not a warning state: the window refreshes.
+   */
+  async function stale(list) {
+    if (typeof deps.fresh !== 'function') return false
+    let f
+    try {
+      f = configOf(await deps.fresh())
+    } catch {
+      return true
+    }
+    return list.some(({ e }) => !f.servers.some((x) => x.id === e.id && sigOf(x) === sigOf(e)))
+  }
+  const changed = () => {
+    if (typeof deps.changed === 'function') deps.changed()
+  }
+
+  function serverState({ e, s }, inUse) {
+    const st = s.failed ? 'failed' : inUse && inUse.e.id === e.id ? 'inUse' : 'standby'
+    return { id: e.id, type: e.type, name: displayName(e), label: labelOf(e), sendsTo: sendsToOf(e), state: st, ...(s.failed ? { failed: { ...s.failed, checkAt: s.checkAt } } : {}) }
+  }
+
+  /** The entry in use (the first not failed; the first when all failed) as 0.1.2 described its one model, plus every entry. */
+  function describe() {
+    const list = entries()
+    const inUse = list.find((x) => !x.s.failed) || null
+    const top = (inUse || list[0]).e
+    const label = top.type === 'claude' ? `Claude (${top.claudeModel}, ${top.claudeEffort})` : top.model ? top.model.slice(0, 60) : 'no model set'
+    return { provider: top.type, label, sendsTo: sendsToOf(top), name: displayName(top), inUse: inUse ? inUse.e.id : null, servers: list.map((x) => serverState(x, inUse)) }
+  }
+
+  return {
+    describe,
+    /** Per entry: id, type, name, label, sendsTo, state (inUse, standby, failed) and the failure. */
+    servers: () => describe().servers,
+    /** The entry new requests go to now, or null when every entry failed. */
+    current() {
+      const x = entries().find((y) => !y.s.failed)
+      return x ? { ...x.e } : null
+    },
+    /** The smallest budget of the entries: the prompt is built before it is known which entry answers. */
+    budgetTokens() {
+      return Math.min(...entries().map(({ s }) => s.conn.budgetTokens()))
+    },
+    /**
+     * The engine asks this while it does not count the model ready (at the start, after every entry failed): each
+     * entry in order, failed ones included (under their own backoff), ready at the first that passes. A one-entry
+     * list answers exactly as its entry does.
+     */
+    async health() {
+      const list = entries()
+      if (await stale(list)) {
+        changed()
+        return { state: 'down', reason: 'the settings changed in another window', retryAt: clock.now() + 1000 }
+      }
+      const bad = []
+      for (const x of list) {
+        let r
+        try {
+          r = await x.s.conn.health()
+        } catch {
+          r = { state: 'down', kind: 'unreachable', reason: 'health check failed', retryAt: clock.now() + 2000 }
+        }
+        if (r.state === 'ready') {
+          healthPassed(x.s)
+          return { ...r, server: x.e.id }
+        }
+        markFailed(x.s, { kind: r.kind || (r.state === 'down' ? 'unreachable' : 'setup'), reason: r.reason || r.state }, true)
+        bad.push({ x, r })
+      }
+      if (bad.length === 1) return bad[0].r
+      const reason = bad.map(({ x, r }) => `${displayName(x.e)}: ${r.reason || r.state}`).join('; ')
+      const downs = bad.filter(({ r }) => r.state === 'down')
+      if (downs.length) return { state: 'down', reason, retryAt: Math.min(...downs.map(({ r }) => r.retryAt || clock.now() + 2000)) }
+      return { state: 'misconfigured', reason }
+    },
+    /**
+     * One request: the entries not failed, in order; a server failure moves on to the next at once. When none of them
+     * answered, the failed ones skipped are tried too (all down: as 0.1.2's single model, under each one's backoff).
+     * The answer carries `server`, the entry's id; a failure is the last entry's, in 0.1.2's kinds.
+     */
+    async judge(req) {
+      const list = entries()
+      if (await stale(list)) {
+        changed()
+        return { ok: false, kind: 'down' }
+      }
+      const tried = new Set()
+      let last = null
+      for (const pass of [0, 1]) {
+        for (let i = 0; i < list.length; i++) {
+          const { e, s } = list[i]
+          if (tried.has(e.id) || (pass === 0 && s.failed)) continue
+          tried.add(e.id)
+          const r = await s.conn.judge(req)
+          if (r.ok) {
+            answered(s)
+            return { ...r, server: e.id }
+          }
+          const f = failureOf(r, s.conn)
+          if (!f) return r
+          markFailed(s, f)
+          if (list.length > 1) log.info(`model: server ${i + 1} failed (${f.kind})`)
+          last = r
+        }
+      }
+      return last || { ok: false, kind: 'down' }
+    },
+    /**
+     * The background re-check (the plugin's minute tick): each failed entry whose time came, by its health check; one
+     * that passes is used again from the next request. Never a request with an item.
+     */
+    async recheck() {
+      for (const x of entries()) {
+        const s = x.s
+        if (!s.failed || s.checking || clock.now() < s.checkAt) continue
+        s.checking = true
+        let r
+        try {
+          r = await s.conn.health()
+        } catch {
+          r = { state: 'down', kind: 'unreachable', reason: 'health check failed' }
+        } finally {
+          s.checking = false
+        }
+        // An edit meanwhile replaced the slot: this answer is for the old fields.
+        if (slots.get(x.e.id) !== s) continue
+        if (r.state === 'ready') healthPassed(s)
+        else markFailed(s, { kind: r.kind || 'unreachable', reason: r.reason || r.state }, true)
+      }
+    },
+    /** For status: the first entry's backoff (a one-entry list: 0.1.2's). */
+    state: () => {
+      const list = entries()
+      return list[0].s.conn.state()
+    },
+  }
+}
+
+module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, shortWhy, failureOf, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

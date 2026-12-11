@@ -166,13 +166,35 @@ test('an instructions Save carries the version it edited; one made elsewhere sin
   assert.equal(page.posted[4].result.ok, true)
 })
 
-test('an Other model on another server is another judge: the basis changes with the URL', T, async () => {
+test('the basis rests on the connectionId: another URL, model, provider, order or server keeps it (0.1.2 changed it)', T, async () => {
   const w = makeWindow()
   await w.sec.ready
   const b1 = w.sec.engine.basis()
   const page = w.ctx.openPage('app')
-  page.send({ op: 'saveModel', config: { provider: 'other', url: 'http://127.0.0.2:8000/v1' } })
-  await until(() => page.posted.length === 1, 'saved')
+  const save = async (config) => {
+    const n = page.posted.length
+    page.send({ op: 'saveModel', config })
+    await until(() => page.posted.length === n + 1, 'saved')
+    assert.equal(page.posted[n].error, undefined)
+    return page.posted[n].state
+  }
+  // 0.1.2's one-model fields (the old page): another server.
+  await save({ provider: 'other', url: 'http://127.0.0.2:8000/v1' })
+  assert.equal(w.sec.engine.basis(), b1)
+  const s = await save({ provider: 'claude', claudeModel: 'opus' })
+  assert.equal(w.sec.engine.basis(), b1)
+  // A second server, then the two swapped, then the first removed.
+  const first = s.config.servers[0]
+  const two = await save({ servers: [first, { type: 'other', name: 'VM', url: 'http://192.168.1.10:8000/v1', model: 'qwen' }] })
+  assert.equal(w.sec.engine.basis(), b1)
+  await save({ servers: [two.config.servers[1], first] })
+  assert.equal(w.sec.engine.basis(), b1)
+  await save({ servers: [two.config.servers[1]] })
+  assert.equal(w.sec.engine.basis(), b1)
+  assert.equal(w.appStorage.map.get('model').connectionId, `other:http://127.0.0.1:8000:qwen-test`)
+  // The instructions still re-judge.
+  page.send({ op: 'saveIns', level: 'global', text: page.posted.at(-1).state.instructions.global + '\n# Notes\nx\n' })
+  await until(() => page.posted.at(-1).op === 'savedIns', 'saved')
   assert.notEqual(w.sec.engine.basis(), b1)
 })
 

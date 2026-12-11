@@ -3,10 +3,12 @@
 // `ccc secretary`). `start(ctx, opts)` returns the instance so tests can run two windows in one process; `opts`
 // replaces the clock, `fetch` and the tag randomness (tests only).
 //
-// The settings (`model` in app storage: provider, Claude model and effort, URL, model name, first-run reads) and
-// the instructions (`ins` in app storage for all projects, `ins` in this project's storage) are read at start,
-// after every save made here, and once a minute (a save in another window): a change of the instructions or the
-// model gives a new basis, and the engine re-judges with the rows kept meanwhile.
+// The settings (`model` in app storage: the list of model servers, its connectionId, first-run reads) and the
+// instructions (`ins` in app storage for all projects, `ins` in this project's storage) are read at start, after
+// every save made here, and once a minute (a save in another window): a change of the instructions gives a new basis,
+// and the engine re-judges with the rows kept meanwhile. The model's part of the basis is the list's connectionId,
+// kept through every edit of the list, so switching or editing servers never re-judges. The minute tick also
+// re-checks the failed servers (model.js `recheck`).
 //
 // Autopilot sessions (sessions.js) hang off three places: a verdict's playbook pick through the actor, the feeds'
 // changes (updates into an open tab) and `ctx.sessions.onChange`, plus the minute pass. Without `ctx.sessions` they
@@ -14,7 +16,7 @@
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
-const { createModel, configOf, baseUrl, urlProblem, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, KEY_ORIGIN } = require('./model')
+const { createModel, configOf, storedOf, serversFrom, keyNames, sigOf, legacyKeyOf, baseUrl, urlProblem, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, MAX_SERVERS, NAME_MAX, displayName, labelOf, sendsToOf } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { createLedger } = require('./ledger')
@@ -78,13 +80,12 @@ function start(ctx, opts = {}) {
     changed: () => void refresh(),
   })
 
-  // The server is part of an Other model's key: two servers that both call their model "default" are two judges, and
-  // must not share verdicts or failed marks.
-  const modelKey = () => {
-    if (cfg.provider === 'claude') return `claude:${cfg.claudeModel}:${cfg.claudeEffort}`
-    const base = baseUrl(cfg.url)
-    return `other:${base ? new URL(base).origin : '-'}:${cfg.model}`
-  }
+  // The model's part of every verdict's basis: one id for the whole list of servers (Oleg, 2026-12-11: "it could use
+  // connection ID instead"), so a failover, a return to the first server or an edit of the list never re-judges. A
+  // config migrated from 0.1.2 has 0.1.2's model key as its id, so its verdicts stay valid.
+  const modelKey = () => cfg.connectionId
+  /** What the servers are: an edit (not of a name) wakes the engine with its model state reset, as a basis change did. */
+  const serversSig = () => JSON.stringify(cfg.servers.map((e) => [e.id, sigOf(e)]))
 
   let sources = null
   const ledger = createLedger(ctx.appStorage, { clock, log })
@@ -256,8 +257,12 @@ function start(ctx, opts = {}) {
     provider.refreshAll()
   }
 
-  /** What a re-check's result rests on: the model and the instructions in force (a result under others is stale). */
-  const evalTag = () => require('./util').h(`${modelKey()}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
+  /**
+   * What a re-check's result rests on: the servers and the instructions in force (a result under others is stale). Not
+   * the connectionId: the saved corrections measure the models, so an edit of the list re-checks them, as a model change
+   * did in 0.1.2. Each server in 0.1.2's model key words, so a migrated, unedited list keeps 0.1.2's tag (not stale).
+   */
+  const evalTag = () => require('./util').h(`${cfg.servers.map(legacyKeyOf).join('\u0001')}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
 
   /**
    * Read the settings and both texts again; tell the engine when what a verdict rests on changed. `o.savedFrom`: the
@@ -273,6 +278,8 @@ function start(ctx, opts = {}) {
   }
   async function refreshNow(o = {}) {
     const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
+    const serversBefore = serversSig()
+    const tagBefore = evalTag()
     const firstRunBefore = cfg.firstRun
     try {
       cfg = configOf(await store.getModel())
@@ -290,7 +297,9 @@ function start(ctx, opts = {}) {
       log.warn(`settings: ${why(e)}`)
     }
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
-    if (after !== before) await engine.rebasis()
+    // A servers edit alone keeps the basis: rebasis then only resets the engine's model state (a server fixed on the page
+    // is asked at once, not after the old one's backoff) and wakes it.
+    if (after !== before || serversSig() !== serversBefore) await engine.rebasis()
     // The saved corrections are re-checked once after a Save, in the window that saved: with Claude these are real
     // turns, and every open project window re-checking every change spent them many times over. Other windows show
     // their last result as stale (its tag is not today's) with Re-check beside it. Compared with the tag from before
@@ -298,7 +307,7 @@ function start(ctx, opts = {}) {
     if (o.savedFrom !== undefined && o.savedFrom !== evalTag() && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
     // Changed elsewhere: a re-check running here is for the old text or model and would be dropped at its end; stop
     // it now rather than spend its turns (a draft's run is for its own text and goes on).
-    else if (after !== before && o.savedFrom === undefined) evals.cancelSaved()
+    else if (evalTag() !== tagBefore && o.savedFrom === undefined) evals.cancelSaved()
     await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
     if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
@@ -390,9 +399,13 @@ function start(ctx, opts = {}) {
     timer = clock.setTimeout(() => {
       if (stopped) return
       void sessions.tick(true)
-      void refresh().finally(() => {
-        if (!stopped) tick()
-      })
+      // After the refresh, so an edited list is re-checked with its new fields.
+      void refresh()
+        .then(() => model.recheck())
+        .catch((e) => log.warn(`model recheck: ${why(e)}`))
+        .finally(() => {
+          if (!stopped) tick()
+        })
     }, REFRESH_MS)
   }
   tick()
@@ -435,7 +448,9 @@ function start(ctx, opts = {}) {
   const status = async () => {
     const p = actor.policy()
     const requestsToday = await store.requestsToday().catch(() => null)
-    return { requestsToday, provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
+    // `provider`: the server in use (0.1.2's shape); `servers`: every one, with its warning state (no key, no text).
+    const { servers, ...provider } = model.describe()
+    return { now: clock.now(), requestsToday, provider, servers, firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
   }
   /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
   const explainOf = (source, id) => {
@@ -512,7 +527,7 @@ function start(ctx, opts = {}) {
       last,
       running: s.running ? { runs: s.running.runs, done: s.running.done, total: s.running.total } : null,
       // Claude on the person's subscription: a re-check spends turns. One per case after a Save, three on Re-check.
-      turns: cfg.provider === 'claude' ? { save: evals.cost(1), recheck: evals.cost(3) } : null,
+      turns: (model.current() || cfg.servers[0]).type === 'claude' ? { save: evals.cost(1), recheck: evals.cost(3) } : null,
       wrong: s.last ? s.last.wrong.slice(0, 20).map((id) => caseRow(id)).filter(Boolean) : [],
     }
   }
@@ -578,6 +593,25 @@ function start(ctx, opts = {}) {
     return !(Number.isInteger(b) && b === top)
   }
 
+  // 0.1.2's one-model fields: a page that knows only those reads and writes the first server through them.
+  const LEGACY_FIELDS = ['provider', 'url', 'model', 'claudeModel', 'claudeEffort']
+  const legacyFields = (e) => ({ provider: e.type, url: e.url, model: e.model, claudeModel: e.claudeModel, claudeEffort: e.claudeEffort })
+  /** `first` with 0.1.2's fields from the page laid over it (anything off falls back as configOf does). */
+  function legacyEntry(first, c) {
+    const raw = { ...first }
+    for (const k of LEGACY_FIELDS) if (own(c, k) !== undefined) raw[k] = own(c, k)
+    raw.type = own(c, 'provider') !== undefined ? own(c, 'provider') : first.type
+    return { ...configOf({ servers: [raw] }).servers[0] }
+  }
+  // Test's id for a server not saved yet: no key is stored under it (minted ids are "s" and hex).
+  const TEST_ID = 'test'
+  /** A stored server by id, read fresh; no id is the first (a page that knows only one key). */
+  async function storedServer(id) {
+    const cur = configOf(await store.getModel())
+    if (id === undefined) return cur.servers[0]
+    return cur.servers.find((e) => e.id === id) || null
+  }
+
   function openPage(page) {
     let closed = false
     const post = (m) => {
@@ -614,13 +648,23 @@ function start(ctx, opts = {}) {
         shown.global = g ? g.text : DEFAULT_TEXT
         shown.project = p ? p.text : ''
       } catch {}
-      let keySet = false
-      // The origin the key is tied to (not secret), so the page can say when it is not this server's.
-      let keyServer = null
-      try {
-        keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
-        keyServer = keySet ? (await ctx.secrets.get(KEY_ORIGIN)) || null : null
-      } catch {}
+      // Per server: its state in this window's list and its key: whether one is set and the origin it is tied to (not
+      // secret), so the page can say when it is not this server's. Never the key.
+      const describe = model.describe()
+      const servers = []
+      for (const e of config.servers) {
+        const live = describe.servers.find((x) => x.id === e.id)
+        const row = live || { id: e.id, type: e.type, name: displayName(e), label: labelOf(e), sendsTo: sendsToOf(e), state: 'standby' }
+        let keySet = false
+        let keyServer = null
+        try {
+          const n = keyNames(e.id)
+          keySet = typeof (await ctx.secrets.get(n.key)) === 'string'
+          const o = keySet ? await ctx.secrets.get(n.origin) : null
+          keyServer = typeof o === 'string' && o ? o : null
+        } catch {}
+        servers.push({ ...row, keySet, keyServer })
+      }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
       const isStart = (e) => e.kind === 'session' && e.step === 'start'
       const groupName = groupNames(effective)
@@ -631,14 +675,18 @@ function start(ctx, opts = {}) {
           recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : recentRow(e, groupName))),
           // Ids for the page's logic, with the group's name as written and each action's label beside them for display.
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, actionLabel: actionLabel(r.action), undone: r.undone !== undefined })),
-          config,
+          // The list as stored, plus the first server in 0.1.2's fields for a page that knows only those.
+          config: { servers: config.servers, firstRun: config.firstRun, ...legacyFields(config.servers[0]) },
           // Sent back as `base` with saveModel: a save over settings changed since is refused (`changed: true`).
           configBase,
           ...(configUnread ? { configUnread: true } : {}),
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
-          keySet,
-          keyServer: typeof keyServer === 'string' ? keyServer : null,
-          describe: model.describe(),
+          limits: { maxServers: MAX_SERVERS, nameMax: NAME_MAX },
+          servers,
+          // The first server's key, for a page that knows only one.
+          keySet: servers[0].keySet,
+          keyServer: servers[0].keyServer,
+          describe: (({ servers: _s, ...d }) => d)(describe),
           instructions: { global: shown.global, project: shown.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
           status: engine.status(),
@@ -665,11 +713,32 @@ function start(ctx, opts = {}) {
           // A page that sends no base is not checked (an older page); one that does never overwrites a newer save.
           const b = own(m, 'base')
           if (b !== undefined && b !== configBaseOf(stored)) return { error: MODEL_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
-          const next = configOf({ ...configOf(stored), ...(isObj(own(m, 'config')) ? m.config : {}) })
-          const bad = next.provider === 'other' ? urlProblem(next.url) : null
-          if (bad) return { error: bad }
+          const cur = configOf(stored)
+          const c = isObj(own(m, 'config')) ? m.config : {}
+          let servers = cur.servers
+          if (own(c, 'servers') !== undefined) {
+            const r = serversFrom(own(c, 'servers'), cur)
+            if (r.error) return { error: r.error, ...(r.index !== undefined ? { index: r.index } : {}) }
+            servers = r.servers
+          } else if (LEGACY_FIELDS.some((k) => own(c, k) !== undefined)) {
+            // A page that knows one model: its fields edit the first server only.
+            const first = legacyEntry(cur.servers[0], c)
+            const bad = first.type === 'other' ? urlProblem(first.url) : null
+            if (bad) return { error: bad }
+            servers = [first, ...cur.servers.slice(1)]
+          }
+          const firstRun = ['new', 'unread3d', 'all'].includes(own(c, 'firstRun')) ? own(c, 'firstRun') : cur.firstRun
+          // The connectionId is the stored one, never the page's: an edit of the list keeps every verdict.
+          const next = { connectionId: cur.connectionId, servers, firstRun }
           const savedFrom = evalTag()
-          await store.setModel(next)
+          await store.setModel(storedOf(next))
+          // A removed server's key goes with it, once the list without it is stored.
+          for (const e of cur.servers) {
+            if (servers.some((x) => x.id === e.id)) continue
+            const n = keyNames(e.id)
+            await ctx.secrets.delete(n.key).catch(() => {})
+            await ctx.secrets.delete(n.origin).catch(() => {})
+          }
           await refresh({ savedFrom })
           return state()
         })
@@ -696,34 +765,52 @@ function start(ctx, opts = {}) {
         return void reply('saved', async () => {
           const k = own(m, 'key')
           if (typeof k !== 'string' || !k.trim() || k.length > MAX_KEY) return { error: 'the key is empty or too long' }
-          // The key is tied to the server saved now (read fresh, not this window's copy): it goes nowhere else.
-          const base = baseUrl(configOf(await store.getModel()).url)
+          // The key is tied to that server's URL as saved now (read fresh, not this window's copy): it goes to that
+          // server only, never to another entry's, and only to that origin.
+          const e = await storedServer(own(m, 'id'))
+          if (!e) return { error: 'no such server: save it first' }
+          const base = baseUrl(e.url)
           if (!base) return { error: 'save the server URL first: the key is tied to it' }
+          const n = keyNames(e.id)
           // The old key goes first: between the two writes it would otherwise pair with the new origin.
-          await ctx.secrets.delete(KEY_SECRET).catch(() => {})
-          await ctx.secrets.set(KEY_ORIGIN, new URL(base).origin)
-          await ctx.secrets.set(KEY_SECRET, k.trim())
+          await ctx.secrets.delete(n.key).catch(() => {})
+          await ctx.secrets.set(n.origin, new URL(base).origin)
+          await ctx.secrets.set(n.key, k.trim())
           return state()
         })
       }
       if (op === 'clearKey') {
         return void reply('saved', async () => {
-          await ctx.secrets.delete(KEY_SECRET)
-          await ctx.secrets.delete(KEY_ORIGIN).catch(() => {})
+          const e = await storedServer(own(m, 'id'))
+          if (!e) return { error: 'no such server: save it first' }
+          const n = keyNames(e.id)
+          await ctx.secrets.delete(n.key)
+          await ctx.secrets.delete(n.origin).catch(() => {})
           return state()
         })
       }
       if (op === 'test') {
-        // The fields as shown, tried without saving them: Test must not switch every window's provider. The key stays
-        // tied to the saved server, so a typed new server is tried without it.
+        // One server's fields as shown, tried alone without saving them: Test must not switch every window's list, and
+        // it neither fails over nor touches the live list's warning state. The key is that stored server's (by id),
+        // still tied to its origin, so a typed new server is tried without it.
+        const index = Number.isInteger(own(m, 'index')) ? own(m, 'index') : undefined
+        const raw = isObj(own(m, 'entry')) ? m.entry : null
+        const echo = { id: raw && typeof own(raw, 'id') === 'string' ? own(raw, 'id').slice(0, 40) : null, ...(index !== undefined ? { index } : {}) }
         return void reply('test', async () => {
+          const cur = configOf(await store.getModel())
+          let entry
+          if (raw) {
+            const type = own(raw, 'type')
+            if (type !== 'claude' && type !== 'other') return { ...echo, error: 'pick Claude or Other' }
+            const known = cur.servers.find((e) => e.id === own(raw, 'id'))
+            entry = { ...configOf({ servers: [{ ...raw, id: known ? known.id : TEST_ID }] }).servers[0] }
+          } else entry = legacyEntry(cur.servers[0], isObj(own(m, 'config')) ? m.config : {})
+          const bad = entry.type === 'other' ? urlProblem(entry.url) : null
+          if (bad) return { ...echo, error: bad }
           // Always a model of its own: the window's carries its backoff, and Test answered "down" for up to 5 minutes
           // after the server was started.
-          const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
-          const bad = next.provider === 'other' ? urlProblem(next.url) : null
-          if (bad) return { error: bad }
-          const tried = createModel(() => next, { ...modelDeps, fresh: () => next, changed: () => {} })
-          return { ...(await test(tried)), ...(await state()) }
+          const tried = createModel({ connectionId: 'test', servers: [entry], firstRun: cur.firstRun }, modelDeps)
+          return { ...echo, ...(await test(tried)), ...(await state()) }
         })
       }
       if (op === 'recheck') {
