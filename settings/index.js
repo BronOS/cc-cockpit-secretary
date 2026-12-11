@@ -249,14 +249,8 @@
     }
     if (m.op === 'recheck' && m.result) $('corrResult').textContent = m.result.started ? 'Started.' : `Not started: ${m.result.why}`
     if (m.op === 'openCase' && !m.error) $('corrResult').textContent = ''
-    if (m.op === 'test' && m.test) {
-      const t = m.test
-      let text
-      if (t.health.state !== 'ready') text = `Not ready: ${t.health.reason || t.health.state}`
-      else if (!t.judge) text = 'Ready.'
-      else if (t.judge.ok) text = `Works (${(t.ms / 1000).toFixed(1)} s): put a sample lunch invitation in "${t.judge.group}": ${t.judge.summary}`
-      else text = `Reachable, but the answer was not usable (${t.judge.why}).`
-      $('testResult').textContent = text
+    if (m.op === 'test') {
+      $('testResult').textContent = P.testText(m)
       $('test').disabled = false
     }
     if (m.op === 'savedIns' && m.result) {

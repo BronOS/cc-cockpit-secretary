@@ -13,7 +13,21 @@
     return first === true || (op === 'saved' && ownSave === true)
   }
 
-  const api = { refillModel }
+  /**
+   * The line beside Test for its reply. An error reply (`{ op: 'test', error }`, the backend's catch) has no `test`:
+   * it gets its own line, and the page re-enables Test for every reply (it stayed disabled and "Testing…" before).
+   */
+  function testText(m) {
+    if (m.error) return `Test failed: ${String(m.error)}`
+    const t = m.test
+    if (!t || !t.health) return 'Test failed: no answer.'
+    if (t.health.state !== 'ready') return `Not ready: ${t.health.reason || t.health.state}`
+    if (!t.judge) return 'Ready.'
+    if (t.judge.ok) return `Works (${(t.ms / 1000).toFixed(1)} s): put a sample lunch invitation in "${t.judge.group}": ${t.judge.summary}`
+    return `Reachable, but the answer was not usable (${t.judge.why}).`
+  }
+
+  const api = { refillModel, testText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
