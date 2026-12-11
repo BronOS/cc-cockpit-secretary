@@ -31,6 +31,13 @@
     const p = radio('provider')
     $('claude').hidden = p !== 'claude'
     $('other').hidden = p !== 'other'
+    showSendsTo()
+  }
+
+  // Where item text goes, for the provider and URL as they are on screen now (logic.js sendsToText).
+  function showSendsTo() {
+    if (!state) return
+    $('sendsTo').textContent = P.sendsToText({ selected: radio('provider'), saved: state.config, describe: state.describe, url: $('url').value })
   }
 
   // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
@@ -50,7 +57,7 @@
     $('keyState').textContent = state.keySet ? 'Set' : 'Not set'
     $('clearKey').disabled = !state.keySet
     const d = state.describe
-    $('sendsTo').textContent = d.sendsTo ? `Your items are sent to ${d.sendsTo}.` : 'Your items stay on this Mac.'
+    showSendsTo()
     const s = state.status
     const lines = [
       `Model: ${d.label}, ${s.model.state}${s.model.reason ? `: ${s.model.reason}` : ''}`,
@@ -272,6 +279,7 @@
   })
 
   for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', showProvider)
+  $('url').addEventListener('input', showSendsTo)
   for (const el of document.querySelectorAll('input[name="level"]')) {
     el.addEventListener('change', () => {
       drafts[level] = $('text').value

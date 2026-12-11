@@ -21,3 +21,14 @@ test('testText: an error reply says so (Test is re-enabled for every reply)', ()
   assert.equal(P.testText({ test: { health: { state: 'ready' }, judge: { ok: true, group: 'fyi', summary: 'Lunch.' }, ms: 900 } }), 'Works (0.9 s): put a sample lunch invitation in "fyi": Lunch.')
   assert.equal(P.testText({ test: { health: { state: 'ready' }, judge: { ok: false, why: 'not JSON' } } }), 'Reachable, but the answer was not usable (not JSON).')
 })
+
+test('sendsToText: follows the provider on screen, and the backend\'s answer only for the saved Other URL', () => {
+  const saved = { provider: 'other', url: 'http://127.0.0.1:8000/v1' }
+  assert.equal(P.sendsToText({ selected: 'claude', saved, describe: { sendsTo: null }, url: saved.url }), 'Your items are sent to Anthropic.')
+  assert.equal(P.sendsToText({ selected: 'other', saved, describe: { sendsTo: null }, url: ' http://127.0.0.1:8000/v1 ' }), 'Your items stay on this computer.')
+  assert.equal(P.sendsToText({ selected: 'other', saved: { provider: 'other', url: 'https://openrouter.ai/api/v1' }, describe: { sendsTo: 'openrouter.ai' }, url: 'https://openrouter.ai/api/v1' }), 'Your items are sent to openrouter.ai.')
+  // A URL typed but not saved, or Other picked while Claude is saved: the page cannot know yet.
+  assert.equal(P.sendsToText({ selected: 'other', saved, describe: { sendsTo: null }, url: 'https://api.openai.com/v1' }), 'Save to see where your items go.')
+  assert.equal(P.sendsToText({ selected: 'other', saved: { provider: 'claude', url: saved.url }, describe: { sendsTo: 'Anthropic' }, url: saved.url }), 'Save to see where your items go.')
+  assert.equal(P.sendsToText({ selected: undefined, saved, describe: {}, url: '' }), '')
+})

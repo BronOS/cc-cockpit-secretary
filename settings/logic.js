@@ -27,7 +27,22 @@
     return `Reachable, but the answer was not usable (${t.judge.why}).`
   }
 
-  const api = { refillModel, testText }
+  /**
+   * The line that says where item text goes, for the provider selected on screen (before this it followed the saved
+   * config: with Claude picked and not saved yet it still said the items stay here). Claude is always Anthropic. For
+   * Other the backend's `describe().sendsTo` (null for a loopback host) holds only while the saved provider is Other
+   * and the URL field is still the saved one; otherwise the page cannot know until the person saves. "Computer", not
+   * "Mac": the plugin runs on any platform.
+   */
+  function sendsToText({ selected, saved, describe, url }) {
+    if (selected === 'claude') return 'Your items are sent to Anthropic.'
+    if (selected !== 'other') return ''
+    const current = saved && saved.provider === 'other' && typeof url === 'string' && url.trim() === saved.url
+    if (!current) return 'Save to see where your items go.'
+    return describe && describe.sendsTo ? `Your items are sent to ${describe.sendsTo}.` : 'Your items stay on this computer.'
+  }
+
+  const api = { refillModel, testText, sendsToText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
