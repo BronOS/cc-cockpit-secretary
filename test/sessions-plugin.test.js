@@ -28,6 +28,7 @@ async function liveWindow(o = {}) {
 
 test('the night chat: one tab with the fixed frame and the fenced item, a notice, the log, no item counted', T, async () => {
   const { w, clock } = await liveWindow()
+  await H.until(() => w.sess.opened.length === 1, 'the tab opens')
   assert.equal(w.sess.opened.length, 1)
   const o = w.sess.opened[0]
   assert.equal(o.cwd, '/projects/demo')
@@ -44,6 +45,7 @@ test('the night chat: one tab with the fixed frame and the fenced item, a notice
   assert.ok(p.includes('Read the chat and the issue it names'), 'the playbook body')
   // The autopilot service's started event, Autopilot's shape.
   assert.deepEqual(w.ctx.provided.autopilot, {})
+  await H.until(() => w.ctx.started.length === 1, 'the started event')
   assert.equal(w.ctx.started.length, 1)
   const ev = w.ctx.started[0]
   assert.equal(ev.event, 'started')
@@ -92,6 +94,7 @@ test('sessionsHere off in this project: no tab, the row and the log say why', T,
 
 test("a playbook with no mode chosen on Secretary's page starts in Investigate; the card shows it so", T, async () => {
   const { w } = await liveWindow({ live: { mode: null } })
+  await H.until(() => w.sess.opened.length === 1, 'the tab opens')
   assert.equal(w.sess.opened.length, 1)
   assert.match(w.sess.opened[0].prompt, /Investigate only; change nothing\./)
   const page = w.ctx.openPage('app')
@@ -142,6 +145,7 @@ test('a second window: the next rev judged there logs "running in another window
   const srcA = H.fakeSource('chat', [night(clock)])
   const a = sessionsWindow({ clock, appStorage, sources: [srcA] })
   await a.collect()
+  await H.until(() => a.sess.opened.length === 1, 'window 1 opens')
   assert.equal(a.sess.opened.length, 1)
   // The other project's window reads the item at its next rev first and judges it.
   const srcB = H.fakeSource('chat', [night(clock, 'r2')])
@@ -158,6 +162,7 @@ test('a second window: the next rev judged there logs "running in another window
   await a.idle()
   a.sess.set('tab-1', { status: 'waiting' })
   await a.idle()
+  await H.until(() => a.sess.sent.length === 1, 'the update delivered')
   assert.equal(a.sess.sent.length, 1)
   assert.match(a.sess.sent[0].text, /^Secretary: the item changed \(now rev r2\)/)
   // Typing in the tab: nothing more is delivered.
@@ -194,6 +199,7 @@ test('a second window judging the same rev: "running in another window" in its l
   goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'] })
   const a = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])] })
   await a.collect()
+  await H.until(() => a.sess.opened.length === 1, 'window 1 opens')
   assert.equal(a.sess.opened.length, 1)
   // The other project's window sees the same rev; both judge it (each project its own verdict).
   const b = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], projectDir: '/projects/other' })
