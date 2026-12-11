@@ -104,7 +104,8 @@ test('through the engine: a chat naming CP-123 is judged with the issue, fenced;
   // Newer than the source's first sight: not a first-run item, so the description is fetched too.
   const src = fakeSource('chat', [item('c1', 'r1', clock.now() + 1000, { title: 'CP-123 question', preview: 'is CP-9 related?' })])
   const server = fakeServer()
-  server.chat = (body, n) => chatAnswer(verdict(n === 1 ? { lookup: ['CP-9', 'CP-404'] } : { lookup: ['CP-9'] }))
+  // n counts from 0. The model asks for an offered key and one the item never names; round 2 asks again (no field).
+  server.chat = (body, n) => chatAnswer(verdict(n === 0 ? { lookup: ['CP-9', 'CP-404'] } : { lookup: ['CP-9'] }))
   const w = makeWindow({ clock, sources: [src], server })
   await w.collect()
   await clock.advance(3000)
