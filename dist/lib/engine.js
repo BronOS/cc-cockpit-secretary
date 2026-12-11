@@ -10,9 +10,10 @@
 //   project's Secretary. `new` (the default) judges only items whose time is after it, or whose rev changes while
 //   this window watches; `unread3d` also unread items no older than 3 days before it; `all` everything. An item not
 //   judged gets no annotation: Inbox places it by its own rules.
-// - Basis: what a verdict was made from, `h(instructions in force, provider and model, PROMPT_VERSION)` plus
-//   `:content` or `:preview`. An item needs work when no verdict exists for its rev and basis. A change of the
-//   instructions or the model re-judges every item, the rows keeping their old verdict meanwhile (only re-placed).
+// - Basis: what a verdict was made from, `h(instructions in force, the model list's connectionId, PROMPT_VERSION)`
+//   plus `:content` or `:preview`. An item needs work when no verdict exists for its rev and basis. A change of the
+//   instructions re-judges every item, the rows keeping their old verdict meanwhile (only re-placed); a change of the
+//   model servers keeps the connectionId, so it does not (nor does a failed mark go: 0.1.2's model change cleared it).
 // - The queue is worked unread first, then newest; an item whose rev moved while it was being judged goes to the
 //   front. One entry at a time: (1) the app-wide cache (another window, an earlier run); (2) with the model ready,
 //   the claim, the cache once more, the full item (`content`, paced to one call per source every 2 s: a source
@@ -61,8 +62,8 @@ const SETUP_CODES = new Set([401, 402, 403, 404])
 
 /**
  * `deps`: `sources` (getter: the feed store), `store`, `model` (model.js), `emit(event, data)` (inbox-annotate),
- * `instructions()` → the merged instructions (`merge()`'s result), `modelKey()` → a string naming provider and
- * model, `firstRun()` → 'new' | 'unread3d' | 'all', `projectDir`, `clock`, `log`, `rand` (tag hex, tests).
+ * `instructions()` → the merged instructions (`merge()`'s result), `modelKey()` → the model list's connectionId
+ * (plugin.js), `firstRun()` → 'new' | 'unread3d' | 'all', `projectDir`, `clock`, `log`, `rand` (tag hex, tests).
  */
 function createEngine(deps) {
   const clock = deps.clock || realClock

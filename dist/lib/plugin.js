@@ -653,8 +653,11 @@ function start(ctx, opts = {}) {
       const describe = model.describe()
       const servers = []
       for (const e of config.servers) {
-        const live = describe.servers.find((x) => x.id === e.id)
-        const row = live || { id: e.id, type: e.type, name: displayName(e), label: labelOf(e), sendsTo: sendsToOf(e), state: 'standby' }
+        // The words from the list as stored now (as `config`); the state from this window's list, only while it runs the
+        // same fields (another window's edit shows as standby until this window's refresh).
+        const mine = cfg.servers.find((x) => x.id === e.id)
+        const live = mine && sigOf(mine) === sigOf(e) ? describe.servers.find((x) => x.id === e.id) : null
+        const row = { id: e.id, type: e.type, name: displayName(e), label: labelOf(e), sendsTo: sendsToOf(e), state: live ? live.state : 'standby', ...(live && live.failed ? { failed: live.failed } : {}) }
         let keySet = false
         let keyServer = null
         try {

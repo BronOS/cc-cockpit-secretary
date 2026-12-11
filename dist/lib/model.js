@@ -588,13 +588,6 @@ function failureOf(r, conn) {
   return null
 }
 
-/** A failed entry's words in a status line: "not reachable", "timed out", "refused the API key", ... */
-function shortWhy(f) {
-  if (f.kind === 'unreachable') return 'not reachable'
-  if (f.kind === 'timeout') return 'timed out'
-  return f.reason
-}
-
 /**
  * The list. `cfg()`: the `model` record now (read fresh: the page changes it). `deps`: a connection's (above), plus
  * `fresh()` (the stored record, read before each request: another window's Save takes effect before this one's
@@ -786,4 +779,4 @@ function createModel(cfg, deps) {
   }
 }
 
-module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, shortWhy, failureOf, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, failureOf, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

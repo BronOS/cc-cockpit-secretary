@@ -221,3 +221,33 @@ test('status: the Model line names the server in use and each failed one with it
   await w.clock.advance(86400000)
   assert.match((await w.run(['status'])).stdout, /Mac not reachable since \d{4}-\d{2}-\d{2} \d{2}:\d{2}/)
 })
+
+test('status: one server after a timeout is not "none working": the engine is ready and it is tried again', T, async () => {
+  const net = twoServers()
+  const w = makeWindow({ server: net, model: { v: 2, connectionId: 'conn-1', servers: [A], firstRun: 'all' } })
+  await w.sec.ready
+  net.a.chat = () => ({ hang: true })
+  const p = w.sec.model.judge({ system: 's', user: 'u', schema: {}, timeoutMs: 1000 })
+  await turns(5)
+  await w.clock.advance(1000)
+  assert.equal((await p).kind, 'timeout')
+  const line = (await w.run(['status'])).stdout.split('\n')[0]
+  assert.match(line, /^Model: trying Mac \(qwen-test\) again, not checked yet; Mac timed out since \d\d:\d\d$/)
+  // The engine's down is what says none works (covered by the outage test above).
+})
+
+test('the page: a server another window edited shows its stored words, and no warning of the old fields', T, async () => {
+  const net = twoServers()
+  const w = makeWindow({ server: net, model: LIST })
+  await w.sec.ready
+  net.a.chat = () => ({ network: true })
+  await w.sec.model.judge({ system: 's', user: 'u', schema: {} })
+  w.appStorage.map.set('model', { ...LIST, servers: [{ ...A, name: 'Mac 2', url: 'http://127.0.0.1:9000/v1' }, B] })
+  const page = w.ctx.openPage('app')
+  const s = (await ask(page, { op: 'hello' })).state
+  assert.deepEqual([s.servers[0].name, s.servers[0].state, s.servers[0].failed], ['Mac 2', 'standby', undefined])
+  // The same fields with only a new name: the warning stays.
+  w.appStorage.map.set('model', { ...LIST, servers: [{ ...A, name: 'Mac 3' }, B] })
+  const s2 = (await ask(page, { op: 'state' })).state
+  assert.deepEqual([s2.servers[0].name, s2.servers[0].state, s2.servers[0].failed.kind], ['Mac 3', 'failed', 'unreachable'])
+})

@@ -238,7 +238,11 @@ function modelLine(s) {
   const servers = Array.isArray(s.servers) ? s.servers : []
   if (!servers.length) return `Model: ${s.provider.label} (${s.provider.provider}), ${state}`
   const inUse = servers.find((x) => x.state === 'inUse')
-  const parts = [inUse ? `using ${inUse.name} (${inUse.label}), ${state}` : `none working (${state})`]
+  // Every server failed is not yet the model down: after a timeout or an item's 4xx the engine stays ready, and the
+  // next request tries the failed servers again in order (model.js). Only the engine's down says none works.
+  const down = m.state === 'down' || m.state === 'misconfigured'
+  const head = inUse ? `using ${inUse.name} (${inUse.label}), ${state}` : down ? `none working (${state})` : `trying ${servers[0].name} (${servers[0].label}) again, ${state}`
+  const parts = [head]
   for (const x of servers) {
     if (x.state !== 'failed' || !x.failed) continue
     const f = x.failed
