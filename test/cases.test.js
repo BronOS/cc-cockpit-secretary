@@ -88,3 +88,17 @@ test('meets: the group, filed, and what must not be done', T, () => {
   assert.equal(meets(nf, { group: 'fyi', actions: [] }, 'filed').ok, true)
   assert.equal(meets(nf, { group: 'filed', actions: [] }, 'filed').ok, false)
 })
+
+test('a cases folder that is a symlink is neither read nor written', T, async () => {
+  const dir = tempDir()
+  const elsewhere = tempDir()
+  const cases = createCases({ dir: elsewhere, content: contentFor('r1'), clock: fakeClock() })
+  const id = await cases.add(seed())
+  assert.ok(id)
+  fs.symlinkSync(path.join(elsewhere, 'cases'), path.join(dir, 'cases'))
+  const linked = createCases({ dir, content: contentFor('r1'), clock: fakeClock() })
+  assert.deepEqual(linked.ids(), [])
+  assert.equal(linked.read(id), null)
+  assert.equal(await linked.add(seed()), null)
+  assert.equal(fs.readdirSync(path.join(elsewhere, 'cases')).length, 1, 'nothing written through the link')
+})

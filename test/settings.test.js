@@ -97,3 +97,19 @@ test('the page: a policy save while the settings are unreadable is refused with 
   assert.match(page.posted[0].error, /could not be read, so nothing was saved: reload the page/)
   assert.equal(w.appStorage.map.get('policy'), 'garbage')
 })
+
+test('the page: a URL with a user name, password or query is not saved; nothing of it is stored or posted back', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  for (const url of ['https://me:pw@host.example/v1', 'https://host.example/v1?key=sk-1', 'https://host.example/v1#t=1']) {
+    const n = page.posted.length
+    page.send({ op: 'saveModel', config: { provider: 'other', url } })
+    await until(() => page.posted.length === n + 1, 'answer')
+    assert.match(page.posted[n].error, /not saved: put the key in the API key field/)
+  }
+  page.send({ op: 'test', config: { provider: 'other', url: 'https://me:pw@host.example/v1' } })
+  await until(() => page.posted.length === 4, 'test answer')
+  assert.match(page.posted[3].error, /not saved/)
+  assert.ok(!JSON.stringify(w.appStorage.map.get('model') || {}).includes('pw'))
+})

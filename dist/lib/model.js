@@ -81,6 +81,23 @@ function baseUrl(raw) {
   return `${u.protocol}//${u.host}${p}`
 }
 
+/**
+ * Why a URL is not saved, or null: a user name, password, query or fragment would keep a credential in the stored
+ * settings and post it back to the page (the key belongs in the keychain field), and anything not http(s) is no server.
+ */
+function urlProblem(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return 'enter the server URL'
+  let u
+  try {
+    u = new URL(raw.trim())
+  } catch {
+    return 'the URL is not an http(s) address'
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'the URL is not an http(s) address'
+  if (u.username || u.password || u.search || u.hash) return 'a URL with a user name, password, query or fragment is not saved: put the key in the API key field'
+  return null
+}
+
 /** Whether a host name is this machine: 127.0.0.0/8, ::1, localhost. */
 function isLoopback(host) {
   const x = String(host).toLowerCase().replace(/^\[|\]$/g, '')
@@ -445,4 +462,4 @@ function createModel(cfg, deps) {
   }
 }
 
-module.exports = { KEY_SECRET, KEY_ORIGIN, createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+module.exports = { KEY_SECRET, KEY_ORIGIN, urlProblem, createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

@@ -14,7 +14,7 @@
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
-const { createModel, configOf, baseUrl, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, KEY_ORIGIN } = require('./model')
+const { createModel, configOf, baseUrl, urlProblem, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, KEY_ORIGIN } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { createLedger } = require('./ledger')
@@ -509,7 +509,7 @@ function start(ctx, opts = {}) {
       folder: typeof raw === 'string' ? raw : DEFAULT_FOLDER,
       problem: f.problem,
       sessionsHere: here,
-      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && p.playbooks[r.name] ? p.playbooks[r.name].mode : 'investigate' })),
+      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && own(p.playbooks, r.name) ? own(p.playbooks, r.name).mode : 'investigate' })),
     }
   }
 
@@ -575,6 +575,8 @@ function start(ctx, opts = {}) {
       if (op === 'saveModel') {
         return void reply('saved', async () => {
           const next = configOf({ ...cfg, ...(isObj(own(m, 'config')) ? m.config : {}) })
+          const bad = next.provider === 'other' ? urlProblem(next.url) : null
+          if (bad) return { error: bad }
           await store.setModel(next)
           await refresh()
           return state()
@@ -621,7 +623,10 @@ function start(ctx, opts = {}) {
         // The fields as shown are saved first, so Test checks what the person sees.
         return void reply('test', async () => {
           if (isObj(own(m, 'config'))) {
-            await store.setModel(configOf({ ...cfg, ...m.config }))
+            const next = configOf({ ...cfg, ...m.config })
+            const bad = next.provider === 'other' ? urlProblem(next.url) : null
+            if (bad) return { error: bad }
+            await store.setModel(next)
             await refresh()
           }
           return { ...(await test()), ...(await state()) }
