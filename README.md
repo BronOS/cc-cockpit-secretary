@@ -77,7 +77,8 @@ retried at 1, 5 and 30 minutes, then the row says "model answer unusable" until 
 
 ## Your instructions
 
-Markdown: a `# Groups` list (`- id: what belongs there`, one may be `(special)`: the filed group), an optional
+Markdown: a `# Groups` list (`- Name: what belongs there`, shown in Inbox as written, its id the name in lower case
+with `-` for spaces; one may be `(special)`: the filed group), an optional
 `# Autopilot` list, and any other sections in your words. One text for all projects, plus an optional text per project.
 Edit them on the page or with `ccc secretary instructions`; the `secretary-instructions` skill tells Claude how.
 
@@ -90,7 +91,27 @@ why <source:id>                          how one item was judged, what ran, what
 log [n]                                  the last decisions
 policy [--json]                          what Secretary may do (read only)
 stop <run>                               from an Autopilot session's own tab: send it nothing more
+eval [--runs 1|3]                        re-check the saved corrections with the instructions in force
+eval --draft - [--global|--project]      the same against a level's text from stdin; nothing is saved
+eval status [--json]                     the run in progress and the last results (counts and case ids)
+case <id>                                one saved correction and the item as the model reads it
 ```
+
+## Saved corrections and Jira lookups
+
+Each Wrong? on a row is saved in the project's plugin data (`cases/`): the item as it was judged (read afresh at Wrong?
+time; only its title and preview when the full item is gone, marked partial), what Secretary decided and what you
+expected, never the prompt itself. After a Save of the instructions they are replayed once through the model, after the
+items waiting to be judged; Re-check on the page or `ccc secretary eval --runs 3` replays each three times. The page
+shows "61 of 64 still right" and lists the ones that are not, with Open. With Claude each replay is a turn on your
+subscription; the page says how many. "Improve with Claude" in Wrong? opens a Claude tab on that correction: it reads the
+case through `ccc secretary case`, changes the cheapest sentence of your instructions, re-checks the draft, and saves only
+after you say yes in the tab.
+
+With the Jira plugin installed, an item that names an issue key (CP-123) in its title or labels is judged with that
+issue's status, assignee, description and latest comments, capped and fenced as someone else's text; a key only in the
+body may be asked for in one extra round. Only keys the item itself names are looked up. When an issue an item names
+becomes done or changes assignee, the item is judged again (only re-placed, never acted on).
 
 ## Development
 

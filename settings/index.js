@@ -194,6 +194,35 @@
     }
   }
 
+  // The Saved corrections card: counts and the last result from the backend; Open and Re-check send a case id or
+  // nothing. A title is set as text, like the recent decisions above.
+  function renderCorrections() {
+    const c = state.corrections
+    if (!c) return
+    const parts = [`${c.count} saved`]
+    if (c.running) parts.push(`re-checking: ${c.running.done} of ${c.running.total}`)
+    else if (c.last) parts.push(`last re-check ${new Date(c.last.at).toLocaleString()}: ${c.last.right} of ${c.last.counted} still right${c.last.flaky ? `, ${c.last.flaky} flaky` : ''}`)
+    else if (c.count) parts.push('not re-checked yet')
+    $('corrLast').textContent = parts.join(' · ')
+    $('recheck').disabled = !c.count || !!c.running
+    // With Claude every replay is a turn on the person's subscription: say what a Save and a Re-check spend.
+    $('turns').hidden = !c.turns || !c.count
+    if (c.turns) $('turns').textContent = `With Claude, a Save re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
+    const list = $('corrWrong')
+    list.textContent = ''
+    for (const r of c.wrong) {
+      const el = document.createElement('li')
+      el.className = 'line'
+      const t = document.createElement('span')
+      t.textContent = `${r.source} · ${r.title} → expected ${r.expected}`
+      const open = document.createElement('button')
+      open.textContent = 'Open'
+      open.addEventListener('click', () => send({ op: 'openCase', id: r.id }))
+      el.append(t, open)
+      list.appendChild(el)
+    }
+  }
+
   function config() {
     return { provider: radio('provider'), claudeModel: $('claudeModel').value, claudeEffort: $('claudeEffort').value, url: $('url').value.trim(), model: $('model').value.trim(), firstRun: $('firstRun').value }
   }
@@ -208,7 +237,10 @@
       if (first) renderIns()
       renderStatus()
       renderPolicy()
+      renderCorrections()
     }
+    if (m.op === 'recheck' && m.result) $('corrResult').textContent = m.result.started ? 'Started.' : `Not started: ${m.result.why}`
+    if (m.op === 'openCase' && !m.error) $('corrResult').textContent = ''
     if (m.op === 'test' && m.test) {
       const t = m.test
       let text
@@ -259,6 +291,7 @@
     if (k.trim()) send({ op: 'setKey', key: k })
   })
   $('clearKey').addEventListener('click', () => send({ op: 'clearKey' }))
+  $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
   $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value }))
   $('revert').addEventListener('click', () => {
     const n = Number($('versions').value)
