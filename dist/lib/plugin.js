@@ -607,6 +607,8 @@ function start(ctx, opts = {}) {
           // The key is tied to the server saved now (read fresh, not this window's copy): it goes nowhere else.
           const base = baseUrl(configOf(await store.getModel()).url)
           if (!base) return { error: 'save the server URL first: the key is tied to it' }
+          // The old key goes first: between the two writes it would otherwise pair with the new origin.
+          await ctx.secrets.delete(KEY_SECRET).catch(() => {})
           await ctx.secrets.set(KEY_ORIGIN, new URL(base).origin)
           await ctx.secrets.set(KEY_SECRET, k.trim())
           return state()
