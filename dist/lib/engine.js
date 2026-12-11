@@ -804,7 +804,7 @@ function createEngine(deps) {
       // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
       inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups, item: it.item })
       const a = checked.answer
-      const v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      let v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
       msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
@@ -826,6 +826,12 @@ function createEngine(deps) {
       if (!still() || (put && put.person)) {
         counters.dropped++
         return
+      }
+      if (put && Array.isArray(put.not) && put.not.length) {
+        // The person said, in another project, what must not be done to this rev: not here either (shown and acted).
+        const nots = put.not
+        const unfile = nots.includes('file') && v.group === eff.special
+        v = { ...v, actions: v.actions.filter((x) => !nots.includes(x)), ...(unfile ? { group: v.keep && v.keep !== eff.special ? v.keep : (eff.groups.find((g) => g.id !== eff.special) || { id: v.group }).id } : {}) }
       }
       // Acting is decided only on a verdict this window wrote (a failed write is no news: no action).
       let outcome = null
