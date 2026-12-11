@@ -63,7 +63,7 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   `case` and `eval`. While a session tab is opening (its id is not known yet), every Claude tab is refused for that
   moment and told to try again. Each session is noted in Secretary's storage before its tab opens, and opening is
   refused when that note cannot be saved; after a restart every Claude tab is refused until the restored session tabs
-  are matched again (at most a minute), and when one is never matched, every tab open in that minute stays refused
+  are matched again (at most a minute, and never before the app has listed the window's tabs), and when one is never matched, every tab open in that minute stays refused
   until it closes. This is a speed bump, not a boundary: a session tab can still run `ccc` without its
   tab's token, or open another Claude tab, and write from there. Every save is a version you can revert on the page.
 

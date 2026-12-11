@@ -212,3 +212,28 @@ test('a restart where every restored run was matched leaves no suspect', T, asyn
   assert.equal(o2.dropped.length, 1)
   assert.equal(r2.runTabOf('tab-7'), 'suspect')
 })
+
+test('a slow start: the first sessions list after a restart collects suspects even when it comes after the grace', T, async () => {
+  const storage = fakeStorage()
+  let t = NOW
+  await storage.set(RUNS.KEY, [{ source: SRC, itemId: 'A', tabId: 'tab-1', sessionId: 's1', rule: 'down', openedAt: NOW - 1000, runId: 'r0123456789ab' }])
+  await storage.set(RUNS.OPENING_KEY, [{ runId: 'r0123456789ac', at: NOW - 1000 }])
+  const runs = RUNS.createRuns({ storage, now: () => t })
+  await runs.load()
+  // No list yet and the grace is over: still restoring, every tab refused (not a timer).
+  t = NOW + RUNS.RESTORE_GRACE_MS + 5000
+  assert.equal(runs.runTabOf('tab-7'), 'restoring')
+  const list = [{ tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }, { tabId: 'tab-7', sessionId: 'x', status: 'waiting' }]
+  const out = await runs.reconcile(list)
+  assert.equal(out.orphans, 1)
+  assert.equal(out.adopted.length, 1, 'the restored run is still matched by its session')
+  assert.equal(runs.runTabOf('tab-5'), 'run')
+  assert.equal(runs.runTabOf('tab-7'), 'suspect', 'a tab of that first list no record claims stays refused')
+  const tab9 = { tabId: 'tab-9', sessionId: 'z', status: 'waiting' }
+  await runs.reconcile([...list, tab9])
+  assert.equal(runs.runTabOf('tab-9'), false, 'a later tab is not one from before the restart')
+  // Nothing to restore: no list needed, nothing refused.
+  const plain = RUNS.createRuns({ storage: fakeStorage(), now: () => NOW + RUNS.RESTORE_GRACE_MS * 2 })
+  await plain.load()
+  assert.equal(plain.runTabOf('tab-7'), false)
+})

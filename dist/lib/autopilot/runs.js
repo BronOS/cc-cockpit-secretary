@@ -136,9 +136,12 @@ function createRuns({ storage, now = Date.now }) {
   }
   /**
    * Restored runs not matched to a tab yet (a restart gives tabs new ids; reconcile adopts them by sessionId), or a
-   * mark an earlier run left with no record: until then any Claude tab may be one. Within the restore grace only.
+   * mark an earlier run left with no record: until then any Claude tab may be one. Within the restore grace, and in
+   * any case until the first sessions list (`listSeen`): on a slow start that list can come after the grace, and its
+   * tabs are the ones to rule out, so a timer alone would let them go (fail closed).
    */
-  const restoring = () => now() - startedAt < RESTORE_GRACE_MS && (marks.some((m) => m.orphan) || [...loaded].some((k) => records.has(k) && !seen.has(k)))
+  let listSeen = false
+  const restoring = () => (now() - startedAt < RESTORE_GRACE_MS || !listSeen) && (marks.some((m) => m.orphan) || [...loaded].some((k) => records.has(k) && !seen.has(k)))
   const tabOf = (rec) => sessions.find((s) => s && s.tabId === rec.tabId) || null
 
   return {
@@ -174,6 +177,8 @@ function createRuns({ storage, now = Date.now }) {
      * found by its sessionId, taken over), `endedEarly` (ended within a minute of opening).
      */
     async reconcile(list) {
+      // Read before this list matches or drops anything: a first list that comes after the grace still collects.
+      const collecting = restoring()
       sessions = Array.isArray(list) ? list.filter(isObj) : []
       const out = { dropped: [], adopted: [], endedEarly: [], takenOver: [] }
       let dirty = false
@@ -231,7 +236,8 @@ function createRuns({ storage, now = Date.now }) {
       // Suspects: while restoring, every tab no record holds; then only the open ones, and none once all was matched.
       const held = new Set([...records.values()].map((r) => r.tabId))
       const open = new Set(sessions.map((s) => s.tabId))
-      if (restoring()) {
+      if (Array.isArray(list)) listSeen = true
+      if (collecting || restoring()) {
         for (const s of sessions) if (typeof s.tabId === 'string' && s.tabId && !held.has(s.tabId) && suspects.size < SUSPECTS_MAX) suspects.add(s.tabId)
       }
       for (const id of [...suspects]) if (!open.has(id) || held.has(id)) suspects.delete(id)
