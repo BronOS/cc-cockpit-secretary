@@ -12,10 +12,19 @@
   // window) while the person was editing them here (logic.js insSync).
   const shown = { global: null, project: null }
   const stale = { global: false, project: false }
+  // Per level: the version number of the saved text the person was last shown (in the box, or in the changed-elsewhere
+  // banner), sent as `base` with Save and Revert so the host refuses one that would overwrite a newer version unseen
+  // (`changed: true`); and whether the last Save or Revert was refused for that.
+  const seen = { global: 0, project: 0 }
+  const refused = { global: false, project: false }
+  const topOf = (lvl) => ((state.versions && state.versions[lvl]) || [])[0] || null
+  const topN = (lvl) => (topOf(lvl) ? topOf(lvl).n : 0)
   // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
   let ownSave = false
   // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
   let modelAsk = null
+  // Whether the last Test tried fields that differ from the saved ones (Test does not save them).
+  let testOnScreen = false
   const SAVED_TEXT = { save: 'Saved.', setKey: 'Key set.', clearKey: 'Key cleared.' }
   // Which card sent the last savePolicy (the Trial switch, a source's switch, a playbook's mode): its error shows there.
   let policyTarget = 'policyResult'
@@ -79,6 +88,7 @@
   // The key's badge, the Trial card (the mode as stored, so a refused save snaps it back; the status and Today lines,
   // logic.js heroStatus / heroToday) and where items go: every state.
   function renderStatus() {
+    $('configNote').hidden = !state.configUnread
     // Clear only when there is a key to clear (a disabled Clear read as broken).
     $('clearKey').hidden = !state.keySet
     showSendsTo()
@@ -106,13 +116,29 @@
       const what = P.insSync({ saved, shown: shown[lvl], edited })
       if (what === 'redraw') {
         drafts[lvl] = null
-        stale[lvl] = false
+        stale[lvl] = refused[lvl] = false
         if (lvl === level) redraw = true
-        else shown[lvl] = saved
-      } else if (what === 'stale') stale[lvl] = true
+        else {
+          shown[lvl] = saved
+          seen[lvl] = topN(lvl)
+        }
+      } else if (what === 'stale') {
+        // The banner shows the newer text, so the person's next Save knowingly replaces it.
+        stale[lvl] = true
+        seen[lvl] = topN(lvl)
+      }
     }
     if (redraw) renderIns()
-    else $('insStale').hidden = !stale[level]
+    else showStale()
+  }
+
+  // The changed-elsewhere banner of the level shown: who changed it, and the saved text (the box keeps the person's).
+  function showStale() {
+    $('insStale').hidden = !stale[level]
+    if (!stale[level]) return
+    const top = topOf(level)
+    $('insStaleText').textContent = P.staleText(top && top.by, refused[level])
+    $('insTheirs').textContent = level === 'project' ? state.instructions.project : state.instructions.global
   }
 
   function renderIns() {
@@ -127,8 +153,9 @@
     else {
       $('text').value = saved
       shown[level] = saved
+      seen[level] = topN(level)
     }
-    $('insStale').hidden = !stale[level]
+    showStale()
     const list = $('insErrors')
     list.textContent = ''
     for (const e of ins.ok ? [] : ins.errors) {
@@ -376,7 +403,8 @@
     // the 10 s poll clears only the top box, which holds the poll's own failures.
     const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
     const box = ['error', 'trialResult', 'policyResult', 'pbResult'].includes(target)
-    if (m.error && target !== 'testResult') say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    // A Save refused because the text changed elsewhere says so in its banner, not as a bare error line.
+    if (m.error && target !== 'testResult' && !(m.op === 'savedIns' && m.changed)) say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
     else if (!m.error && (box || target === 'modelResult')) say(target, '')
     // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
     if (m.op === 'savedPolicy' && m.error) {
@@ -409,14 +437,23 @@
     }
     if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
     if (m.op === 'openCase' && !m.error) say('corrResult', '')
+    if (m.op === 'savedIns' && m.changed && m.state) {
+      // Refused: newer text was saved elsewhere. The person's text stays in the box; the banner shows the saved one,
+      // and the next Save (with that version as base) replaces it.
+      refused[level] = true
+      syncIns()
+      if (!stale[level]) say('insResult', 'Not saved: it was changed elsewhere, and the box now shows the saved text.', true)
+      else say('insResult', '')
+    }
     if (m.op === 'test') {
-      say('testResult', P.testText(m, state && state.instructions && state.instructions.groupNames), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
+      const text = P.testText(m, state && state.instructions && state.instructions.groupNames)
+      say('testResult', testOnScreen && !m.error ? `Tested with the values on screen (not saved). ${text}` : text, !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
       $('test').disabled = false
     }
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
         drafts[level] = null
-        stale[level] = false
+        stale[level] = refused[level] = false
         const names = (m.state || state).instructions.groupNames
         say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.map((g) => P.groupName(g, names)).join(', ')}.`)
         renderIns()
@@ -454,6 +491,7 @@
   })
   $('test').addEventListener('click', () => {
     $('test').disabled = true
+    testOnScreen = P.testUnsaved(config(), state && state.config)
     say('testResult', 'Testing…')
     send({ op: 'test', config: config() })
   })
@@ -482,14 +520,14 @@
   })
   $('loadSaved').addEventListener('click', () => {
     drafts[level] = null
-    stale[level] = false
+    stale[level] = refused[level] = false
     say('insResult', '')
     renderIns()
   })
-  $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value }))
+  $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value, base: seen[level] }))
   $('revert').addEventListener('click', () => {
     const n = Number($('versions').value)
-    if (n) send({ op: 'revert', level, n })
+    if (n) send({ op: 'revert', level, n, base: seen[level] })
   })
   setInterval(() => send({ op: 'state' }), 10000)
   send({ op: 'hello' })
