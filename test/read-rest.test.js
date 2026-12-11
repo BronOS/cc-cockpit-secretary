@@ -1,18 +1,21 @@
 'use strict'
-// "Already read items always go to Rest" (an app schema switch, off by default): a read item is placed in the group
-// named Rest by the rule, with no model request and no action; the person's verdict still wins; a flip of the switch
-// re-places at once (engine.js, the read rule).
+// "Already read items always go to Rest" (an app schema switch, off by default): where a row is shown (provider.js) a
+// read item's row is placed in the group named Rest, and the actor's gate runs nothing for it but a filing (gates.js).
+// Judging is untouched: the model still judges read items.
 
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
-const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, item, chatAnswer, verdict, until, cleanup, goLive } = require('./helpers')
+const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, item, chatAnswer, verdict, cleanup, goLive } = require('./helpers')
 const { restGroupOf, merge } = require('../dist/lib/instructions')
+const { check, readHeld } = require('../dist/lib/gates')
+const { createActor } = require('../dist/lib/actor')
+const { policyOf } = require('../dist/lib/policy')
 
 afterEach(cleanup)
 const T = { timeout: 10000 }
 const MIN = 60000
 const ON = { readToRest: true }
-const RULE_WHY = 'Already read: placed in Rest by your setting.'
+const READ_WHY = /^Read: in Rest by your setting\./
 
 /** The model answers per item title, in turn (the last answer repeats); returns the number of chats for an item. */
 function perItem(server, answers) {
@@ -47,286 +50,222 @@ test('the Rest group: the one named Rest in any case, never the special group; n
   assert.equal(restGroupOf(null), null)
 })
 
-test('on: a read item goes to Rest with no model request; an unread one is judged by the model', T, async () => {
+
+test('on: a read row is shown in Rest, its summary kept and its why led by "Read:"; an unread one as judged', T, async () => {
   const clock = fakeClock()
   const server = fakeServer()
-  const chats = perItem(server, { r: [{ group: 'now', keep: 'now' }], u: [{ group: 'now', keep: 'now' }] })
+  perItem(server, { r: [{ group: 'now', keep: 'now', summary: 'Dana asks about lunch.' }], u: [{ group: 'now', keep: 'now' }] })
   const src = fakeSource('mail', [readItem('r', clock), item('u', 'r1', clock.now() - MIN)])
   const w = makeWindow({ clock, server, sources: [src], settings: ON })
   await w.collect()
   await settleAll(clock)
-  assert.equal(chats('r'), 0, 'no model request for the read item')
-  assert.equal(src.contentCalls.filter((x) => x === 'r').length, 0, 'nor its full text read')
   const p = w.placement('mail', 'r')
   assert.equal(p.group, 'rest')
-  assert.equal(p.why, RULE_WHY)
-  assert.deepEqual(w.labels('mail', 'r'), ['sec:rest'])
-  assert.equal(chats('u'), 1)
+  assert.equal(p.summary, 'Dana asks about lunch.')
+  assert.match(p.why, READ_WHY)
   assert.equal(w.placement('mail', 'u').group, 'now')
-  // The rule's placement is no decision: not in the log.
-  await clock.advance(3000)
-  assert.ok(!(await w.sec.store.readLog()).some((e) => e.id === 'r'))
-  // why and status say it is the setting's.
-  assert.match((await w.run(['why', 'mail:r'])).stdout, /Judged by: your setting/)
-  assert.match((await w.run(['status'])).stdout, /Already read items: always placed in Rest by your setting/)
+  // The verdict is the model's: the rule only places the row.
+  assert.equal((await w.sec.store.getItem('mail', 'r')).verdicts[0].group, 'now')
+  const why = (await w.run(['why', 'mail:r'])).stdout
+  assert.match(why, /Group: now/)
+  assert.match(why, /Shown in: rest \(it is read: the read rule/)
+  assert.match(why, /Offered: nothing while it is read/)
+  assert.doesNotMatch((await w.run(['why', 'mail:u'])).stdout, /Shown in:/)
+  assert.match((await w.run(['status'])).stdout, /Already read items: shown in Rest by your setting/)
 })
 
-test('a read item becomes unread with a new message (new rev): judged by the model again', T, async () => {
+test('a Trial row in Rest says no would-do and offers no "Should not" choice but a filing\'s', T, async () => {
   const clock = fakeClock()
   const server = fakeServer()
-  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }] })
-  const src = fakeSource('mail', [readItem('a', clock)])
+  // m: judged unread with Mark read (would-do in Trial mode); read by the person, it is not judged again.
+  perItem(server, { m: [{ group: 'now', keep: 'now', actions: ['markRead'] }] })
+  const src = fakeSource('mail', [item('m', 'r1', clock.now() - MIN)])
   const w = makeWindow({ clock, server, sources: [src], settings: ON })
   await w.collect()
   await settleAll(clock)
-  assert.equal(w.placement('mail', 'a').group, 'rest')
-  src.items[0] = item('a', 'r2', clock.now())
-  w.set.emit('mail', 'item', src.items[0])
+  assert.deepEqual(w.placement('mail', 'm').notes, ['would mark read'])
+  assert.ok(w.placement('mail', 'm').wrongChoices.some((c) => c.id === 'not:markRead'))
+  readIn(w, src, 'm')
   await settleAll(clock)
-  assert.equal(chats('a'), 1)
-  const p = w.placement('mail', 'a')
-  assert.equal(p.rev, 'r2')
-  assert.equal(p.group, 'now')
+  const p = w.placement('mail', 'm')
+  assert.equal(p.group, 'rest')
+  assert.equal(p.notes, undefined)
+  assert.ok(!p.wrongChoices.some((c) => c.id === 'not:markRead'))
+  assert.ok(p.wrongChoices.some((c) => c.id === 'file'), "the filing's choice stays")
 })
 
-test("the person's verdict wins over the rule, also after a restart", T, async () => {
-  const clock = fakeClock()
-  const appStorage = fakeAppStorage()
-  const server = fakeServer()
-  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }] })
-  const src = fakeSource('mail', [readItem('a', clock)])
-  const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
-  await w.collect()
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'a').group, 'rest')
-  await w.ctx.provided['inbox-placement'].rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'now' })
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'a').group, 'now')
-  w.dispose()
-  // A restart: the stored Wrong? is found at the cache look before the rule.
-  const src2 = fakeSource('mail', [readItem('a', clock)])
-  const w2 = makeWindow({ clock, appStorage, server, sources: [src2], settings: ON })
-  await w2.collect()
-  await settleAll(clock)
-  assert.equal(w2.placement('mail', 'a').group, 'now')
-  assert.equal(chats('a'), 0)
-})
-
-test('switched on: read items already judged elsewhere move to Rest at once, with no request; off: back to their verdicts', T, async () => {
+test('unread again (same rev, or a new message) goes back to the verdict\'s group', T, async () => {
   const clock = fakeClock()
   const server = fakeServer()
-  // a: judged while already read (Now). b: judged unread (Now), then read and re-judged (Now again, `again`).
-  // n: judged while read into the special group: filed stays filed.
-  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }], b: [{ group: 'now', keep: 'now' }], u: [{ group: 'today', keep: 'today' }], n: [{ group: 'filed', keep: 'fyi' }] })
-  const src = fakeSource('mail', [readItem('a', clock), item('b', 'r1', clock.now() - MIN), item('u', 'r1', clock.now() - MIN), readItem('n', clock)])
-  const w = makeWindow({ clock, server, sources: [src] })
-  await w.collect()
-  await settleAll(clock)
-  readIn(w, src, 'b')
-  await settleAll(clock)
-  assert.equal(chats('a'), 1)
-  assert.equal(chats('b'), 2, 'the read re-judge ran with the switch off')
-  assert.equal(w.placement('mail', 'a').group, 'now')
-  assert.equal(w.placement('mail', 'b').group, 'now')
-  const asked = server.chats.length
-  assert.doesNotMatch((await w.run(['status'])).stdout, /Already read items/, 'off: status says nothing of it')
-  w.setSettings(ON)
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'a').group, 'rest')
-  assert.equal(w.placement('mail', 'b').group, 'rest')
-  assert.deepEqual(w.labels('mail', 'n'), ['sec:rest', 'sec:would-file'], 'filed stays filed, shown in Rest until filed')
-  assert.equal(w.placement('mail', 'u').group, 'today', 'an unread item keeps its verdict')
-  assert.equal(server.chats.length, asked, 'no request: neither a re-judge of the read items nor of the unread one')
-  // Off: the model's verdicts come back from the cache, with no request.
-  w.setSettings({})
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'a').group, 'now')
-  assert.equal(w.placement('mail', 'b').group, 'now')
-  assert.equal(server.chats.length, asked)
-})
-
-test('switched off: an item only the rule ever placed is judged by the model; unread again at the same rev too', T, async () => {
-  const clock = fakeClock()
-  const server = fakeServer()
-  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }], b: [{ group: 'today', keep: 'today' }] })
+  perItem(server, { a: [{ group: 'now', keep: 'now' }], b: [{ group: 'today', keep: 'today' }] })
   const src = fakeSource('mail', [readItem('a', clock), readItem('b', clock)])
   const w = makeWindow({ clock, server, sources: [src], settings: ON })
   await w.collect()
   await settleAll(clock)
-  assert.equal(server.chats.length, 0)
-  readIn(w, src, 'b', false)
-  await settleAll(clock)
-  assert.equal(chats('b'), 1, 'unread again at the same rev: the model judges it')
-  assert.equal(w.placement('mail', 'b').group, 'today')
-  w.setSettings({})
-  await settleAll(clock)
-  assert.equal(chats('a'), 1)
-  assert.equal(w.placement('mail', 'a').group, 'now')
-})
-
-test('rule verdicts never act: Trial off, a read item the model would file and mark read is placed in Rest, nothing run', T, async () => {
-  const clock = fakeClock()
-  const appStorage = fakeAppStorage()
-  goLive(appStorage, clock)
-  const server = fakeServer()
-  const filed = { group: 'filed', keep: 'fyi', actions: ['markRead'] }
-  const chats = perItem(server, { a: [filed], c: [filed] })
-  // a is read and new (after the baseline): the model's first verdict for it would act. c is the control.
-  const src = fakeSource('mail', [readItem('a', clock, { time: clock.now() + 1000 }), item('c', 'r1', clock.now() + 1000)])
-  const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
-  await w.collect()
-  await settleAll(clock)
-  assert.deepEqual(src.acts, [{ id: 'c', action: 'markRead' }], 'the control acted')
-  assert.equal(chats('a'), 0)
-  const p = w.placement('mail', 'a')
-  assert.equal(p.group, 'rest')
-  assert.equal(p.notes, undefined, 'no would-do, no refusal')
-  assert.deepEqual(w.labels('mail', 'a'), ['sec:rest'])
-  assert.deepEqual(w.sec.ledger.liveFor('mail', 'a', 'r1'), [])
-})
-
-test('read while its judge was on the way: the answer is dropped (not stored, not shown, no read re-judge), the rule places it', T, async () => {
-  const clock = fakeClock()
-  const appStorage = fakeAppStorage()
-  goLive(appStorage, clock)
-  const server = fakeServer()
-  let release
-  server.chat = () => new Promise((r) => (release = () => r(chatAnswer(verdict({ group: 'now', keep: 'now' })))))
-  const src = fakeSource('mail', [item('a', 'r1', clock.now() + 1000)])
-  const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
-  await w.collect()
-  await until(() => release, 'the request')
-  readIn(w, src, 'a')
-  await settleAll(clock)
-  release()
-  await settleAll(clock)
   assert.equal(w.placement('mail', 'a').group, 'rest')
-  const rec = await w.sec.store.getItem('mail', 'a')
-  assert.ok(!rec || rec.verdicts.length === 0, 'the dropped answer was not stored')
-  assert.equal(server.chats.length, 1)
+  readIn(w, src, 'a', false)
+  src.items[1] = item('b', 'r2', clock.now())
+  w.set.emit('mail', 'item', src.items[1])
+  await settleAll(clock)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  const p = w.placement('mail', 'b')
+  assert.equal(p.rev, 'r2')
+  assert.equal(p.group, 'today')
 })
 
-test('only the special group stays: a would-do Mark read (Trial mode) goes to Rest when read; a filed item stays', T, async () => {
+test("the person's verdict wins over the rule", T, async () => {
   const clock = fakeClock()
   const server = fakeServer()
-  const chats = perItem(server, { m: [{ group: 'now', keep: 'now', actions: ['markRead'] }], f: [{ group: 'filed', keep: 'fyi' }], b: [{ group: 'now', keep: 'now' }] })
-  const src = fakeSource('mail', [item('m', 'r1', clock.now() - MIN), item('f', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - MIN)])
+  perItem(server, { a: [{ group: 'today', keep: 'today' }] })
+  const src = fakeSource('mail', [readItem('a', clock)])
   const w = makeWindow({ clock, server, sources: [src], settings: ON })
   await w.collect()
   await settleAll(clock)
-  assert.ok(w.labels('mail', 'm').includes('sec:would-markRead'))
-  for (const id of ['m', 'f', 'b']) readIn(w, src, id)
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+  const r = await w.ctx.provided['inbox-placement'].rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'now' })
+  assert.equal(r.ok, true)
   await settleAll(clock)
-  assert.equal(w.placement('mail', 'b').group, 'rest', 'the control moves')
-  assert.equal(w.placement('mail', 'm').group, 'rest', 'a would-do Mark read keeps no read item in Now')
-  assert.deepEqual(w.labels('mail', 'f'), ['sec:rest', 'sec:would-file'], 'filed stays filed, shown in Rest until filed')
-  for (const id of ['m', 'f', 'b']) assert.equal(chats(id), 1, id)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  assert.doesNotMatch(w.placement('mail', 'a').why, READ_WHY)
 })
 
-test('Trial off: an item Secretary itself marked read goes to Rest; one it filed (and marked read) stays filed', T, async () => {
+test('a flip of the switch places every row again at once, with no model request', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  perItem(server, { a: [{ group: 'now', keep: 'now' }], u: [{ group: 'today', keep: 'today' }] })
+  const src = fakeSource('mail', [readItem('a', clock), item('u', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  assert.doesNotMatch((await w.run(['status'])).stdout, /Already read items/, 'off: status says nothing of it')
+  const asked = server.chats.length
+  w.setSettings(ON)
+  await settleAll(clock)
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+  assert.equal(w.placement('mail', 'u').group, 'today')
+  w.setSettings({})
+  await settleAll(clock)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+  assert.equal(server.chats.length, asked, 'no request, no re-judge')
+  assert.equal(w.sec.engine.basis() !== null, true)
+})
+
+test('the special group: a read item waiting to be filed is shown in Rest (would file stays); a filed one stays in Filed', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  perItem(server, { f: [{ group: 'filed', keep: 'now' }] })
+  const src = fakeSource('mail', [item('f', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, server, sources: [src], settings: ON })
+  await w.collect()
+  await settleAll(clock)
+  assert.equal(w.placement('mail', 'f').group, 'now')
+  readIn(w, src, 'f')
+  await settleAll(clock)
+  const p = w.placement('mail', 'f')
+  assert.equal(p.group, 'rest')
+  assert.deepEqual(p.notes, ['would file to Filed'])
+  // Trial off: the filing runs, and the filed row stays in Filed when read.
+  const clock2 = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock2)
+  const server2 = fakeServer()
+  perItem(server2, { g: [{ group: 'filed', keep: 'fyi', actions: ['markRead'] }] })
+  const src2 = fakeSource('mail', [item('g', 'r1', clock2.now() + 1000)])
+  const w2 = makeWindow({ clock: clock2, appStorage, server: server2, sources: [src2], settings: ON })
+  await w2.collect()
+  await settleAll(clock2)
+  assert.deepEqual(src2.acts, [{ id: 'g', action: 'markRead' }])
+  assert.equal(src2.items[0].read, true)
+  assert.equal(w2.placement('mail', 'g').group, 'filed')
+})
+
+test('Trial off: an item Secretary itself marked read is shown in Rest', T, async () => {
   const clock = fakeClock()
   const appStorage = fakeAppStorage()
   goLive(appStorage, clock)
   const server = fakeServer()
-  const chats = perItem(server, { m: [{ group: 'today', keep: 'today', actions: ['markRead'] }], f: [{ group: 'filed', keep: 'fyi', actions: ['markRead'] }] })
-  const src = fakeSource('mail', [item('m', 'r1', clock.now() + 1000), item('f', 'r1', clock.now() + 1000)])
+  perItem(server, { m: [{ group: 'today', keep: 'today', actions: ['markRead'] }] })
+  const src = fakeSource('mail', [item('m', 'r1', clock.now() + 1000)])
   const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
   await w.collect()
   await settleAll(clock)
-  assert.deepEqual(src.acts.map((a) => a.id).sort(), ['f', 'm'], 'both marked read by Secretary')
-  assert.equal(w.placement('mail', 'm').group, 'rest')
-  assert.equal(w.placement('mail', 'f').group, 'filed')
-  assert.equal(chats('m'), 1)
-  assert.equal(chats('f'), 1)
+  assert.deepEqual(src.acts, [{ id: 'm', action: 'markRead' }])
+  const p = w.placement('mail', 'm')
+  assert.equal(p.group, 'rest')
+  assert.deepEqual(p.notes, ['marked read'], 'the fact stays')
 })
 
 test('no group named Rest (or only a special one): the switch does nothing and status says so', T, async () => {
   for (const groups of ['- Now: a\n- Later: b\n- Filed (special): c\n', '- Now: a\n- Later: b\n- Rest (special): c\n']) {
     const clock = fakeClock()
     const server = fakeServer()
-    const chats = perItem(server, { a: [{ group: 'later', keep: 'later' }] })
+    perItem(server, { a: [{ group: 'later', keep: 'later' }] })
     const src = fakeSource('mail', [readItem('a', clock)])
     const w = makeWindow({ clock, server, sources: [src], settings: ON, instructions: `# Groups\n${groups}` })
     await w.collect()
     await settleAll(clock)
-    assert.equal(chats('a'), 1, 'the model judges it')
     assert.equal(w.placement('mail', 'a').group, 'later')
     assert.match((await w.run(['status'])).stdout, /no group is named Rest/)
     cleanup()
   }
 })
 
-test('under the rule: no Jira re-judge of a read item, and the model being down does not hold it', T, async () => {
-  const clock = fakeClock()
-  const server = fakeServer()
-  server.health = () => ({ network: true })
-  const src = fakeSource('mail', [readItem('a', clock)])
-  const w = makeWindow({ clock, server, sources: [src], settings: ON })
-  await w.collect()
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'a').group, 'rest', 'placed with the model down')
-  assert.equal(w.sec.engine.rejudge('mail', 'a', 'jira-change'), false)
-  await settleAll(clock)
-  assert.equal(server.chats.length, 0)
+// ---- the actor's gate ----
+
+const live = policyOf({ v: 1, trial: false, trialOffAt: 100, sources: { mail: { act: true, sessions: true } } })
+const gateCase = (action, o = {}) => ({
+  action,
+  offered: new Set(['markRead', 'autopilot:night']),
+  verdict: { group: action.id === 'file' ? 'filed' : 'fyi', keep: 'fyi', basis: 'B', by: 'model', actions: [] },
+  special: 'filed',
+  firstGroup: 'now',
+  placed: 'fyi',
+  source: 'mail',
+  policy: live,
+  sessions: true,
+  first: true,
+  firstAt: 5000,
+  time: 4000,
+  baseline: 1000,
+  id: 'x',
+  rev: 'r1',
+  ourBasis: 'B',
+  ...o,
+})
+const gateDeps = (read) => ({ current: async () => ({ rev: 'r1', read, actions: [{ id: 'markRead', label: 'Mark read' }] }), take: async () => true })
+
+test('gate 5 under the read rule: nothing runs for an item read now but a filing; off, or unread, as before', T, async () => {
+  const pb = { id: 'autopilot:night', label: 'night' }
+  assert.deepEqual(await check(gateCase(pb, { readRule: true }), gateDeps(true)), { run: false, gate: 5, note: null })
+  assert.deepEqual(await check(gateCase(pb, { readRule: false }), gateDeps(true)), { run: true })
+  assert.deepEqual(await check(gateCase(pb, { readRule: true }), gateDeps(false)), { run: true })
+  assert.deepEqual(await check(gateCase({ id: 'file' }, { readRule: true }), gateDeps(true)), { run: true })
+  assert.equal(readHeld(true, 'markRead', { read: true }), true)
+  assert.equal(readHeld(true, 'file', { read: true }), false)
+  assert.equal(readHeld(null, 'markRead', { read: true }), false)
 })
 
-test("a rule placement is no news: the rev's later model verdict only places, in the window and after a restart and a prune", T, async () => {
-  const clock = fakeClock()
-  const appStorage = fakeAppStorage()
-  goLive(appStorage, clock)
-  const server = fakeServer()
-  // A filing with Mark read: as the rev's first verdict it would act (the filing is the ledger's record).
-  const filed = { group: 'filed', keep: 'fyi', actions: ['markRead'] }
-  const chats = perItem(server, { a: [filed], b: [filed], c: [filed] })
-  // c is the control: unread and new, its first verdict acts.
-  const src = fakeSource('mail', [readItem('a', clock, { time: clock.now() + 1000 }), readItem('b', clock, { time: clock.now() + 1000 }), item('c', 'r1', clock.now() + 1000)])
-  const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
-  await w.collect()
-  await settleAll(clock)
-  assert.equal(w.sec.ledger.liveFor('mail', 'c', 'r1').length, 2, 'the control filed and marked read')
-  assert.equal(w.placement('mail', 'a').group, 'rest')
-  // Unread again at the same rev in this window: judged, placed, nothing run.
-  readIn(w, src, 'a', false)
-  await settleAll(clock)
-  assert.equal(chats('a'), 1)
-  assert.ok(w.labels('mail', 'a').includes('sec:would-file') || w.placement('mail', 'a').group === 'fyi')
-  assert.deepEqual(w.sec.ledger.liveFor('mail', 'a', 'r1'), [])
-  // b's sight survives a prune (it has no record), then a restart with the switch off judges it: nothing run.
-  await w.sec.store.prune()
-  w.dispose()
-  const src2 = fakeSource('mail', src.items.map((x) => ({ ...x })))
-  const w2 = makeWindow({ clock, appStorage, server, sources: [src2] })
-  await w2.collect()
-  await settleAll(clock)
-  assert.equal(chats('b'), 1)
-  assert.deepEqual(w2.sec.ledger.liveFor('mail', 'b', 'r1'), [])
-  assert.deepEqual(src2.acts, [])
-})
-
-test('Trial mode: a read item the model would file waits in Rest, not its keep group; unread or switched off, back there', T, async () => {
-  const clock = fakeClock()
-  const server = fakeServer()
-  const chats = perItem(server, { f: [{ group: 'filed', keep: 'now' }] })
-  const src = fakeSource('mail', [item('f', 'r1', clock.now() - MIN)])
-  const w = makeWindow({ clock, server, sources: [src], settings: ON })
-  await w.collect()
-  await settleAll(clock)
-  assert.deepEqual(w.labels('mail', 'f'), ['sec:now', 'sec:would-file'])
-  readIn(w, src, 'f')
-  await settleAll(clock)
-  assert.deepEqual(w.labels('mail', 'f'), ['sec:rest', 'sec:would-file'])
-  assert.equal(w.placement('mail', 'f').group, 'rest')
-  assert.match((await w.run(['why', 'mail:f'])).stdout, /Group: filed \(not filed; shown in rest\)/)
-  // The held verdict is the model's: the cache keeps its keep group.
-  assert.equal((await w.sec.store.getItem('mail', 'f')).verdicts[0].keep, 'now')
-  w.setSettings({})
-  await settleAll(clock)
-  assert.deepEqual(w.labels('mail', 'f'), ['sec:now', 'sec:would-file'])
-  w.setSettings(ON)
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'f').group, 'rest')
-  readIn(w, src, 'f', false)
-  await settleAll(clock)
-  assert.equal(w.placement('mail', 'f').group, 'now')
-  assert.equal(chats('f'), 1)
+test("a cached playbook pick starts no session for an item read now while the rule is on", T, async () => {
+  for (const [rule, expected] of [['rest', 0], [null, 1]]) {
+    const now = 100000
+    const started = []
+    const it = { source: 'mail', id: 'x', rev: 'r1', time: 50000, read: true, item: { id: 'x', title: 'X', actions: [] } }
+    const actor = createActor({
+      store: { getItem: async () => ({ firstAt: { r1: now - 1000 } }) },
+      ledger: { live: () => false, liveFor: () => [] },
+      sources: () => ({ get: () => ({ items: [{ id: 'x', rev: 'r1', read: true }] }) }),
+      effective: () => ({ groups: [{ id: 'now' }, { id: 'rest' }, { id: 'filed', special: true }], special: 'filed', autopilot: [{ name: 'night', text: 'x' }] }),
+      baselineOf: () => 1000,
+      readPolicy: async () => live,
+      readRule: () => rule,
+      sessions: { available: true, CACHED_FRESH_MS: 3600000, noteOf: () => null, noteRow() {}, start: async (a) => started.push(a) },
+      notify() {},
+      clock: { now: () => now, setTimeout, clearTimeout },
+    })
+    actor.setPolicy(live)
+    actor.preview(it, { rev: 'r1', group: 'now', keep: 'now', actions: ['autopilot:night'], by: 'model' }, [{ id: 'autopilot:night', label: 'night' }])
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    assert.equal(started.length, expected, `rule ${rule}`)
+  }
 })

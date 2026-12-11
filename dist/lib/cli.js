@@ -263,8 +263,8 @@ function statusText(s) {
   if (s.sessions) lines.push(`Autopilot sessions: ${s.sessions.running} running, ${s.sessions.queued} queued, at most ${s.sessions.maxRunning} at once here${s.sessions.sessionsHere ? '' : '; off in this project (sessionsHere)'}`)
   if (!s.engine.collected) lines.push('Waiting for Inbox: nothing is read until Inbox asks for the annotations.')
   if (s.engine.instructions) lines.push(`Instructions: ${s.engine.instructions.ok ? `groups ${s.engine.instructions.groups.join(', ')}` : 'cannot be read: nothing is judged'}`)
-  const rr = s.engine.readRest
-  if (rr && rr.on) lines.push(rr.rest ? `Already read items: always placed in ${rr.name || rr.rest} by your setting (the model is not asked for them)` : 'Already read items always go to Rest: on, but no group is named Rest in the instructions, so it does nothing')
+  const rr = s.readRest
+  if (rr && rr.on) lines.push(rr.rest ? `Already read items: shown in ${rr.name || rr.rest} by your setting, and nothing is done for them but a filing` : 'Already read items always go to Rest: on, but no group is named Rest in the instructions, so it does nothing')
   lines.push(`Items: ${s.engine.items} in the feeds, ${s.engine.judged} judged, ${s.engine.pending} not judged yet, ${s.engine.failed} gave no usable answer; queue ${s.engine.queue}`)
   lines.push(`Today: ${s.engine.today.placed} placed, ${s.engine.today.did} acted on, ${s.engine.today.would} with something it would do${s.engine.medianMs !== null ? `; ${(s.engine.medianMs / 1000).toFixed(1)} s per item` : ''}`)
   const c = s.engine.counters
@@ -286,9 +286,10 @@ function whyText(e) {
     lines.push(`Group: ${v.group}${filed ? (isFiled ? ' (filed)' : ` (not filed; shown in ${v.keep})`) : ''}`, `Score: ${v.score}`, `Summary: ${v.summary}`, `Why: ${v.why}`)
     if (v.due) lines.push(`Due: ${v.due}`)
     lines.push(`Asks for: ${[...(filed ? ['file'] : []), ...v.actions].join(', ') || 'nothing'}`)
-    lines.push(`Judged by: ${v.by === 'rule' ? 'your setting (Already read items always go to Rest)' : v.by}${v.fallback ? ' from the title and preview (the full item could not be read)' : ''}, ${time(v.at)}`)
+    if (e.readRule) lines.push(`Shown in: ${e.readRule} (it is read: the read rule, your setting; nothing is done for it but a filing)`)
+    lines.push(`Judged by: ${v.by}${v.fallback ? ' from the title and preview (the full item could not be read)' : ''}, ${time(v.at)}`)
   }
-  lines.push(`Offered: ${e.offer.map((a) => a.id).join(', ') || 'nothing'}`)
+  lines.push(`Offered: ${e.readRule ? 'nothing while it is read (the read rule)' : e.offer.map((a) => a.id).join(', ') || 'nothing'}`)
   lines.push(`Done for this version: ${(e.done || []).join(', ') || 'nothing'}`)
   const pol = e.policy === 'trial' ? 'Trial mode is on, nothing runs' : e.policy === 'on' ? 'Trial mode is off' : 'the settings cannot be read, nothing runs'
   lines.push(`Gates: ${pol}${e.notes && e.notes.length ? `; the row says: ${e.notes.join('; ')}` : ''}.`)

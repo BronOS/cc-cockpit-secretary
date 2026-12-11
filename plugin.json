@@ -37,7 +37,7 @@
           "readToRest": {
             "type": "boolean",
             "title": "Already read items always go to Rest",
-            "description": "A read item is placed in Rest without asking the model. A new message makes it unread, and it is judged again. Rest is the group named Rest in your instructions (never the filed one); with none, this does nothing.",
+            "description": "A read item is shown in Rest whatever its verdict, and Secretary does nothing for it but a filing. A new message makes it unread, and it goes back where its verdict says. Rest is the group named Rest in your instructions (never the filed one); with none, this does nothing.",
             "default": false
           }
         }

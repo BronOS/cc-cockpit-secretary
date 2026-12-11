@@ -9,6 +9,9 @@
 //      for `markRead`.
 //   6. The ledger's `ax:` increment answers 1, and only in the window whose basis decided the action.
 //   7. The daily limit (items, not actions), checked once per item by the caller (`capGate`).
+// The read rule ("Already read items always go to Rest", on, with a Rest group): gate 5 also refuses every action but a
+// filing for an item that is read when it is read again there (`readHeld`), with no note; a cached playbook pick meets
+// the same check (actor.js startCached). The row shows in Rest, so nothing is done to it there.
 // Nothing protects mentions or direct messages in code: the instructions do. A gate that throws, or a key it cannot
 // read, is no action with the note "not run".
 // A playbook pick (`autopilot:<name>`) meets gates 1, 2, 4, 5 and 6 too, with two differences: gate 2 reads the
@@ -55,8 +58,15 @@ function staticGates(c) {
 }
 
 /**
+ * The read rule's check: true when `action` must not run because the item, as the feed has it now, is read while the
+ * rule is on (`readRule`: truthy). A filing still runs: a filed row stays in Filed, and the filing is the special
+ * group's own verdict.
+ */
+const readHeld = (readRule, actionId, now) => !!readRule && !!now && now.read === true && actionId !== 'file'
+
+/**
  * Gates 1-6 for one action at act time. `c` as `staticGates` plus `first` (the rev's first verdict), `firstAt`,
- * `time` (the item's), `baseline` (`b:` or null), `id`, `rev`, `ourBasis`. `deps`: `current()` → the item as
+ * `time` (the item's), `baseline` (`b:` or null), `id`, `rev`, `ourBasis`, `readRule` (the read rule is on). `deps`: `current()` → the item as
  * the feed store has it now (or null), `take(action)` → the ledger's increment answered 1. Never throws: a throw is
  * `{ gate, note: 'not run' }`. Returns `{ run: true }` or `{ run: false, gate, note }`.
  */
@@ -73,6 +83,7 @@ async function check(c, deps) {
     gate = 5
     const now = await deps.current()
     if (!now || now.rev !== c.rev) return { run: false, gate, note: null }
+    if (readHeld(c.readRule, c.action.id, now)) return { run: false, gate, note: null }
     // A playbook is not one of the item's own actions: the rev is what gate 5 checks for it (sessions.js reads the
     // playbook and the policy again just before the open).
     if (c.action.id !== 'file' && !playbook) {
@@ -105,4 +116,4 @@ function notesOf(list) {
   return out
 }
 
-module.exports = { staticGates, check, capGate, notesOf, wouldNote, notAllowed, fit, NOTE_MAX, NOTES_MAX }
+module.exports = { readHeld, staticGates, check, capGate, notesOf, wouldNote, notAllowed, fit, NOTE_MAX, NOTES_MAX }

@@ -28,7 +28,7 @@ const { createHistory } = require('./history')
 const { createCorrections } = require('./corrections')
 const { createProvider, SERVICE: PLACEMENT } = require('./provider')
 const { DAILY_ITEMS } = require('./ledger')
-const { DEFAULT_TEXT, MAX_BYTES, merge, validate } = require('./instructions')
+const { DEFAULT_TEXT, MAX_BYTES, merge, validate, restGroupOf } = require('./instructions')
 const { schemaOf, checkAnswer } = require('./answer')
 const { systemOf, userOf, freshTags, zone } = require('./prompt')
 const cli = require('./cli')
@@ -118,6 +118,21 @@ function start(ctx, opts = {}) {
   })
   // The run-tab refusal reads the sessions part's memory first (right from before a tab's open(), and when a save
   // failed), then the stored records.
+  /**
+   * "Already read items always go to Rest": a schema switch (app scope; `ctx.settings` is replaced on a save, so read
+   * fresh). It applies where a row is shown (provider.js) and at the actor's gate (gates.js), never where an item is
+   * judged: the model still judges read items, the verdicts and the cache are as without it, and so are the basis and
+   * the saved corrections' re-check. `readRule()`: the Rest group's id while the switch is on and the instructions in
+   * force have a group named Rest (restGroupOf), else null (off, or nothing to place in: it does nothing).
+   */
+  const readRest = () => !!(ctx.settings && ctx.settings.app && ctx.settings.app.readToRest === true)
+  const readRule = () => (readRest() && engine ? restGroupOf(engine.effective()) : null)
+  /** For status and the page: on, the Rest group's id and its name as written (null while there is none). */
+  const readRestView = () => {
+    const e = engine ? engine.effective() : null
+    const rest = readRule()
+    return { on: readRest(), rest, name: rest ? ((e.groups || []).find((g) => g.id === rest) || {}).name || rest : null }
+  }
   const isRunTab = createRunTab(projectStorage, (tabId) => sessions.runTabOf(tabId))
   const actor = createActor({
     store,
@@ -128,6 +143,7 @@ function start(ctx, opts = {}) {
     effective: () => engine.effective(),
     baselineOf: (pid) => engine.baselineOf(pid),
     readPolicy: () => readPolicy(ctx.appStorage),
+    readRule,
     notify,
     sessions,
     clock,
@@ -170,12 +186,6 @@ function start(ctx, opts = {}) {
     log,
   })
   const history = createHistory({ store, ledger, memory: (source, id) => (provider ? provider.memoryOf(source, id) : null) })
-  /**
-   * "Already read items always go to Rest": a schema switch (app scope, `ctx.settings` is replaced on a save, so read
-   * fresh). Not a basis part and not part of the saved corrections' tag: the re-check measures the model's answers, and
-   * the rule is applied outside the model (engine.js).
-   */
-  const readRest = () => !!(ctx.settings && ctx.settings.app && ctx.settings.app.readToRest === true)
   engine = createEngine({
     emit: (event, data) => ctx.services.emit(ANNOTATE, event, data),
     sources: () => sources,
@@ -190,7 +200,6 @@ function start(ctx, opts = {}) {
     instructions: async () => effective,
     modelKey,
     firstRun: () => cfg.firstRun,
-    readRest,
     projectDir: ctx.projectDir || '',
     lookups,
     clock,
@@ -255,7 +264,7 @@ function start(ctx, opts = {}) {
   }
 
   corrections = createCorrections({ store, engine, actor, ledger, cases: savedCases, clock, log })
-  provider = createProvider({ engine, ledger, actor, corrections, emit: (event, data) => ctx.services.emit(PLACEMENT, event, data), status: () => ({ text: statusText() }), log })
+  provider = createProvider({ engine, ledger, actor, corrections, readRule, emit: (event, data) => ctx.services.emit(PLACEMENT, event, data), status: () => ({ text: statusText() }), log })
 
   /** The policy and the undo records again (another window's change); re-place what moved. */
   async function refreshActing() {
@@ -310,8 +319,7 @@ function start(ctx, opts = {}) {
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     // A servers edit alone keeps the basis: rebasis then only resets the engine's model state (a server fixed on the page
     // is asked at once, not after the old one's backoff) and wakes it.
-    // The read rule's switch too: a flip re-places at once (read items to Rest, or back to their model verdicts).
-    if (after !== before || serversSig() !== serversBefore || readRest() !== engine.ruleOn()) await engine.rebasis()
+    if (after !== before || serversSig() !== serversBefore) await engine.rebasis()
     // The saved corrections are re-checked once after a Save, in the window that saved: with Claude these are real
     // turns, and every open project window re-checking every change spent them many times over. Other windows show
     // their last result as stale (its tag is not today's) with Re-check beside it. Compared with the tag from before
@@ -348,7 +356,15 @@ function start(ctx, opts = {}) {
         log,
         clock,
         onChange: (pluginId) => {
-          void engine.reconcile(pluginId)
+          // The read rule follows the feed's read state: the engine shows nothing new when only that flips (same rev), so
+          // the source's rows are placed again here once it has taken the change.
+          void engine
+            .reconcile(pluginId)
+            .then(() => {
+              if (!readRule()) return
+              for (const k of engine.keys()) if (k.startsWith(`${pluginId}\u0000`)) provider.show(k)
+            })
+            .catch(() => {})
           // An open tab hears of its item's new rev from the feed, whichever window judges it.
           sessions.onFeed(pluginId)
         },
@@ -426,7 +442,8 @@ function start(ctx, opts = {}) {
     if (timer !== null) clock.clearTimeout(timer)
   })
 
-  // A save of the schema settings (the read rule's switch): re-placed now, not at the next minute.
+  // A save of the schema settings (the read rule's switch): every row placed again now (refreshActing's refreshAll), not
+  // at the next minute. No model request and no basis change.
   if (typeof ctx.onSettingsChange === 'function') {
     const off = ctx.onSettingsChange(() => {
       if (!stopped) void refresh().catch((e) => log.warn(`settings: ${why(e)}`))
@@ -470,7 +487,7 @@ function start(ctx, opts = {}) {
     const requestsToday = await store.requestsToday().catch(() => null)
     // `provider`: the server in use (0.1.2's shape); `servers`: every one, with its warning state (no key, no text).
     const { servers, ...provider } = model.describe()
-    return { now: clock.now(), requestsToday, provider, servers, firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
+    return { now: clock.now(), requestsToday, provider, servers, firstRun: cfg.firstRun, readRest: readRestView(), trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
   }
   /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
   const explainOf = (source, id) => {
@@ -482,6 +499,8 @@ function start(ctx, opts = {}) {
       ...e,
       policy: !p || !p.ok ? 'unreadable' : p.trial ? 'trial' : 'on',
       notes: entry && entry.verdict ? actor.notesFor(entry, engine.basis()) : [],
+      // Where the row is shown now, when the read rule places it (else null).
+      readRule: provider.readRuled(`${source}\u0000${id}`) ? provider.placementOf(`${source}\u0000${id}`).group : null,
       done: entry ? ledger.liveFor(source, id, entry.it.rev).map((r) => r.action) : [],
     }
   }
@@ -735,7 +754,7 @@ function start(ctx, opts = {}) {
           describe: (({ servers: _s, ...d }) => d)(describe),
           instructions: { global: shown.global, project: shown.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
-          status: engine.status(),
+          status: { ...engine.status(), readRest: readRestView() },
           playbooks: await playbooksView(),
           corrections: await correctionsView(),
         },

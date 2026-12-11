@@ -15,7 +15,7 @@
 // - Undo: marks unread when the item offers it (else says it cannot), takes a filing back to `keep` and records the
 //   person's verdict, and marks the undo records undone.
 
-const { check, capGate, staticGates, notesOf } = require('./gates')
+const { check, capGate, staticGates, notesOf, readHeld } = require('./gates')
 const { sourceRule } = require('./policy')
 const { isPlaybookAction, AUTOPILOT, offerOf } = require('./offer')
 const { actionHash } = require('./ledger')
@@ -27,7 +27,8 @@ const PAUSED_TEXT = 'Secretary paused automatic actions for today: the daily lim
 
 /**
  * `deps`: `store`, `ledger`, `sources()` (the feed store), `effective()` (the instructions in force), `baselineOf(pluginId)`,
- * `readPolicy()` (never throws: an unreadable policy is the locked one), `notify(text)`, `clock`, `log`, and
+ * `readPolicy()` (never throws: an unreadable policy is the locked one), `readRule()` (the read rule's Rest group, or null
+ * while it is off), `notify(text)`, `clock`, `log`, and
  * `sessions` (sessions.js: `available`, `start({ source, item, name })` → `{ ok, note }`), absent in a window without one.
  */
 function createActor(deps) {
@@ -41,6 +42,7 @@ function createActor(deps) {
   let pausedDay = null
 
   const sessionsOn = () => !!(deps.sessions && deps.sessions.available)
+  const readRuleOn = () => !!(deps.readRule && deps.readRule())
 
   const setPolicy = (p) => {
     policy = p
@@ -130,7 +132,7 @@ function createActor(deps) {
     const passing = []
     for (const a of picksOf(verdict, offer, special)) {
       const r = await check(
-        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn(), first: first && !verdict.again, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
+        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn(), first: first && !verdict.again, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis, readRule: readRuleOn() },
         { current: async () => current(it.source, it.id), take: (aid) => takeListed(it, aid, ourBasis) }
       )
       if (r.run) passing.push(a)
@@ -263,7 +265,7 @@ function createActor(deps) {
       const fresh = deps.sessions.CACHED_FRESH_MS || 0
       if (!(firstAt > since) || typeof baseline !== 'number' || !(it.time > baseline) || clock.now() - firstAt > fresh) return
       const now = current(it.source, it.id)
-      if (!now || now.rev !== it.rev) return
+      if (!now || now.rev !== it.rev || readHeld(readRuleOn(), a.id, now)) return
       await deps.sessions.start({ source: it.source, item: it.item, name, cached: true })
     })().catch((e) => log.warn(`sessions (cached): ${why(e)}`))
   }

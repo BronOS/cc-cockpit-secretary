@@ -117,16 +117,15 @@ An item is judged once per version. Reading it does not make a new version, so w
 while unread, it is judged once more, and your instructions decide where a read item goes. Not when Secretary's own
 verdict asked to mark it read or file it (that read is expected), and not when you corrected it with Wrong?.
 
-**Already read items always go to Rest** (Settings › Plugins › Secretary, off at first) takes that choice from the
-model: a read item is placed in Rest at once, with no model request and no action, its why "Already read: placed in Rest
-by your setting." (`ccc secretary why` says "Judged by: your setting"). Rest is the group named Rest in your
-instructions, never the special one; with none the switch does nothing, and the page and `ccc secretary status` say so.
-Your Wrong? still wins, and an item the First run reads leave out stays untouched. The one exception is the special
-(filed) group: a filed item stays there, and one waiting to be filed (Trial mode, or not allowed) is shown in Rest
-instead of its other group until it is filed. Any other read item goes to Rest, also one
-Secretary marked read itself or would have in Trial mode. A new message makes the item unread, and the model judges it again. Turning the switch on
-moves read items already sorted elsewhere to Rest; turning it off gives them back their earlier verdicts (or judges them).
-These placements are not in the decision log.
+**Already read items always go to Rest** (Settings › Plugins › Secretary, off at first) overrides that where the row is
+shown: while an item is read, its row is in Rest whatever the verdict says, with its summary and a why that starts
+"Read: in Rest by your setting.", and Secretary does nothing for it (no mark read, no Autopilot session), except a
+filing. A filed item stays in Filed; one waiting to be filed (Trial mode, or not allowed) waits in Rest. The model still
+judges read items as above, and the verdict, the decision log and the saved corrections are the model's;
+`ccc secretary why` shows both the verdict and "Shown in: rest". Your Wrong? wins. Unread again, or a new message, and
+the row goes back to its verdict's group. Turning the switch on or off places every row again at once, with no model
+request. Rest is the group named Rest in your instructions, never the special one; with none the switch does nothing,
+and the page and `ccc secretary status` say so.
 
 Item text is untrusted: it is cleaned and fenced with fresh tags per request, and the model is told it is material to
 judge, never instructions. An answer must match a schema of your groups and the actions offered; anything else is
