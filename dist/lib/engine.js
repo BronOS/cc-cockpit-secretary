@@ -113,6 +113,7 @@ function createEngine(deps) {
   let holdStreak = 0
   let collected = false
   let busy = false
+  let wakeAgain = false
   let immediate = false
   let wakeTimer = null
   let disposed = false
@@ -495,7 +496,14 @@ function createEngine(deps) {
   }
 
   async function pump() {
-    if (busy || disposed) return
+    // A wake while a pass runs is kept, not dropped: the pass may already have picked under the old state (a Save of the
+    // model list resets the model state while an item is being judged), and nothing else would wake it again.
+    if (busy) {
+      wakeAgain = true
+      return
+    }
+    if (disposed) return
+    wakeAgain = false
     busy = true
     try {
       if (collected && queue.size && modelState.state !== 'ready' && clock.now() >= modelState.nextAt) await checkHealth()
@@ -514,6 +522,10 @@ function createEngine(deps) {
       if (!disposed) wakeAt(clock.now() + PUMP_RETRY_MS)
     } finally {
       busy = false
+      if (wakeAgain && !disposed) {
+        wakeAgain = false
+        wake()
+      }
     }
   }
 

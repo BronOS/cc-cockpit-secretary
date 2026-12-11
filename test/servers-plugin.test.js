@@ -88,7 +88,7 @@ test('the page: a key per server, tied to that server\'s saved origin; id-less i
   r = await ask(page, { op: 'setKey', key: 'sk-first', url: A.url })
   assert.deepEqual(keyOf(w, 'sa'), { key: 'sk-first', origin: 'http://127.0.0.1:8000' })
   assert.equal((await ask(page, { op: 'setKey', id: 'nope', key: 'k', url: A.url })).error, 'no such server: save it first')
-  r = await ask(page, { op: 'clearKey', id: 'sb' })
+  r = await ask(page, { op: 'clearKey', id: 'sb', url: B.url })
   assert.equal(w.ctx.secretsMap.has('serverKey:sb'), false)
   assert.deepEqual(r.state.servers.map((x) => x.keySet), [true, false])
   assert.ok(!JSON.stringify(page.posted).includes('sk-'))
@@ -325,4 +325,73 @@ test('a key and its origin are one secret written in one call; Set keys for one 
   assert.equal(mine.filter((o) => o.startsWith('set ')).every((o) => o === 'set serverKey:sa'), true, 'one value, no separate origin')
   assert.equal(mine.slice(0, first).filter((o) => o === 'read').length, 1, 'the second reads the server only after the first wrote')
   assert.deepEqual(keyOf(w, 'sa'), { key: 'sk-2', origin: 'http://127.0.0.1:8000' })
+})
+
+test('a Save of the list while the fallback is judging does not strand the queued items', T, async () => {
+  // The first server down, the second judging an item: the Save resets the model state while the worker is busy, and
+  // the wake-up it sends must still reach the worker once that item is done.
+  const net = twoServers()
+  net.a.chat = () => ({ network: true })
+  net.a.health = () => ({ network: true })
+  let release = null
+  net.b.chat = () => (release ? chatAnswer(verdict()) : new Promise((resolve) => (release = () => resolve(chatAnswer(verdict())))))
+  // No content (judged on the preview): no content pacing, whose timer would wake the worker anyway.
+  const src = fakeSource('mail', [], { features: [] })
+  const w = makeWindow({ server: net, model: LIST, sources: [src] })
+  const t = w.clock.now()
+  src.items.push(item('a', 'r1', t - 1000), item('b', 'r1', t - 2000))
+  await w.collect()
+  await until(() => !!release, 'the second server judging')
+  const page = w.ctx.openPage('app')
+  const shown = (await ask(page, { op: 'hello' })).state
+  const r = await ask(page, { op: 'saveModel', base: shown.configBase, config: { servers: [shown.config.servers[0], { ...shown.config.servers[1], model: 'qwen-2' }] } })
+  assert.equal(r.error, undefined)
+  release()
+  await until(() => ['a', 'b'].every((id) => w.labels('mail', id)[0] === 'sec:today'), 'both judged')
+})
+
+test('Clear key from a page showing a server another window has since changed is refused; that window\'s key stays', T, async () => {
+  const net = twoServers()
+  const w = makeWindow({ server: net, model: LIST })
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  const shown = (await ask(page, { op: 'hello' })).state
+  // Another window points row sa at the VM and sets the VM's key there.
+  w.appStorage.map.set('model', { ...LIST, servers: [{ ...A, url: B.url }, B] })
+  w.ctx.secretsMap.set('serverKey:sa', kv('sk-vm', 'http://192.168.1.10:8000'))
+  const r = await ask(page, { op: 'clearKey', id: 'sa', url: shown.config.servers[0].url })
+  assert.equal(r.changed, true)
+  assert.match(r.error, /changed in another window since the page showed it, so its key was not cleared/)
+  assert.equal(r.state.config.servers[0].url, B.url, 'the page is given the server as it is now')
+  assert.equal(keyOf(w, 'sa').key, 'sk-vm')
+  // No URL at all: refused too.
+  assert.match((await ask(page, { op: 'clearKey', id: 'sa' })).error, /did not say which server/)
+  assert.equal(keyOf(w, 'sa').key, 'sk-vm')
+  // The URL it shows now: cleared.
+  assert.equal((await ask(page, { op: 'clearKey', id: 'sa', url: B.url })).error, undefined)
+  assert.equal(w.ctx.secretsMap.has('serverKey:sa'), false)
+})
+
+test('every answer names what it answers: the op asked and the server, a thrown Test error included', T, async () => {
+  const net = twoServers()
+  const w = makeWindow({ server: net, model: LIST })
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  const shown = (await ask(page, { op: 'hello' })).state
+  // Set key and Save model in flight together: whatever order they finish in, each answer says which it is.
+  const n = page.posted.length
+  page.send({ op: 'setKey', id: 'sb', key: 'sk-vm', url: B.url })
+  page.send({ op: 'saveModel', base: shown.configBase, config: { servers: shown.config.servers } })
+  page.send({ op: 'clearKey', id: 'sa', url: A.url })
+  await until(() => page.posted.length === n + 3, 'three answers')
+  const got = page.posted.slice(n).map((x) => [x.op, x.req, x.id])
+  assert.deepEqual(
+    got.sort((x, y) => String(x[1]).localeCompare(String(y[1]))),
+    [['saved', 'clearKey', 'sa'], ['saved', 'saveModel', undefined], ['saved', 'setKey', 'sb']]
+  )
+  // A Test that throws (the stored settings unreadable) still names its server and row.
+  w.appStorage.fail = (op, k) => op === 'get' && k === 'model'
+  const t = await ask(page, { op: 'test', entry: shown.config.servers[1], index: 1 })
+  assert.deepEqual([t.op, t.req, t.id, t.index], ['test', 'test', 'sb', 1])
+  assert.match(t.error, /storage down/)
 })

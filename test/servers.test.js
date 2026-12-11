@@ -537,3 +537,21 @@ test('a request refused by a failed server\'s own backoff does not move its re-c
   await m.health()
   assert.equal(byId(m, 'sa').failed.checkAt, t0 + RECHECK_MS)
 })
+
+test('a server removed while its key is being read gets no send, the first attempt included', T, async () => {
+  // A fails; B's Keychain read is slow, and a Save removes B while it is pending: B must not get the item.
+  let stored = { v: 2, connectionId: 'conn-1', servers: [A, B], firstRun: 'new' }
+  let release
+  const secrets = {
+    get: (k) => (k === 'serverKey:sb' ? new Promise((resolve) => (release = () => resolve(kv('sk-b', 'http://192.168.1.10:8000')))) : Promise.resolve(undefined)),
+  }
+  const { m, net } = list([A, B], { fresh: async () => stored, changed: () => {}, secrets })
+  net.a.chat = () => ({ network: true })
+  const p = m.judge(req)
+  await until(() => !!release, 'B\'s key read')
+  stored = { ...stored, servers: [A] }
+  release()
+  const r = await p
+  assert.equal(r.ok, false)
+  assert.equal(net.b.calls.length, 0, 'B was removed while its key was read: nothing sent there')
+})

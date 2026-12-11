@@ -339,7 +339,7 @@
   function testEntry(li) {
     if (testing) return
     const f = fields(li)
-    testing = { li, unsaved: P.entryUnsaved(f, state && state.config && state.config.servers) }
+    testing = { li, id: typeof f.id === 'string' && f.id ? f.id.slice(0, 40) : null, unsaved: P.entryUnsaved(f, state && state.config && state.config.servers) }
     for (const b of list().querySelectorAll('.test')) b.disabled = true
     sayEntry(li, 'Testing…')
     send({ op: 'test', entry: f, index: entries().indexOf(li) })
@@ -651,15 +651,19 @@
     return { servers: entries().map(fields), firstRun: $('firstRun').value }
   }
 
+  // The row a key's ask came from, wherever it is now (found by id once the list was redrawn).
+  const rowOf = (ask) => (ask.li && ask.li.isConnected ? ask.li : entries().find((x) => x.dataset.id === ask.id)) || null
+
   ccPanel.onMessage((m) => {
     if (!m || typeof m !== 'object') return
     // An error goes beside the control that asked (logic.js errorTarget) and stays until that control's next answer;
     // the 10 s poll clears only the top box, which holds the poll's own failures.
     const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
     const box = ['error', 'trialResult', 'policyResult', 'pbResult'].includes(target)
-    // A `saved` answers the oldest ask in flight: Save model, or one server's Set key or Clear key. Only Save model's
-    // answer refills the fields (a key's would throw away a URL typed but not saved yet).
-    const ask = m.op === 'saved' ? savedAsks.shift() || { what: 'save' } : null
+    // A `saved` answers one ask in flight, named by the host's echo (logic.js takeAnswer): Save model, or one server's
+    // Set key or Clear key. Only Save model's answer refills the fields (a key's would throw away a URL typed but not
+    // saved yet).
+    const ask = m.op === 'saved' ? P.takeAnswer(savedAsks, m) : null
     const keyAsk = ask && ask.what !== 'save' ? ask : null
     if (ask) ownSave = ask.what === 'save'
     // A Save refused because it changed elsewhere says so in its note or banner, not as a bare error line. A Test's and
@@ -701,7 +705,7 @@
       showModelStale()
       if (m.op === 'saved' && !m.error) {
         if (keyAsk) {
-          const li = keyAsk.li.isConnected ? keyAsk.li : entries().find((x) => x.dataset.id === keyAsk.id)
+          const li = rowOf(keyAsk)
           if (li) sayEntry(li, KEY_TEXT[keyAsk.what])
         } else say('modelResult', P.savedServersText((state.servers || []).map((x) => x.name)))
         ownSave = false
@@ -716,7 +720,7 @@
     // A key's refusal on its own server's row, found by id after the state above: a refusal for a row another window
     // changed (`changed: true`) carries the state, which may have redrawn the list.
     if (keyAsk && m.error) {
-      const li = keyAsk.li.isConnected ? keyAsk.li : entries().find((x) => x.dataset.id === keyAsk.id)
+      const li = rowOf(keyAsk)
       if (li) sayEntry(li, `Failed: ${String(m.error)}`, true)
       else say('modelResult', `Failed: ${String(m.error)}`, true)
     }
@@ -736,8 +740,9 @@
       else say('insResult', '')
     }
     if (m.op === 'test') {
-      // Every reply re-enables Test, an error's too; the result goes on the row that asked, wherever it is now.
-      const t = testing
+      // Every reply re-enables Test, an error's too; the result goes on the row that asked (the host echoes its id, a
+      // thrown error's too), wherever it is now.
+      const t = testing && (m.id === undefined || (m.id || null) === testing.id) ? testing : null
       testing = null
       for (const b of list().querySelectorAll('.test')) b.disabled = false
       if (t && t.li.isConnected) {
@@ -794,8 +799,12 @@
       savedAsks.push({ what: 'setKey', li, id: li.dataset.id })
       send({ op: 'setKey', id: li.dataset.id, key: k, url: t.url })
     } else if (b.classList.contains('clear-key') && li.dataset.id) {
+      // The saved URL goes with Clear too: the host refuses it when another window has since pointed this row at
+      // another server (whose new key this page never showed).
+      const saved = savedOf(li)
+      if (!saved) return void sayEntry(li, 'Save model first: a key is tied to a saved server.', true)
       savedAsks.push({ what: 'clearKey', li, id: li.dataset.id })
-      send({ op: 'clearKey', id: li.dataset.id })
+      send({ op: 'clearKey', id: li.dataset.id, url: String(saved.url || '') })
     }
   })
   const edited = (e) => {

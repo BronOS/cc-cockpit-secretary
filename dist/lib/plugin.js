@@ -582,6 +582,14 @@ function start(ctx, opts = {}) {
 
   const CHANGED_ELSEWHERE = 'the instructions were changed elsewhere since this page read them: nothing was saved'
   const KEY_NO_URL = 'the page did not say which server the key is for: reload the page and set it again'
+  const KEY_CLEAR_CHANGED_ELSEWHERE = 'this server was changed in another window since the page showed it, so its key was not cleared: check its URL and clear it again'
+  /** Whether the URL a page showed names the stored server: the same origin (a key's tie), else the same text. */
+  const sameServer = (shown, stored) => {
+    const a = baseUrl(shown)
+    const b = baseUrl(stored)
+    if (a && b) return new URL(a).origin === new URL(b).origin
+    return !a && !b && String(shown).trim() === String(stored).trim()
+  }
   const KEY_CHANGED_ELSEWHERE = 'this server was changed in another window since the page showed it, so the key was not saved: check its URL and set the key again'
   const MODEL_CHANGED_ELSEWHERE = 'the model settings were changed elsewhere since this page read them: nothing was saved'
   /**
@@ -717,17 +725,20 @@ function start(ctx, opts = {}) {
         },
       }
     }
-    const reply = async (op, fn) => {
+    // `echo`: what the answer is for (`req`, the asking op, and the server `id` when it names one), on a thrown error
+    // too: answers come back in the order they finish, not the order asked, so the page pairs them by this.
+    const reply = async (op, fn, echo = {}) => {
       try {
-        post({ op, ...(await fn()) })
+        post({ op, ...echo, ...(await fn()) })
       } catch (e) {
-        post({ op, error: why(e) })
+        post({ op, ...echo, error: why(e) })
       }
     }
     page.onMessage((m) => {
       if (!isObj(m)) return
       const op = own(m, 'op')
       if (op === 'hello' || op === 'state') return void reply('state', state)
+      const asked = { req: op, ...(typeof own(m, 'id') === 'string' ? { id: own(m, 'id').slice(0, 40) } : {}) }
       if (op === 'saveModel') {
         return void reply('saved', async () => {
           // Over the stored settings, not this window's copy; unreadable ones are not written over.
@@ -761,7 +772,7 @@ function start(ctx, opts = {}) {
           }
           await refresh({ savedFrom })
           return state()
-        })
+        }, asked)
       }
       if (op === 'savePolicy') {
         // The one writer of the policy: this handler, on the app-scope page. The times are stamped here, never taken
@@ -787,18 +798,22 @@ function start(ctx, opts = {}) {
           if (typeof k !== 'string' || !k.trim() || k.length > MAX_KEY) return { error: 'the key is empty or too long' }
           const r = await serialKey(await lockId(), () => setKeyNow(k))
           return r || state()
-        })
+        }, asked)
       }
       if (op === 'clearKey') {
         return void reply('saved', async () => {
           const r = await serialKey(await lockId(), async () => {
             const e = await storedServer(own(m, 'id'))
             if (!e) return { error: 'no such server: save it first' }
+            // `url` as for Set key: a page open since before another window changed this row must not delete the key
+            // that window set for the new server.
+            if (typeof own(m, 'url') !== 'string') return { error: KEY_NO_URL }
+            if (!sameServer(own(m, 'url'), e.url)) return { error: KEY_CLEAR_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
             await clearKey(ctx.secrets, e.id)
             return null
           })
           return r || state()
-        })
+        }, asked)
       }
       /** The server a key call is for, for its lock: the id sent, or the first server's (no id: the old page). */
       async function lockId() {
@@ -819,7 +834,7 @@ function start(ctx, opts = {}) {
         // new one, and the next request would send it there.
         const shown = baseUrl(own(m, 'url'))
         if (!shown) return { error: KEY_NO_URL }
-        if (new URL(shown).origin !== new URL(base).origin) return { error: KEY_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
+        if (!sameServer(shown, base)) return { error: KEY_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
         // The key and its origin in one value, one write: no moment, and no race of two Set keys, pairs one server's
         // key with another's origin.
         await writeKey(ctx.secrets, e.id, k.trim(), new URL(base).origin)
@@ -847,7 +862,7 @@ function start(ctx, opts = {}) {
           // after the server was started.
           const tried = createModel({ connectionId: 'test', servers: [entry], firstRun: cur.firstRun }, modelDeps)
           return { ...echo, ...(await test(tried)), ...(await state()) }
-        })
+        }, { req: op, ...echo })
       }
       if (op === 'recheck') {
         // Re-check: three runs of every saved correction, so a change reads as one only when the runs agree.

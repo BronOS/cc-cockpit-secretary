@@ -186,6 +186,20 @@
   function moveText(name, to, n) {
     return `${name} moved to ${to} of ${n}.`
   }
+  /**
+   * The ask in flight a `saved` answer is for, taken out of `asks` (the page's Save model, Set key and Clear key, each
+   * `{ what: 'save' | 'setKey' | 'clearKey', id }`). Paired by what the host echoes (`req`, the op asked, and the
+   * server `id`), never by order: answers come back in the order they finish, so a Set key then a Save model could
+   * otherwise put the Keychain's error beside Save and "Key set." on the row. With no `req` (an older host) the oldest;
+   * with no ask left (a reload since) the answer's own words.
+   */
+  function takeAnswer(asks, m) {
+    const what = m.req === 'saveModel' ? 'save' : m.req
+    const i = typeof m.req !== 'string' ? 0 : asks.findIndex((a) => a.what === what && (what === 'save' || a.id === m.id))
+    if (i >= 0 && i < asks.length) return asks.splice(i, 1)[0]
+    return what === 'setKey' || what === 'clearKey' ? { what, id: m.id } : { what: 'save' }
+  }
+
   /** The line beside Save model after the page's own Save: the order Secretary tries the servers in. */
   function savedServersText(names) {
     return Array.isArray(names) && names.length > 1 ? `Saved. Secretary tries ${names.join(', then ')}.` : 'Saved.'
@@ -534,7 +548,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, takeAnswer, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

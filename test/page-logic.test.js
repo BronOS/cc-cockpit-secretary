@@ -391,3 +391,30 @@ test('servers: Set key sends the row\'s saved URL, never the field being typed; 
   assert.match(P.keyTarget({ ...saved, id: 'sb' }, saved).why, /^Save model first/)
   assert.match(P.keyTarget(saved, null).why, /^Save model first/)
 })
+
+test('takeAnswer: a `saved` answer is paired by what the host echoes, not by order', () => {
+  const asks = () => [{ what: 'setKey', id: 'sb' }, { what: 'save' }, { what: 'clearKey', id: 'sa' }]
+  // Save model finishes before the Set key sent first: the Save's answer is the Save's, and the key's stays in flight.
+  let a = asks()
+  assert.deepEqual(P.takeAnswer(a, { op: 'saved', req: 'saveModel' }), { what: 'save' })
+  assert.deepEqual(a.map((x) => x.what), ['setKey', 'clearKey'])
+  assert.deepEqual(P.takeAnswer(a, { op: 'saved', req: 'clearKey', id: 'sa', error: 'Keychain down' }), { what: 'clearKey', id: 'sa' })
+  assert.deepEqual(P.takeAnswer(a, { op: 'saved', req: 'setKey', id: 'sb' }), { what: 'setKey', id: 'sb' })
+  assert.equal(a.length, 0)
+  // Two key asks: the server named.
+  a = [{ what: 'setKey', id: 'sa' }, { what: 'setKey', id: 'sb' }]
+  assert.deepEqual(P.takeAnswer(a, { op: 'saved', req: 'setKey', id: 'sb' }), { what: 'setKey', id: 'sb' })
+  // Nothing in flight (reloaded since): the answer's own words; an older host with no echo: the oldest.
+  assert.deepEqual(P.takeAnswer([], { op: 'saved', req: 'clearKey', id: 'sa' }), { what: 'clearKey', id: 'sa' })
+  assert.deepEqual(P.takeAnswer([], { op: 'saved' }), { what: 'save' })
+  a = asks()
+  assert.deepEqual(P.takeAnswer(a, { op: 'saved' }), { what: 'setKey', id: 'sb' })
+})
+
+test('the page pairs answers with takeAnswer and the Test row by id; Clear key sends the saved URL', () => {
+  const js = require('fs').readFileSync(require('path').join(__dirname, '..', 'settings', 'index.js'), 'utf8')
+  assert.match(js, /P\.takeAnswer\(savedAsks, m\)/)
+  assert.doesNotMatch(js, /savedAsks\.shift\(\)/)
+  assert.match(js, /send\(\{ op: 'clearKey', id: li\.dataset\.id, url: /)
+  assert.match(js, /\(m\.id \|\| null\) === testing\.id/)
+})
