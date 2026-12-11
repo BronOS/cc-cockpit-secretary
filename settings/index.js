@@ -19,6 +19,10 @@
   const refused = { global: false, project: false }
   const topOf = (lvl) => ((state.versions && state.versions[lvl]) || [])[0] || null
   const topN = (lvl) => (topOf(lvl) ? topOf(lvl).n : 0)
+  // The level each Save or Revert in flight was sent for, oldest first: its reply applies to that level, not to the
+  // one shown when it comes back (the person may have switched meanwhile). Replies come in the order sent.
+  const insAsks = []
+  const LEVEL_NAME = { global: 'All projects', project: 'This project' }
   // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
   let ownSave = false
   // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
@@ -112,21 +116,14 @@
     for (const lvl of ['global', 'project']) {
       const saved = lvl === 'project' ? ins.project : ins.global
       const mine = lvl === level ? $('text').value : drafts[lvl]
-      const edited = mine !== null && mine !== shown[lvl]
-      const what = P.insSync({ saved, shown: shown[lvl], edited })
-      if (what === 'redraw') {
-        drafts[lvl] = null
-        stale[lvl] = refused[lvl] = false
-        if (lvl === level) redraw = true
-        else {
-          shown[lvl] = saved
-          seen[lvl] = topN(lvl)
-        }
-      } else if (what === 'stale') {
-        // The banner shows the newer text, so the person's next Save knowingly replaces it.
-        stale[lvl] = true
-        seen[lvl] = topN(lvl)
-      }
+      // logic.js syncLevel: the banner or the box shows the newer text, so the next Save's base is its version.
+      const r = P.syncLevel({ shown: shown[lvl], seen: seen[lvl], stale: stale[lvl], refused: refused[lvl], draft: drafts[lvl] }, { saved, top: topN(lvl), mine })
+      shown[lvl] = r.shown
+      seen[lvl] = r.seen
+      stale[lvl] = r.stale
+      refused[lvl] = r.refused
+      drafts[lvl] = r.draft
+      if (r.what === 'redraw' && lvl === level) redraw = true
     }
     if (redraw) renderIns()
     else showStale()
@@ -437,12 +434,17 @@
     }
     if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
     if (m.op === 'openCase' && !m.error) say('corrResult', '')
+    // The level this savedIns answers (insAsks); `away` when the person has switched to the other level since.
+    const lvl = m.op === 'savedIns' ? (insAsks.length ? insAsks.shift() : level) : level
+    const away = lvl !== level ? ` (${LEVEL_NAME[lvl]})` : ''
+    if (m.op === 'savedIns' && m.error && !m.changed && away) say('insResult', `Failed${away}: ${String(m.error)}`, true)
     if (m.op === 'savedIns' && m.changed && m.state) {
       // Refused: newer text was saved elsewhere. The person's text stays in the box; the banner shows the saved one,
       // and the next Save (with that version as base) replaces it.
-      refused[level] = true
+      refused[lvl] = true
       syncIns()
-      if (!stale[level]) say('insResult', 'Not saved: it was changed elsewhere, and the box now shows the saved text.', true)
+      if (away) say('insResult', `Not saved${away}: it was changed elsewhere. Switch back to see it.`, true)
+      else if (!stale[lvl]) say('insResult', 'Not saved: it was changed elsewhere, and the box now shows the saved text.', true)
       else say('insResult', '')
     }
     if (m.op === 'test') {
@@ -452,11 +454,17 @@
     }
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
-        drafts[level] = null
-        stale[level] = refused[level] = false
+        drafts[lvl] = null
+        stale[lvl] = refused[lvl] = false
         const names = (m.state || state).instructions.groupNames
-        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.map((g) => P.groupName(g, names)).join(', ')}.`)
-        renderIns()
+        say('insResult', `Saved as version ${m.result.version}${away}. Groups in force: ${m.result.groups.map((g) => P.groupName(g, names)).join(', ')}.`)
+        if (away) {
+          // The other level's box is not on screen: it shows the saved text when the person switches back.
+          shown[lvl] = lvl === 'project' ? state.instructions.project : state.instructions.global
+          seen[lvl] = topN(lvl)
+        } else renderIns()
+      } else if (away) {
+        say('insResult', `Not saved${away}: ${m.result.errors.join('; ')}`, true)
       } else {
         const list = $('insErrors')
         list.textContent = ''
@@ -524,10 +532,16 @@
     say('insResult', '')
     renderIns()
   })
-  $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value, base: seen[level] }))
+  $('saveIns').addEventListener('click', () => {
+    insAsks.push(level)
+    send({ op: 'saveIns', level, text: $('text').value, base: seen[level] })
+  })
   $('revert').addEventListener('click', () => {
     const n = Number($('versions').value)
-    if (n) send({ op: 'revert', level, n, base: seen[level] })
+    if (n) {
+      insAsks.push(level)
+      send({ op: 'revert', level, n, base: seen[level] })
+    }
   })
   setInterval(() => send({ op: 'state' }), 10000)
   send({ op: 'hello' })

@@ -241,3 +241,16 @@ test('staleText: who changed the instructions, and whether this Save was refused
   assert.equal(P.staleText('cli', true), 'Changed with ccc since you opened it, so nothing was saved. The saved text is below: Save again to replace it with yours, or load it.')
   assert.match(P.staleText(undefined, true), /^Changed in another window/)
 })
+
+test('syncLevel: the next Save\'s base is always the newest version the page was given (review 1c should 2)', () => {
+  const lv = { shown: 'A', seen: 4, stale: false, refused: false, draft: null }
+  // The same text saved elsewhere (a new version, identical text): the base moves, so a later Save here is not refused.
+  assert.deepEqual(P.syncLevel(lv, { saved: 'A', top: 5, mine: 'A' }), { ...lv, what: 'same', seen: 5 })
+  assert.deepEqual(P.syncLevel({ ...lv, refused: true }, { saved: 'A', top: 5, mine: 'A edited' }), { ...lv, refused: true, what: 'same', seen: 5 })
+  // New text, untouched here: the box shows it.
+  assert.deepEqual(P.syncLevel({ ...lv, stale: true, refused: true }, { saved: 'B', top: 5, mine: 'A' }), { what: 'redraw', shown: 'B', seen: 5, stale: false, refused: false, draft: null })
+  // New text, edited here: the banner shows it, the person's text stays.
+  assert.deepEqual(P.syncLevel(lv, { saved: 'B', top: 5, mine: 'mine' }), { ...lv, what: 'stale', seen: 5, stale: true })
+  // A level never shown takes the saved text.
+  assert.deepEqual(P.syncLevel({ shown: null, seen: 0, stale: false, refused: false, draft: null }, { saved: 'P', top: 2, mine: null }), { what: 'redraw', shown: 'P', seen: 2, stale: false, refused: false, draft: null })
+})
