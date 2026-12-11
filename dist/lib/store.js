@@ -597,16 +597,14 @@ function createStore(app, project, opts = {}) {
         // key goes with its item's record; a live item keeps only its current rev's; an item no window has shown for
         // FB_IDLE_MS (live items' `seen` is refreshed by every window's prune) is not re-judged, so its keys go; and past
         // FB_MAX the least recently seen items' go. A window never treats a rev it took from the cache as news anyway
-        // (engine), so these keys guard other windows and restarts only. A live item with no record keeps its current
-        // rev's too: the read rule's placement writes a sight and no record (engine.js), and that sight is what keeps a
-        // model verdict made later for the rev (the switch off, unread again) from acting on it as news.
+        // (engine), so these keys guard other windows and restarts only.
         const fbKept = []
         for (const k of groups.fb) {
           const [, item, rev] = k.split(':')
           const ik = `i:${item}`
           const l = live.get(ik)
           const at = l ? now : seenAt.get(ik) || 0
-          if ((!kept.has(ik) && !l) || (l && l.rev && rev !== l.rev) || (!l && now - at > FB_IDLE_MS)) await app.delete(k).catch(() => {})
+          if (!kept.has(ik) || (l && l.rev && rev !== l.rev) || (!l && now - at > FB_IDLE_MS)) await app.delete(k).catch(() => {})
           else fbKept.push([k, at])
         }
         if (fbKept.length > FB_MAX) {

@@ -28,16 +28,6 @@
 //   cached nor emitted.
 // - An item read after a verdict made while it was unread is judged again once (`judgeReadAgain`): reading keeps the
 //   rev, and the instructions decide where a read item goes. The new verdict only places.
-// - "Already read items always go to Rest" (an app setting, off by default): while it is on and the instructions have a
-//   group named Rest (id `rest`, never the special group), an eligible read item is placed there by the rule, with no
-//   model request and no action (`by: 'rule'`). The rule is applied at the cache look, after the person's verdict (which
-//   always wins) and before any model verdict or failed mark, so it needs no model and survives a restart. It is not in
-//   the basis (that would re-ask the model for every unread item at each flip): `fits` asks it instead, so a flip
-//   re-places every item at once (`rebasis`), on to Rest and off back to the cached model verdicts. Never stored or
-//   logged; its rev gets a sight, so a model verdict made later for the same rev (the switch off, or unread again at the
-//   same rev) only places. The one exception: a model verdict of the rev in the special group (filed) keeps its group,
-//   so a filing still runs where allowed, but is shown in Rest until filed (its `keep` on screen; `display`). A new
-//   rev that is unread is judged by the model.
 // - Trial mode is always on in this slice: nothing is acted on; the picks show as would-do labels and in the log.
 // Logs carry counts and fixed words only, never item text, a title or an answer.
 
@@ -48,7 +38,6 @@ const { offerOf, OFFERED, isPlaybookAction } = require('./offer')
 const mayOffer = (id) => OFFERED.has(id) || isPlaybookAction(id)
 const { PROMPT_VERSION, CHARS_PER_TOKEN, systemOf, userOf, freshTags, zone } = require('./prompt')
 const { dayOf, h, keyOf, realClock, why, withTimeout } = require('./util')
-const { restGroupOf } = require('./instructions')
 
 const RETRY_MS = Object.freeze([60000, 5 * 60000, 30 * 60000])
 /** A failed read of a source's first-sight time is tried again after this. */
@@ -70,15 +59,11 @@ const LOG_FLUSH_MS = 2000
 const MS_KEEP = 50
 // HTTP answers to a chat that say the setup is wrong (key, payment, path, the model name), not the item.
 const SETUP_CODES = new Set([401, 402, 403, 404])
-/** A rule verdict's basis and why: fixed words, never the model's. */
-const RULE_BASIS = 'rule'
-const RULE_WHY = 'Already read: placed in Rest by your setting.'
 
 /**
  * `deps`: `sources` (getter: the feed store), `store`, `model` (model.js), `emit(event, data)` (inbox-annotate),
  * `instructions()` → the merged instructions (`merge()`'s result), `modelKey()` → the model list's connectionId
- * (plugin.js), `firstRun()` → 'new' | 'unread3d' | 'all', `readRest()` → the "Already read items always go to Rest"
- * switch, `projectDir`, `clock`, `log`, `rand` (tag hex, tests).
+ * (plugin.js), `firstRun()` → 'new' | 'unread3d' | 'all', `projectDir`, `clock`, `log`, `rand` (tag hex, tests).
  */
 function createEngine(deps) {
   const clock = deps.clock || realClock
@@ -134,9 +119,6 @@ function createEngine(deps) {
   let disposed = false
   let eff = null // the merged instructions in force
   let basisCore = null
-  /** The read rule: the switch as last read, and the Rest group's id while it is on and one exists (else null). */
-  let ruleOn = false
-  let rest = null
   const logged = new Set()
   let pendingLog = []
   let logTimer = null
@@ -162,20 +144,8 @@ function createEngine(deps) {
   async function refreshBasis() {
     eff = await deps.instructions()
     basisCore = eff && eff.ok ? h(eff.text, deps.modelKey(), PROMPT_VERSION) : null
-    ruleOn = !!deps.readRest && deps.readRest() === true
-    rest = ruleOn && basisCore ? restGroupOf(eff) : null
   }
   const basisOf = (kind) => (basisCore ? `${basisCore}:${kind}` : null)
-
-  /** The read rule places this item: the switch is on, a Rest group exists, and the item is judged here and read. */
-  const ruled = (it) => rest !== null && !!it && it.eligible === true && it.read === true
-  /**
-   * The one model verdict the rule leaves alone: the rev's in the special group (filed, or would-file in Trial mode).
-   * The owner's word is "always" (2026-12-11): a Mark read, Secretary's own or a would-do, keeps no read item out of
-   * Rest. Filed stays filed: moving the row to Rest would also leave its filing's Undo on a row not in Filed. Told by
-   * the verdict, not by the ledger, so every window places it alike (another window's ledger copy is up to a minute old).
-   */
-  const exempt = (v, it) => !!v && v.by === 'model' && v.rev === it.rev && !!eff && !!eff.special && v.group === eff.special
 
   /** Whether `v` is a verdict this window may show for item `it` now. The person's (Wrong?) holds for its rev. */
   /** A person's verdict counts in this project only when its group is one of this project's (another may differ). */
@@ -184,10 +154,6 @@ function createEngine(deps) {
   function fits(v, it) {
     if (!v || v.rev !== it.rev) return false
     if (v.by === 'person') return personFits(v)
-    // The rule's verdict holds only while the rule places the item (off, unread again, Rest renamed: it does not).
-    if (v.by === 'rule') return ruled(it) && v.group === rest
-    // While the rule places the item, a model verdict holds only in the special group (filed).
-    if (ruled(it) && !exempt(v, it)) return false
     if (v.basis === basisOf('content')) return it.hasContent
     if (v.basis === basisOf('preview')) return !it.hasContent || v.fallback === true
     return false
@@ -209,25 +175,9 @@ function createEngine(deps) {
 
   // ---- emitting ----
 
-  /**
-   * The verdict as shown: a filing verdict of a read item under the read rule waits in Rest, not in the model's keep
-   * group (Trial mode never files, so its would-file rows sat in Now). Only the shown copy: the held verdict, the cache
-   * and the actor keep the model's. Told by the read state and the switch, so every window shows it alike.
-   */
-  const display = (it, v) => (v && ruled(it) && exempt(v, it) && v.keep !== rest ? { ...v, keep: rest } : v)
-
-  /** Show the held filing verdict again when the read rule's say on its keep group may have changed (read, a flip). */
-  function reshow(key) {
-    const it = items.get(key)
-    const r = results.get(key)
-    const s = shown.get(key)
-    if (it && r && s && s.state === 'judged' && r.rev === it.rev && s.rev === it.rev && r.by === 'model' && eff && eff.special && r.group === eff.special) show(key, 'judged', r)
-  }
-
   function show(key, state, v) {
     const it = items.get(key)
     if (!it) return
-    v = display(it, v)
     const prev = shown.get(key)
     shown.set(key, { rev: it.rev, state, verdict: v || null })
     if (state !== 'stale') clearStale(key)
@@ -291,8 +241,6 @@ function createEngine(deps) {
       q.time = it.time
       q.read = it.read
       if (front) q.front = true
-      // The rule's work is a cache look (no model): an entry parked for the model is looked at again now.
-      if (ruled(it)) q.looked = false
       return
     }
     queue.set(key, { source: it.source, id: it.id, rev: it.rev, time: it.time, read: it.read, attempts: 0, timeouts: 0, notBefore: 0, looked: false, front, fallback: false })
@@ -306,11 +254,8 @@ function createEngine(deps) {
     // answers would all be dropped behind it and asked again, for good).
     if (rj && rj.rev === it.rev && !(r && r.by === 'person' && r.rev === it.rev)) return true
     if (fits(r, it)) return false
-    // Before the failed mark: a read item the model gave up on goes to Rest too.
-    if (ruled(it)) return true
     const f = failed.get(key)
-    // A rule verdict that no longer holds is looked at again (the cache look finds the failed mark and shows it).
-    if (f && f.rev === it.rev && (f.basis === basisOf('content') || f.basis === basisOf('preview')) && !(r && r.by === 'rule' && r.rev === it.rev)) return false
+    if (f && f.rev === it.rev && (f.basis === basisOf('content') || f.basis === basisOf('preview'))) return false
     return true
   }
 
@@ -420,7 +365,6 @@ function createEngine(deps) {
       if (needsWork(key, it)) enqueue(it, !!before && before.rev !== it.rev && wasWorking(key))
       else queue.delete(key)
       judgeReadAgain(key, !!before && before.rev === it.rev && before.read === false && it.read === true)
-      reshow(key)
     }
     wake()
   }
@@ -440,8 +384,7 @@ function createEngine(deps) {
   function judgeReadAgain(key, flipped) {
     const it = items.get(key)
     const v = results.get(key)
-    // Under the read rule a read item is placed by the rule, never asked of the model again.
-    if (!it || it.read !== true || !v || v.rev !== it.rev || v.by === 'person' || v.by === 'rule' || ruled(it)) return
+    if (!it || it.read !== true || !v || v.rev !== it.rev || v.by === 'person') return
     if (!(v.read === false || (v.read === undefined && flipped))) return
     if (readRejudged.get(key) === it.rev) return
     if ((Array.isArray(v.actions) && v.actions.includes('markRead')) || (eff && eff.special && v.group === eff.special)) return
@@ -458,8 +401,7 @@ function createEngine(deps) {
   function rejudge(source, id, tag, front = true) {
     const key = keyOf(source, id)
     const it = items.get(key)
-    // Under the read rule a read item is never asked of the model (the Jira watch included): the rule places it.
-    if (!it || !it.eligible || !basisCore || ruled(it)) return false
+    if (!it || !it.eligible || !basisCore) return false
     const cur = results.get(key)
     if (!cur || cur.rev !== it.rev || cur.by === 'person') return false
     const was = rejudges.get(key)
@@ -654,15 +596,8 @@ function createEngine(deps) {
     if (v && v.by !== 'person' && v.read === undefined && rec.verdicts[0] === v) v = { ...v, read: rec.read }
     // A model verdict from the cache leaves out what a person said must not be done to the rev, in any project.
     if (v && v.by !== 'person') v = withoutNot(v, rec.verdicts.filter((x) => x.by === 'person' && x.rev === it.rev && Array.isArray(x.not)).flatMap((x) => x.not))
-    // The read rule: after the person's verdict, before any model verdict (`fits` let through only one in the special
-    // group) and before the failed mark. No model is needed: it works while the model is down. The summary and
-    // score of the rev's model verdict stay, when there is one.
-    if (!v && ruled(it)) {
-      const mv = rec ? rec.verdicts.find((x) => x.by === 'model' && x.rev === it.rev) : null
-      v = { rev: it.rev, basis: RULE_BASIS, at: clock.now(), group: rest, keep: rest, score: mv ? mv.score : 0, summary: mv ? mv.summary : '', why: RULE_WHY, due: '', actions: [], by: 'rule', read: true }
-    }
     if (v) {
-      if (v.by !== 'rule') counters.cacheHits++
+      counters.cacheHits++
       // This project has now seen the rev with a verdict: a later re-judge here (an instructions edit, the Jira watch)
       // is not the rev's first verdict, so it only re-places. Awaited, so the sight is down before anything else runs.
       if (deps.store.sight) {
@@ -717,11 +652,9 @@ function createEngine(deps) {
     const q = queue.get(key)
     if (q && q.rev === v.rev) queue.delete(key)
     const rj = rejudges.get(key)
-    if (rj && (rj.rev !== v.rev || v.by === 'person' || v.by === 'rule' || v.at > rj.newerThan)) rejudges.delete(key)
+    if (rj && (rj.rev !== v.rev || v.by === 'person' || v.at > rj.newerThan)) rejudges.delete(key)
     show(key, 'judged', v)
-    // The rule's verdict is not logged: it is no decision, and turning the switch on over a read backlog would push the
-    // model's decisions out of the 200-line log. `ccc secretary why` tells it.
-    if (v.by === 'person' || v.by === 'rule') return
+    if (v.by === 'person') return
     // A read re-judge counts only once it ran on the read item: one that judged it unread (read and unread again before
     // it started, another window's verdict made unread) leaves one more for the next read. No loop: each needs the item
     // unread when a judge reads it, then read again.
@@ -977,9 +910,6 @@ function createEngine(deps) {
       const still = () => {
         const now = items.get(key)
         if (!now || now.rev !== q.rev || basisOf(kind) !== basis) return false
-        // Read meanwhile (or the switch turned on), and this verdict does not file it: the rule places it. The entry
-        // was set back to a cache look (enqueue, rebasis); the answer is neither stored nor shown.
-        if (ruled(now) && !exempt(v, now)) return false
         const r = results.get(key)
         return !(r && r.by === 'person' && r.rev === q.rev)
       }
@@ -1045,8 +975,6 @@ function createEngine(deps) {
     keys: () => [...shown.keys()].filter((k) => items.has(k)),
     effective: () => eff,
     basis: () => basisCore,
-    /** The read rule's switch as the engine last read it (plugin.js re-places when the setting differs). */
-    ruleOn: () => ruleOn,
     /** When the source's first snapshot reached this project's Secretary (`b:`), or null before it is known. */
     baselineOf: (pluginId) => (baselines.has(pluginId) ? baselines.get(pluginId) : null),
     /** Show a person's verdict now (Wrong?, the Undo of a filing): written by the caller, shown at once. */
@@ -1072,22 +1000,15 @@ function createEngine(deps) {
     /** Read the instructions and model again (a save, a provider change): a new basis re-judges, rows stay meanwhile. */
     async rebasis() {
       const before = basisCore
-      const ruleBefore = `${ruleOn}:${rest}`
       await refreshBasis()
       modelState = { state: 'unknown', reason: '', checkedAt: 0, nextAt: 0 }
-      const moved = before !== basisCore
-      if (!moved && ruleBefore === `${ruleOn}:${rest}`) return wake()
-      if (moved) failed.clear()
-      // A new basis re-judges everything; a flip of the read rule (or a new Rest group) only re-places: read items go to
-      // Rest by a cache look, and items the rule placed get their model verdict back (from the cache, else the model).
-      for (const key of items.keys()) reshow(key)
+      if (before === basisCore) return wake()
+      failed.clear()
       for (const [key, it] of items) {
         if (needsWork(key, it)) {
           const q = queue.get(key)
-          if (q && q.rev === it.rev) {
-            if (moved) Object.assign(q, { looked: false, attempts: 0, notBefore: 0, fallback: false, contentFails: 0 })
-            else if (ruled(it)) q.looked = false
-          } else enqueue(it)
+          if (q && q.rev === it.rev) Object.assign(q, { looked: false, attempts: 0, notBefore: 0, fallback: false, contentFails: 0 })
+          else enqueue(it)
         }
       }
       wake()
@@ -1118,7 +1039,7 @@ function createEngine(deps) {
       const it = items.get(key)
       if (!it) return null
       const s = shown.get(key)
-      return { item: it.item, rev: it.rev, eligible: it.eligible, state: s ? s.state : 'not judged (first run)', verdict: display(it, results.get(key) || null), offer: offerOf(it.item, eff), basis: basisCore, queued: queue.has(key), failed: failed.has(key), special: eff ? eff.special : null }
+      return { item: it.item, rev: it.rev, eligible: it.eligible, state: s ? s.state : 'not judged (first run)', verdict: results.get(key) || null, offer: offerOf(it.item, eff), basis: basisCore, queued: queue.has(key), failed: failed.has(key), special: eff ? eff.special : null }
     },
     status() {
       const sorted = [...msList].sort((a, b) => a - b)
@@ -1127,8 +1048,6 @@ function createEngine(deps) {
         collected,
         model: { state: modelState.state, reason: modelState.reason },
         instructions: eff ? { ok: eff.ok, groups: eff.groups.map((g) => g.id), special: eff.special } : null,
-        // The read rule: `rest` null while it is on means no group is named Rest, and it does nothing.
-        readRest: { on: ruleOn, rest, name: rest && eff ? (eff.groups.find((g) => g.id === rest) || {}).name || rest : null },
         queue: queue.size,
         // The entries that may ask the model now (or are asking): one waiting out a 1/5/30-minute retry is not due,
         // and work waiting only for "due" (a Re-check, the replay after a Save) must not wait for it.
