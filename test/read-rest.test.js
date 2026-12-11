@@ -246,26 +246,52 @@ test('gate 5 under the read rule: nothing runs for an item read now but a filing
   assert.equal(readHeld(null, 'markRead', { read: true }), false)
 })
 
-test("a cached playbook pick starts no session for an item read now while the rule is on", T, async () => {
-  for (const [rule, expected] of [['rest', 0], [null, 1]]) {
-    const now = 100000
-    const started = []
-    const it = { source: 'mail', id: 'x', rev: 'r1', time: 50000, read: true, item: { id: 'x', title: 'X', actions: [] } }
-    const actor = createActor({
-      store: { getItem: async () => ({ firstAt: { r1: now - 1000 } }) },
-      ledger: { live: () => false, liveFor: () => [] },
-      sources: () => ({ get: () => ({ items: [{ id: 'x', rev: 'r1', read: true }] }) }),
-      effective: () => ({ groups: [{ id: 'now' }, { id: 'rest' }, { id: 'filed', special: true }], special: 'filed', autopilot: [{ name: 'night', text: 'x' }] }),
-      baselineOf: () => 1000,
-      readPolicy: async () => live,
-      readRule: () => rule,
-      sessions: { available: true, CACHED_FRESH_MS: 3600000, noteOf: () => null, noteRow() {}, start: async (a) => started.push(a) },
-      notify() {},
-      clock: { now: () => now, setTimeout, clearTimeout },
-    })
-    actor.setPolicy(live)
-    actor.preview(it, { rev: 'r1', group: 'now', keep: 'now', actions: ['autopilot:night'], by: 'model' }, [{ id: 'autopilot:night', label: 'night' }])
+test('a cached playbook pick starts no session for an item read now while the rule is on, and is not used up by it', T, async () => {
+  const now = 100000
+  const started = []
+  let rule = 'rest'
+  const it = { source: 'mail', id: 'x', rev: 'r1', time: 50000, read: true, item: { id: 'x', title: 'X', actions: [] } }
+  const actor = createActor({
+    store: { getItem: async () => ({ firstAt: { r1: now - 1000 } }) },
+    ledger: { live: () => false, liveFor: () => [] },
+    sources: () => ({ get: () => ({ items: [{ id: 'x', rev: 'r1', read: true }] }) }),
+    effective: () => ({ groups: [{ id: 'now' }, { id: 'rest' }, { id: 'filed', special: true }], special: 'filed', autopilot: [{ name: 'night', text: 'x' }] }),
+    baselineOf: () => 1000,
+    readPolicy: async () => live,
+    readRule: () => rule,
+    sessions: { available: true, CACHED_FRESH_MS: 3600000, noteOf: () => null, noteRow() {}, start: async (a) => started.push(a) },
+    notify() {},
+    clock: { now: () => now, setTimeout, clearTimeout },
+  })
+  actor.setPolicy(live)
+  const pick = () => actor.preview(it, { rev: 'r1', group: 'now', keep: 'now', actions: ['autopilot:night'], by: 'model' }, [{ id: 'autopilot:night', label: 'night' }])
+  const flush = async () => {
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
-    assert.equal(started.length, expected, `rule ${rule}`)
   }
+  pick()
+  await flush()
+  assert.equal(started.length, 0, 'read, the rule on')
+  // Switched off: the same rev's pick is tried now (the read did not use it up).
+  rule = null
+  pick()
+  await flush()
+  assert.equal(started.length, 1)
+})
+
+test('a row in Rest keeps only the filing\'s own notes: a playbook named "file" is not a filing', () => {
+  const { createProvider } = require('../dist/lib/provider')
+  const eff = { ok: true, groups: [{ id: 'now', name: 'Now' }, { id: 'rest', name: 'Rest' }, { id: 'filed', name: 'Filed', special: true }], special: 'filed' }
+  const entry = { key: 'mail\u0000x', it: { source: 'mail', id: 'x', rev: 'r1', read: true, item: { id: 'x', actions: [] } }, state: 'judged', verdict: { rev: 'r1', group: 'filed', keep: 'now', score: 1, summary: 's', why: 'w', actions: ['autopilot:file'], by: 'model' } }
+  const p = createProvider({
+    engine: { entry: () => entry, effective: () => eff, basis: () => 'B', keys: () => [] },
+    ledger: { live: () => false, liveFor: () => [], todayCount: () => 0 },
+    actor: { notesFor: () => ['would start file', 'not allowed: start file', 'would file to Filed', 'marked read'] },
+    corrections: {},
+    readRule: () => 'rest',
+    emit() {},
+    status: () => ({ text: '' }),
+  })
+  const pl = p.placementOf('mail\u0000x')
+  assert.equal(pl.group, 'rest')
+  assert.deepEqual(pl.notes, ['would file to Filed', 'marked read'])
 })

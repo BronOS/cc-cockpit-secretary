@@ -438,6 +438,40 @@ test('the queue: a queued item read meanwhile still opens (a read is not an answ
   await t.done()
 })
 
+test('the read rule on: a queued item read meanwhile is dropped from the queue, not opened, its claim released', OPTS, async () => {
+  const t = await setup({ settings: { maxRunning: 1 }, readRule: () => 'rest' })
+  await t.push(downs(2, { rev: 'r1' }))
+  assert.deepEqual(t.s.runs.queued().map((q) => q.itemId), ['D2'])
+  t.feed.items = [downs(1, { rev: 'r1' })[0], feedItem('D2', { title: 'site 2 down', rev: 'r1', read: true })]
+  t.s.onFeed(SRC)
+  await t.idle()
+  await t.set('tab-1', { status: 'waiting' })
+  await t.idle()
+  assert.equal(t.sess.opened.length, 1, 'D2 is read: not opened')
+  assert.deepEqual(t.s.runs.queued(), [])
+  assert.ok(!t.appStorage.map.has(ownerKey('D2')), 'its claim released')
+  assert.ok(t.log().some((e) => e.id === 'D2' && /your setting puts read items in Rest: not opened/.test(e.skip || '')))
+  await t.done()
+})
+
+test('the read rule on: an item read during the last writes before the open is not opened', OPTS, async () => {
+  const t = await setup({ readRule: () => 'rest' })
+  const inc = t.appStorage.increment.bind(t.appStorage)
+  // The day's session count is written after the first check: the person reads the item meanwhile.
+  t.appStorage.increment = async (k) => {
+    const n = await inc(k)
+    if (k.endsWith(':sess')) t.feed.items = t.feed.items.map((x) => ({ ...x, read: true }))
+    return n
+  }
+  await t.push([down('a')])
+  await t.idle()
+  assert.equal(t.sess.opened.length, 0)
+  assert.equal(t.s.runs.list().length, 0)
+  assert.ok(!t.appStorage.map.has(ownerKey('A')), 'its claim released')
+  assert.ok(t.log().some((e) => /your setting puts read items in Rest: not opened/.test(e.skip || '')))
+  await t.done()
+})
+
 test('a tab that ends right after opening is logged with its playbook', OPTS, async () => {
   const t = await setup({ playbooks: { down: front('model: opus\ncooldownMinutes: 0') } })
   await t.push([feedItem('A', { title: 'site down' })])

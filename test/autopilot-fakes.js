@@ -226,6 +226,7 @@ async function sessionsSetup(o = {}) {
     },
     clock,
     projectDir: o.project || PROJECT,
+    ...(o.readRule ? { readRule: o.readRule } : {}),
   })
   await s.ready
   const taken = new Set()

@@ -243,6 +243,8 @@ function createActor(deps) {
     // A re-judge's verdict (the person read the item, a Jira issue changed) only places, in every window: the rev's
     // first verdict's time would let it through gate 4 here.
     if (verdict.again) return
+    // Read now under the read rule: not tried, so the pick is tried once it is unread or the switch is off.
+    if (readHeld(readRuleOn(), a.id, current(it.source, it.id))) return
     const k = keyOf(it.source, it.id)
     if (triedCached.get(k) === it.rev) return
     if (triedCached.size > 5000) triedCached.clear()
@@ -265,7 +267,12 @@ function createActor(deps) {
       const fresh = deps.sessions.CACHED_FRESH_MS || 0
       if (!(firstAt > since) || typeof baseline !== 'number' || !(it.time > baseline) || clock.now() - firstAt > fresh) return
       const now = current(it.source, it.id)
-      if (!now || now.rev !== it.rev || readHeld(readRuleOn(), a.id, now)) return
+      if (!now || now.rev !== it.rev) return
+      if (readHeld(readRuleOn(), a.id, now)) {
+        // Read meanwhile: left untried for this rev, as above.
+        if (triedCached.get(k) === it.rev) triedCached.delete(k)
+        return
+      }
       await deps.sessions.start({ source: it.source, item: it.item, name, cached: true })
     })().catch((e) => log.warn(`sessions (cached): ${why(e)}`))
   }

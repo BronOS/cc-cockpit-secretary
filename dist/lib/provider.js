@@ -19,6 +19,7 @@
 // No item text in a log line.
 
 const { groupName } = require('./instructions')
+const { wouldNote, notAllowed } = require('./gates')
 const { isObj, keyOf, oneLine, own, why } = require('./util')
 
 const OTHER_PROJECT_NOTE = 'marked read by another project'
@@ -32,8 +33,7 @@ const KNOWN_LABELS = { markRead: 'Mark read', markUnread: 'Mark unread', archive
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
 
 const READ_WHY = 'Read: in Rest by your setting.'
-/** A note about a filing (kept on a row the read rule places): the rule never holds a filing back. */
-const FILE_NOTE = /\bfile\b|\bfiled\b/
+/** An action's would-do or refusal note (the facts, "marked read", "filed to …", are not). */
 const ACT_NOTE = /^(would |not allowed: )/
 
 /**
@@ -116,8 +116,11 @@ function createProvider(deps) {
     if (v.due) p.due = v.due.slice(0, 80)
     // After Wrong? the row is the person's: what the model's verdict would have done, or was refused, is not said
     // any more ("would mark read" after "Should not mark read" read as Secretary going against them). A fact stays.
-    // Under the read rule nothing but a filing runs, so only a filing's would-do or refusal is said.
-    const notes = deps.actor.notesFor(entry, deps.engine.basis()).filter((n) => (v.by !== 'person' || n === OTHER_PROJECT_NOTE) && (!rest || !ACT_NOTE.test(n) || FILE_NOTE.test(n)))
+    // Under the read rule nothing but a filing runs, so only the filing's own would-do or refusal is said: the notes as
+    // gates.js words them for the action `file` (a playbook named "file" says "would start file", not one of these).
+    const fileAction = { id: 'file', label: 'File', to: special ? ((e.groups || []).find((g) => g.id === special) || {}).name || special : null }
+    const fileNotes = new Set([wouldNote(fileAction), notAllowed(fileAction)])
+    const notes = deps.actor.notesFor(entry, deps.engine.basis()).filter((n) => (v.by !== 'person' || n === OTHER_PROJECT_NOTE) && (!rest || !ACT_NOTE.test(n) || fileNotes.has(n)))
     if (notes.length) p.notes = notes
     const undoable = deps.ledger.liveFor(it.source, it.id, it.rev).length > 0
     p.rowActions = [{ id: 'wrong', label: 'Wrong?' }, ...(undoable ? [{ id: 'undo', label: 'Undo' }] : [])]

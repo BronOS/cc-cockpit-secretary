@@ -115,6 +115,8 @@ function start(ctx, opts = {}) {
     fs: opts.fs,
     home: opts.home,
     randomBytes: opts.randomBytes,
+    // Defined below; asked only once a session is about to open.
+    readRule: () => readRule(),
   })
   // The run-tab refusal reads the sessions part's memory first (right from before a tab's open(), and when a save
   // failed), then the stored records.

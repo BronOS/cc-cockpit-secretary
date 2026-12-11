@@ -37,6 +37,8 @@ const { buildPrompt, deliveryText, newMarker, newRunId } = require('./autopilot/
 const { folderOf, loadForSession } = require('./autopilot/playbooks')
 const { sourceRule } = require('./policy')
 const { contentOf } = require('./content')
+const { readHeld } = require('./gates')
+const { AUTOPILOT } = require('./offer')
 const { dayOf, keyOf, oneLine, own, realClock, why, withTimeout } = require('./util')
 
 const DAILY_SESSIONS = 20
@@ -56,8 +58,8 @@ const revText = (rev) => oneLine(rev, 60)
 /**
  * `deps`: `sessions` (ctx.sessions), `appStorage`, `storage` (the project's), `settings()` (ctx.settings now),
  * `readPolicy()` (never throws: unreadable is locked), `sources()` (the feed store: `get(pluginId)` → its view,
- * `handle(pluginId)`), `appendLog(entries)`, `notify(text)`, `clock`, `log`, `projectDir`; tests: `fs`, `home`,
- * `randomBytes`, `callMs`.
+ * `handle(pluginId)`), `appendLog(entries)`, `notify(text)`, `clock`, `log`, `projectDir`, `readRule()` (the read
+ * rule's Rest group, or null while it is off); tests: `fs`, `home`, `randomBytes`, `callMs`.
  */
 function createSessions(deps) {
   const clock = deps.clock || realClock
@@ -159,6 +161,19 @@ function createSessions(deps) {
       warn('claim release')(e)
       return false
     }
+  }
+
+  /**
+   * The read rule ("Already read items always go to Rest", gates.js readHeld): whether the item, as its feed has it
+   * now, is read while the rule is on. Asked at the open itself: a pick that passed the actor's gate, or an item queued
+   * for a slot, may be read by the time the tab would open.
+   */
+  function heldByRead(source, itemId) {
+    if (!deps.readRule || !deps.readRule()) return false
+    const s = deps.sources()
+    const view = s ? s.get(source) : null
+    const now = view ? view.items.find((x) => x.id === itemId) : null
+    return readHeld(true, `${AUTOPILOT}x`, now)
   }
 
   /** Take an item out of the queue for any reason but opening it: its claim goes with it. */
@@ -403,6 +418,10 @@ function createSessions(deps) {
     }
     runs.unqueue(source, item.id)
     waiting.delete(keyOf(source, item.id))
+    // Read now under the read rule: not opened, not counted, its claim released and no start mark (another pick of the
+    // rev may still try once it is unread or the switch is off).
+    const readRefusal = () => refuse('gate', 'the item is read and your setting puts read items in Rest: not opened', null, { release: true })
+    if (heldByRead(source, item.id)) return readRefusal()
     // Counted at the open only, app-wide. The window whose increment answers 20 opens the day's last session and tells
     // the person, once across windows; one that answers more lost a race past the check above and opens nothing.
     let n
@@ -428,6 +447,11 @@ function createSessions(deps) {
       await runs.markOpening(runId)
     } catch (e) {
       return refuse('open', `the run could not be recorded before opening (${why(e)}): not opened`, 'not run', { release: true })
+    }
+    // Again after the last await before the open (the day's count and the run's mark were written meanwhile).
+    if (heldByRead(source, item.id)) {
+      await runs.unmarkOpening(runId).catch(warn('runs'))
+      return readRefusal()
     }
     // The opening entry: until open() resolves the item has a run (nothing opens it twice) and holds a slot.
     runs.beginOpening(source, item.id, { rule: name, rev: item.rev, runId })
