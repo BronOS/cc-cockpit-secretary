@@ -93,15 +93,16 @@ function sessionsWindow(o = {}) {
     async collect() {
       await sec.ready
       await w.annotate.snapshot()
-      await H.turns(100)
+      await w.idle()
       await clock.advance(3000)
       await w.idle()
     },
-    async idle() {
-      await H.turns(50)
-      await sec.sessions.idle()
-      await H.turns(50)
-    },
+    /** Settled when what a test reads stops changing; bounded by real time (a start reads real files). */
+    idle: () =>
+      H.settle(
+        () => JSON.stringify([sess.opened.length, sess.sent.length, ctx.placed.length, ctx.emitted.length, ctx.notices.length, ctx.started.length, ((storage.map && storage.map.get('log')) || []).length]),
+        () => sec.sessions.idle()
+      ),
     sessionLog: async () => (await storage.get('log') || []).filter((e) => e.kind === 'session'),
   }
   made.push(w)

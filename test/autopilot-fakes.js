@@ -182,7 +182,7 @@ async function sessionsSetup(o = {}) {
   const { createSessions } = require('../dist/lib/sessions')
   const { readPolicy } = require('../dist/lib/policy')
   const RUNS = require('../dist/lib/autopilot/runs')
-  const { fakeClock, turns } = require('./helpers')
+  const { fakeClock, settle } = require('./helpers')
   const clock = o.clock || fakeClock(NOW)
   const appStorage = o.appStorage || fakeAppStorage()
   const storage = o.storage || fakeStorage()
@@ -228,11 +228,8 @@ async function sessionsSetup(o = {}) {
   await s.ready
   const taken = new Set()
   const t = { s, sess, clock, appStorage, storage, feed, settings, folder, notices, entries, answers: [] }
-  t.idle = async () => {
-    await turns(20)
-    await s.idle()
-    await turns(20)
-  }
+  // Settled when what a test reads stops changing (a start reads real files, so a count of turns is not enough).
+  t.idle = () => settle(() => JSON.stringify([sess.opened.length, sess.sent.length, entries.length, notices.length, s.runs.queued().length, s.runs.list().length]), () => s.idle())
   /**
    * New feed items: the feed's change first (updates into open tabs), then one verdict per new rev that picks
    * `pick` (default `down`; `null`: no pick). Each start's answer is kept in `t.answers`.

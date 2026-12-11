@@ -10,13 +10,40 @@ const { start } = require('../dist/lib/plugin')
 
 const turn = () => new Promise((r) => setImmediate(r))
 
-/** Spin the event loop until `pred()` holds (no timers). */
-async function until(pred, what = 'condition', n = 5000) {
-  for (let i = 0; i < n; i++) {
+/**
+ * Spin the event loop until `pred()` holds, at most `limit` real ms (no timers of the plugin's). Bounded by time, not
+ * by a count of turns: a session start reads real files, which under CPU load outlast any fixed count.
+ */
+async function until(pred, what = 'condition', limit = 5000) {
+  const end = Date.now() + limit
+  for (;;) {
     if (await pred()) return
+    if (Date.now() >= end) break
     await turn()
   }
   throw new Error(`timed out waiting for ${what}`)
+}
+
+/** Real milliseconds: the plugin's own clocks are fakes, this waits for real I/O to land. */
+const realMs = (n) => new Promise((r) => setTimeout(r, n))
+
+/**
+ * Wait until `stamp()` reads the same in two rounds in a row (each: a few turns, `step()`, 2 real ms), at most
+ * `limit` real ms. For an idle() whose work can wait on real files: a fixed count of turns returned early under load.
+ */
+async function settle(stamp, step = async () => {}, limit = 5000) {
+  const end = Date.now() + limit
+  let last = null
+  let same = 0
+  while (Date.now() < end) {
+    await turns(10)
+    await step()
+    await realMs(2)
+    const now = await stamp()
+    same = now === last ? same + 1 : 0
+    last = now
+    if (same >= 2) return
+  }
 }
 
 async function turns(n = 50) {
@@ -443,4 +470,4 @@ function goLive(appStorage, clock, sources = ['mail'], projectDir = '/projects/d
   for (const s of sources) appStorage.map.set(`b:${h(projectDir, s)}`, { at: clock.now() - 10 * 60000 })
 }
 
-module.exports = { goLive, until, turns, fakeClock, fakeAppStorage, fakeServer, fakeClaude, fakeSource, fakeFeedSet, fakeCtx, makeWindow, cleanup, item, chatAnswer, verdict, tempDir, OTHER }
+module.exports = { goLive, until, turns, settle, fakeClock, fakeAppStorage, fakeServer, fakeClaude, fakeSource, fakeFeedSet, fakeCtx, makeWindow, cleanup, item, chatAnswer, verdict, tempDir, OTHER }
