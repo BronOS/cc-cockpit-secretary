@@ -421,6 +421,14 @@ function createSessions(deps) {
       return refuse('open', why(e), 'not run', { release: true })
     }
     let tabId
+    // The run's mark is stored before the prompt can run, so a restart before its record is saved still knows a tab
+    // may be open (every tab is refused the instruction writes until the restored ones are matched). Not stored: not
+    // opened (a tab nothing records would be free to rewrite the instructions).
+    try {
+      await runs.markOpening(runId)
+    } catch (e) {
+      return refuse('open', `the run could not be recorded before opening (${why(e)}): not opened`, 'not run', { release: true })
+    }
     // The opening entry: until open() resolves the item has a run (nothing opens it twice) and holds a slot.
     runs.beginOpening(source, item.id, { rule: name, rev: item.rev, runId })
     try {
@@ -440,6 +448,7 @@ function createSessions(deps) {
       // The app's own limit (5 a minute), a window closing, a refused prompt, a model the app refused. No tab: the
       // claim goes too, so another window (or this one, on the next rev) may open it.
       runs.endOpening(source, item.id)
+      await runs.unmarkOpening(runId).catch(warn('runs'))
       return refuse('open', `open refused: ${why(e)}`, 'not run', { release: true })
     }
     runs.endOpening(source, item.id)
@@ -625,6 +634,8 @@ function createSessions(deps) {
     for (const r of ch.adopted) await writeLog(entry(r, `restored tab ${r.tabId} re-adopted (same Claude session); taken over: nothing is delivered into it`))
     for (const r of ch.endedEarly) await writeLog(entry(r, `tab ${r.tabId} ended within a minute of opening: check the playbook's model and effort`))
     for (const r of ch.takenOver) await writeLog(entry(r, `taken over: you typed in tab ${r.tabId}; nothing more is delivered into it${r.droppedRev !== null ? ` (pending update rev ${revText(r.droppedRev)} dropped)` : ''}`))
+    // A tab opened before a restart whose record never reached storage: after the grace nothing names it any more.
+    if (ch.orphans) log.warn(`sessions: ${ch.orphans} Autopilot tab open(s) from before the restart had no saved record; such a tab is no longer refused the instruction writes`)
   }
 
   /**

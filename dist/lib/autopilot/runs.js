@@ -42,6 +42,10 @@
 const { isObj } = require('../util')
 
 const KEY = 'runs'
+// Opening marks: `[{ runId, at }]`, stored before a tab's open() is asked and dropped once a saved record carries the
+// run id. One left at a start means a tab may be open whose record never reached storage.
+const OPENING_KEY = 'runs-opening'
+const MARKS_MAX = 50
 const RUNS_MAX = 200
 const QUEUE_MAX = 50
 const FRESH_MS = 30000
@@ -105,11 +109,27 @@ function createRuns({ storage, now = Date.now }) {
   const endLogged = new Set()
   let sessions = []
   const startedAt = now()
+  // Stored opening marks (OPENING_KEY); `orphan` on one an earlier host run left with no saved record.
+  let marks = []
   // An open() that resolved with no tab id (an app that does not give one): that tab cannot be told from the
   // person's, so every Claude tab is treated as a run tab until the host restarts (runTabOf).
   let blind = false
 
-  const save = () => storage.set(KEY, [...records.values()])
+  const saveMarks = () => storage.set(OPENING_KEY, marks.map(({ runId, at }) => ({ runId, at })))
+  /** The records, then the opening marks their run ids settle (a mark outlives a failed save until a later one). */
+  const save = async () => {
+    await storage.set(KEY, [...records.values()])
+    const recorded = new Set([...records.values()].map((r) => r.runId).filter(Boolean))
+    const left = marks.filter((m) => !recorded.has(m.runId))
+    if (left.length === marks.length) return
+    marks = left
+    await saveMarks()
+  }
+  /**
+   * Restored runs not matched to a tab yet (a restart gives tabs new ids; reconcile adopts them by sessionId), or a
+   * mark an earlier run left with no record: until then any Claude tab may be one. Within the restore grace only.
+   */
+  const restoring = () => now() - startedAt < RESTORE_GRACE_MS && (marks.some((m) => m.orphan) || [...loaded].some((k) => records.has(k) && !seen.has(k)))
   const tabOf = (rec) => sessions.find((s) => s && s.tabId === rec.tabId) || null
 
   return {
@@ -124,6 +144,19 @@ function createRuns({ storage, now = Date.now }) {
         loaded.add(k)
       }
       while (records.size > RUNS_MAX) records.delete(records.keys().next().value)
+      // Marks: those a loaded record carries are done; the rest are orphans (a tab may be open that nothing names). An
+      // unreadable list is one orphan (fail closed for the grace).
+      let rawMarks
+      try {
+        rawMarks = await storage.get(OPENING_KEY)
+      } catch {
+        rawMarks = [{ runId: '?', at: now() }]
+      }
+      const recorded = new Set([...records.values()].map((r) => r.runId).filter(Boolean))
+      marks = (Array.isArray(rawMarks) ? rawMarks : [])
+        .filter((m) => isObj(m) && typeof m.runId === 'string' && m.runId && !recorded.has(m.runId))
+        .slice(-MARKS_MAX)
+        .map((m) => ({ runId: str(m.runId, 64), at: time(m.at) ?? 0, orphan: true }))
     },
 
     /**
@@ -184,6 +217,12 @@ function createRuns({ storage, now = Date.now }) {
           out.endedEarly.push({ key: k, ...rec })
         }
       }
+      // The grace is over: an orphan mark's tab, if any, cannot be named any more; dropped (logged by the caller).
+      if (t - startedAt >= RESTORE_GRACE_MS && marks.some((m) => m.orphan)) {
+        out.orphans = marks.filter((m) => m.orphan).length
+        marks = marks.filter((m) => !m.orphan)
+        await saveMarks()
+      }
       if (dirty) await save()
       return out
     },
@@ -234,14 +273,35 @@ function createRuns({ storage, now = Date.now }) {
      * Whether `tabId` is one of this host's run tabs, from memory, so it holds from before open() until the host
      * stops, even when the record's save failed: 'run' for a recorded tab; 'opening' while any open() is in flight
      * (its tab id is not known yet, and its prompt may run before open() resolves), for every tab; 'unknown' after an
-     * open that gave no tab id, for every tab; false otherwise. A project's tabs all live in its one window, so this
+     * open that gave no tab id, for every tab; 'restoring' while restored runs are not matched to their tabs yet (see
+     * `restoring`), for every tab; false otherwise. A project's tabs all live in its one window, so this
      * host opened every run tab a `ccc` call here can come from.
      */
     runTabOf(tabId) {
       if (blind) return 'unknown'
       if (opening.size) return 'opening'
+      if (restoring()) return 'restoring'
       for (const rec of records.values()) if (rec.tabId === tabId) return 'run'
       return false
+    },
+    /**
+     * Store the run's opening mark before its open() is asked (its prompt may run before open() resolves, and a restart
+     * in between must know). Throws when the write fails: the caller does not open.
+     */
+    async markOpening(runId) {
+      marks = [...marks.filter((m) => m.runId !== runId), { runId, at: now() }].slice(-MARKS_MAX)
+      try {
+        await saveMarks()
+      } catch (e) {
+        marks = marks.filter((m) => m.runId !== runId)
+        throw e
+      }
+    },
+    /** The open was refused (no tab): its mark goes. */
+    async unmarkOpening(runId) {
+      if (!marks.some((m) => m.runId === runId)) return
+      marks = marks.filter((m) => m.runId !== runId)
+      await saveMarks()
     },
     /** An open() resolved with no tab id: see `blind`. */
     markBlind() {
@@ -344,4 +404,4 @@ function createRuns({ storage, now = Date.now }) {
   }
 }
 
-module.exports = { KEY, RUNS_MAX, DELIVERY_MAX, QUEUE_MAX, FRESH_MS, RESTORE_GRACE_MS, EARLY_END_MS, HOLDS_SLOT, MAX_RUNNING, keyOf, maxRunningOf, recordOf, createRuns }
+module.exports = { KEY, OPENING_KEY, RUNS_MAX, DELIVERY_MAX, QUEUE_MAX, FRESH_MS, RESTORE_GRACE_MS, EARLY_END_MS, HOLDS_SLOT, MAX_RUNNING, keyOf, maxRunningOf, recordOf, createRuns }

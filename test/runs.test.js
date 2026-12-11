@@ -91,3 +91,57 @@ test('blocked: the stop reason names ccc secretary stop', T, () => {
   assert.equal(runs.blocked({ ...rec, stopped: false, deliveries: RUNS.DELIVERY_MAX }), `delivery cap: ${RUNS.DELIVERY_MAX} updates were delivered into this tab`)
   assert.equal(runs.blocked({ ...rec, stopped: false }), null)
 })
+
+test('opening marks: stored before open, gone once a saved record carries the run id; a failed write throws and keeps none', T, async () => {
+  const storage = fakeStorage()
+  const runs = RUNS.createRuns({ storage, now: () => NOW })
+  await runs.load()
+  await runs.markOpening('r0123456789ab')
+  assert.deepEqual(storage.map.get(RUNS.OPENING_KEY), [{ runId: 'r0123456789ab', at: NOW }])
+  await runs.record({ source: SRC, itemId: 'A', tabId: 'tab-1', rule: 'down', rev: 'a', openedAt: NOW, runId: 'r0123456789ab', mode: 'investigate' })
+  assert.deepEqual(storage.map.get(RUNS.OPENING_KEY), [], 'the record is saved: its mark is done')
+  // A refused open takes its mark back.
+  await runs.markOpening('r0123456789ac')
+  await runs.unmarkOpening('r0123456789ac')
+  assert.deepEqual(storage.map.get(RUNS.OPENING_KEY), [])
+  // The write fails: it throws (the caller does not open) and nothing is kept.
+  const set = storage.set.bind(storage)
+  storage.set = async (k, v) => {
+    if (k === RUNS.OPENING_KEY) throw new Error('disk full')
+    return set(k, v)
+  }
+  await assert.rejects(runs.markOpening('r0123456789ad'), /disk full/)
+  storage.set = set
+  await runs.markOpening('r0123456789ae')
+  assert.deepEqual(storage.map.get(RUNS.OPENING_KEY).map((m) => m.runId), ['r0123456789ae'])
+})
+
+test('a restart: a mark with no record, or a record not matched to its tab yet, refuses every tab until matched or the grace ends', T, async () => {
+  const storage = fakeStorage()
+  let t = NOW
+  // Before the restart: one run recorded (its tab tab-1, session s1), one whose record never reached storage.
+  await storage.set(RUNS.KEY, [{ source: SRC, itemId: 'A', tabId: 'tab-1', sessionId: 's1', rule: 'down', openedAt: NOW - 1000, runId: 'r0123456789ab' }])
+  await storage.set(RUNS.OPENING_KEY, [{ runId: 'r0123456789ab', at: NOW - 2000 }, { runId: 'r0123456789ac', at: NOW - 1000 }])
+  const runs = RUNS.createRuns({ storage, now: () => t })
+  await runs.load()
+  assert.equal(runs.runTabOf('tab-9'), 'restoring', 'any tab, while restored runs are not matched')
+  // The restored tab comes back under a new id with the same session: re-adopted. The orphan mark still holds.
+  await runs.reconcile([{ tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }])
+  assert.equal(runs.runTabOf('tab-9'), 'restoring', 'the mark with no record: a tab may be open that nothing names')
+  // The grace ends: the orphan goes (reported), and only the re-adopted tab is a run tab.
+  t = NOW + RUNS.RESTORE_GRACE_MS
+  const out = await runs.reconcile([{ tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }])
+  assert.equal(out.orphans, 1)
+  assert.equal(runs.runTabOf('tab-5'), 'run')
+  assert.equal(runs.runTabOf('tab-9'), false)
+  assert.deepEqual(storage.map.get(RUNS.OPENING_KEY), [])
+  // An unreadable mark list is one orphan for the grace (fail closed).
+  const bad = fakeStorage()
+  bad.get = async (k) => {
+    if (k === RUNS.OPENING_KEY) throw new Error('x')
+    return undefined
+  }
+  const r2 = RUNS.createRuns({ storage: bad, now: () => NOW })
+  await r2.load()
+  assert.equal(r2.runTabOf('tab-1'), 'restoring')
+})
