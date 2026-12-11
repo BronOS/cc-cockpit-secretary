@@ -17,6 +17,8 @@
   // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
   let modelAsk = null
   const SAVED_TEXT = { save: 'Saved.', setKey: 'Key set.', clearKey: 'Key cleared.' }
+  // Which card sent the last savePolicy (the Trial switch, a source's switch, a playbook's mode): its error shows there.
+  let policyTarget = 'policyResult'
   const P = window.SecretaryPage
 
   const send = (m) => ccPanel.post(m)
@@ -40,8 +42,8 @@
 
   function showProvider() {
     const p = radio('provider')
-    $('claude').hidden = p !== 'claude'
-    $('other').hidden = p !== 'other'
+    $('claude').hidden = $('helpClaude').hidden = p !== 'claude'
+    $('other').hidden = $('helpOther').hidden = p !== 'other'
     showSendsTo()
   }
 
@@ -64,28 +66,24 @@
     showProvider()
   }
 
+  // The key's badge, the Trial card (the mode as stored, so a refused save snaps it back; the status and Today lines,
+  // logic.js heroStatus / heroToday) and where items go: every state.
   function renderStatus() {
     $('keyState').textContent = state.keySet ? 'Set' : 'Not set'
-    $('clearKey').disabled = !state.keySet
-    const d = state.describe
+    $('keyState').className = `cc-badge ${state.keySet ? 'green' : 'grey'}`
+    // Clear only when there is a key to clear (a disabled Clear read as broken).
+    $('clearKey').hidden = !state.keySet
     showSendsTo()
-    const s = state.status
-    const lines = [
-      `Model: ${d.label}, ${s.model.state}${s.model.reason ? `: ${s.model.reason}` : ''}`,
-      `Items placed today: ${s.today.placed}`,
-      `Acted on today: ${s.today.did || 0}`,
-      `Would have acted on today (Trial mode or not allowed): ${s.today.would}`,
-      `Time per item (median of the last 50): ${s.medianMs === null ? 'none yet' : `${(s.medianMs / 1000).toFixed(1)} s`}`,
-      `Not judged yet: ${s.pending}; no usable answer: ${s.failed}; queue: ${s.queue}`,
-    ]
-    if (!s.collected) lines.push('Waiting for Inbox in this project: nothing is read until Inbox asks.')
-    const box = $('counters')
-    box.textContent = ''
-    for (const l of lines) {
-      const div = document.createElement('div')
-      div.textContent = l
-      box.appendChild(div)
-    }
+    const trial = !!state.policy.trial
+    $('trial').checked = trial
+    $('hero').classList.toggle('live', !trial)
+    $('trialHelp').textContent = P.trialHelp(trial)
+    const h = P.heroStatus(state.status, state.describe)
+    $('heroStatus').textContent = h.text
+    $('heroDot').className = `state-dot ${h.dot}`
+    const t = P.heroToday(state.status)
+    $('heroToday').textContent = t.text
+    $('heroWaiting').hidden = !t.waiting
   }
 
   // The saved instructions changed elsewhere: an untouched level shows the new text, an edited one keeps the person's
@@ -166,7 +164,6 @@
   function renderPolicy() {
     const p = state.policy
     $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
-    $('trial').checked = p.trial
     rebuild('sources', p.sources, () => renderSources(p))
     renderPlaybooks()
     rebuild('log', [state.recent, state.done], renderLog)
@@ -193,7 +190,7 @@
       cb.type = 'checkbox'
       cb.checked = s.act
       cb.dataset.focus = `act:${s.pluginId}`
-      cb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { act: cb.checked } } } }))
+      cb.addEventListener('change', () => policy('policyResult', { sources: { [s.pluginId]: { act: cb.checked } } }))
       act.append(cb, ' Act on its items')
       const ses = document.createElement('label')
       ses.className = 'line'
@@ -201,7 +198,7 @@
       sb.type = 'checkbox'
       sb.checked = s.sessions
       sb.dataset.focus = `ses:${s.pluginId}`
-      sb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { sessions: sb.checked } } } }))
+      sb.addEventListener('change', () => policy('policyResult', { sources: { [s.pluginId]: { sessions: sb.checked } } }))
       ses.append(sb, ' Start Autopilot sessions')
       row.append(act, ses)
       box.appendChild(row)
@@ -271,7 +268,7 @@
       }
       sel.value = r.mode || 'investigate'
       sel.dataset.focus = `pb:${r.name}`
-      sel.addEventListener('change', () => send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } }))
+      sel.addEventListener('change', () => policy('policyResult', { playbooks: { [r.name]: { mode: sel.value } } }))
       row.appendChild(sel)
       box.appendChild(row)
     }
@@ -311,6 +308,12 @@
     }
   }
 
+  // A policy change: the same savePolicy message as before; `target` is where its error will show.
+  function policy(target, patch) {
+    policyTarget = target
+    send({ op: 'savePolicy', patch })
+  }
+
   function config() {
     return { provider: radio('provider'), claudeModel: $('claudeModel').value, claudeEffort: $('claudeEffort').value, url: $('url').value.trim(), model: $('model').value.trim(), firstRun: $('firstRun').value }
   }
@@ -319,11 +322,15 @@
     if (!m || typeof m !== 'object') return
     // An error goes beside the control that asked (logic.js errorTarget) and stays until that control's next answer;
     // the 10 s poll clears only the top box, which holds the poll's own failures.
-    const target = P.errorTarget(m.op)
-    if (m.error && target !== 'testResult') say(target, target === 'error' || target === 'policyResult' ? String(m.error) : `Failed: ${String(m.error)}`, true)
-    else if (!m.error && (target === 'error' || target === 'policyResult' || target === 'modelResult')) say(target, '')
+    const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
+    const box = target === 'error' || target === 'policyResult' || target === 'trialResult'
+    if (m.error && target !== 'testResult') say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    else if (!m.error && (box || target === 'modelResult')) say(target, '')
     // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
-    if (m.op === 'savedPolicy' && m.error) built.sources = built.playbooks = null
+    if (m.op === 'savedPolicy' && m.error) {
+      built.sources = built.playbooks = null
+      if (state) renderStatus()
+    }
     if (m.op === 'saved' && m.error) {
       ownSave = false
       modelAsk = null
@@ -351,7 +358,7 @@
     if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
     if (m.op === 'openCase' && !m.error) say('corrResult', '')
     if (m.op === 'test') {
-      say('testResult', P.testText(m), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
+      say('testResult', P.testText(m, state && state.instructions && state.instructions.groupNames), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
       $('test').disabled = false
     }
     if (m.op === 'savedIns' && m.result) {
@@ -386,7 +393,7 @@
       renderIns()
     })
   }
-  $('trial').addEventListener('change', () => send({ op: 'savePolicy', patch: { trial: $('trial').checked } }))
+  $('trial').addEventListener('change', () => policy('trialResult', { trial: $('trial').checked }))
   $('save').addEventListener('click', () => {
     ownSave = true
     modelAsk = 'save'

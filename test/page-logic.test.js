@@ -136,3 +136,19 @@ test('corrSummary and caseHelp: the Saved corrections card', () => {
   assert.equal(P.caseHelp({ source: 'Jira', expected: 'filed', expectedName: 'Filed', file: true, not: [] }, 'filed'), 'Jira · should be Filed')
   assert.equal(P.caseHelp({ source: 'Jira', expected: 'fyi', file: true, not: [] }, 'filed'), 'Jira · should be fyi, filed')
 })
+
+test('the page: every id index.js reaches is in index.html; logic.js loads first; no markup sink', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const dir = path.join(__dirname, '..', 'settings')
+  const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8')
+  const js = fs.readFileSync(path.join(dir, 'index.js'), 'utf8')
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((x) => x[1]))
+  // A missing id throws inside onMessage, which can leave the page on "Loading…" for good.
+  const used = new Set([...js.matchAll(/\$\('([^']+)'\)/g)].map((x) => x[1]))
+  for (const op of ['state', 'saved', 'savedPolicy', 'test', 'recheck', 'openCase', 'savedIns']) used.add(P.errorTarget(op))
+  for (const m of js.matchAll(/(?:say|policy)\('([A-Za-z]+)'/g)) used.add(m[1])
+  for (const id of used) assert.ok(ids.has(id), `#${id} is in index.html`)
+  assert.deepEqual([...html.matchAll(/<script src="([^"]+)"/g)].map((x) => x[1]), ['/__sdk/panel.js', 'logic.js', 'index.js'])
+  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
+})
