@@ -24,6 +24,8 @@ const { meets } = require('./cases')
 const { realClock, why } = require('./util')
 
 const LAST_KEY = 'evalLast'
+/** Model failure kinds where the model was not reached (an outage keeps the last result). */
+const OUTAGE = new Set(['down', 'timeout', 'refused'])
 // The newest result of 3 runs: what "changed" compares with. A Save's 1-run result replaces evalLast, never this.
 const LAST3_KEY = 'evalLast3'
 const DRAFT_KEY = 'evalDraft' // a run against a draft text (Improve with Claude): never the instructions' own result
@@ -69,7 +71,9 @@ function createEval(deps) {
     const { user, offer } = userFor(c, eff)
     const sent = { groups: eff.groups.map((g) => g.id), special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
     const res = await deps.model.judge({ system: systemOf(eff.text), user: user.text, schema: schemaOf(sent) })
-    if (!res.ok) return { error: res.kind }
+    // Only a model that was not reached (down, timed out, not set up, or Claude saying it cannot answer now) is an
+    // outage; an answer that came back unusable (cut at the token limit, empty, not JSON, an HTTP error) is the case's.
+    if (!res.ok) return { error: res.kind, outage: OUTAGE.has(res.kind) || res.unavailable === true }
     const checked = checkAnswer(res.json, sent)
     if (!checked.ok) return { error: 'unusable' }
     return meets(c, checked.answer, eff.special)
@@ -104,11 +108,11 @@ function createEval(deps) {
         try {
           r = await judgeOnce(c, eff)
         } catch (e) {
-          r = { error: why(e) }
+          r = { error: why(e), outage: true }
         }
         if (r.error) {
           err++
-          if (r.error !== 'unusable') outages++
+          if (r.outage) outages++
         } else if (r.ok) pass++
       }
       if (err === job.runs) {
