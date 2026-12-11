@@ -28,18 +28,50 @@
   }
 
   /**
-   * The line that says where item text goes, for the provider selected on screen (before this it followed the saved
-   * config: with Claude picked and not saved yet it still said the items stay here). Claude is always Anthropic. For
-   * Other the backend's `describe().sendsTo` (null for a loopback host) holds only while the saved provider is Other
-   * and the URL field is still the saved one; otherwise the page cannot know until the person saves. "Computer", not
-   * "Mac": the plugin runs on any platform.
+   * The server's base URL and whether its host is this computer: the same rules as the host's model.js `baseUrl` and
+   * `isLoopback` (a page test runs both on the same inputs), so the line below says what Save or Test will do. Those
+   * make the URL live at once: queued items and the instructions go to that host right away, so the page must say
+   * where before the click, not after it (security review S4, D10, D22).
    */
-  function sendsToText({ selected, saved, describe, url }) {
+  function baseUrl(raw) {
+    if (typeof raw !== 'string') return null
+    let u
+    try {
+      u = new URL(raw.trim())
+    } catch {
+      return null
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    if (u.username || u.password) return null
+    let p = u.pathname.replace(/\/+$/, '')
+    if (p.endsWith('/chat/completions')) p = p.slice(0, -'/chat/completions'.length)
+    return `${u.protocol}//${u.host}${p}`
+  }
+  function isLoopback(host) {
+    const x = String(host).toLowerCase().replace(/^\[|\]$/g, '')
+    if (x === 'localhost' || x === '::1' || x === '0:0:0:0:0:0:0:1') return true
+    const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(x)
+    return !!m && m.slice(1).every((n) => Number(n) <= 255)
+  }
+  /** Where item text goes for the host `describe().sendsTo` would name for this URL: null for this computer. */
+  function sendsToHost(url) {
+    const base = baseUrl(url)
+    if (!base) return undefined
+    const u = new URL(base)
+    return isLoopback(u.hostname) ? null : u.host
+  }
+
+  /**
+   * The "Where your items go" line, for the provider selected and the URL as typed, worked out on the page as the
+   * person types: Claude is Anthropic; for Other the URL's host, or this computer for a loopback one. A URL the host
+   * would not take says so instead. "Computer", not "Mac": the plugin runs on any platform.
+   */
+  function sendsToText({ selected, url }) {
     if (selected === 'claude') return 'Your items are sent to Anthropic.'
     if (selected !== 'other') return ''
-    const current = saved && saved.provider === 'other' && typeof url === 'string' && url.trim() === saved.url
-    if (!current) return 'Save to see where your items go.'
-    return describe && describe.sendsTo ? `Your items are sent to ${describe.sendsTo}.` : 'Your items stay on this computer.'
+    const host = sendsToHost(url)
+    if (host === undefined) return 'Enter the server URL, starting with http:// or https://, to see where your items go.'
+    return host ? `Your items are sent to ${host}.` : 'Your items stay on this computer.'
   }
 
   /**
@@ -224,7 +256,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, testText, sendsToText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
