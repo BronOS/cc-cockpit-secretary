@@ -22,15 +22,42 @@ test('testText: an error reply says so (Test is re-enabled for every reply)', ()
   assert.equal(P.testText({ test: { health: { state: 'ready' }, judge: { ok: false, why: 'not JSON' } } }), 'Reachable, but the answer was not usable (not JSON).')
 })
 
-test('sendsToText: follows the provider on screen, and the backend\'s answer only for the saved Other URL', () => {
-  const saved = { provider: 'other', url: 'http://127.0.0.1:8000/v1' }
-  assert.equal(P.sendsToText({ selected: 'claude', saved, describe: { sendsTo: null }, url: saved.url }), 'Your items are sent to Anthropic.')
-  assert.equal(P.sendsToText({ selected: 'other', saved, describe: { sendsTo: null }, url: ' http://127.0.0.1:8000/v1 ' }), 'Your items stay on this computer.')
-  assert.equal(P.sendsToText({ selected: 'other', saved: { provider: 'other', url: 'https://openrouter.ai/api/v1' }, describe: { sendsTo: 'openrouter.ai' }, url: 'https://openrouter.ai/api/v1' }), 'Your items are sent to openrouter.ai.')
-  // A URL typed but not saved, or Other picked while Claude is saved: the page cannot know yet.
-  assert.equal(P.sendsToText({ selected: 'other', saved, describe: { sendsTo: null }, url: 'https://api.openai.com/v1' }), 'Save to see where your items go.')
-  assert.equal(P.sendsToText({ selected: 'other', saved: { provider: 'claude', url: saved.url }, describe: { sendsTo: 'Anthropic' }, url: saved.url }), 'Save to see where your items go.')
-  assert.equal(P.sendsToText({ selected: undefined, saved, describe: {}, url: '' }), '')
+test('sendsToText: worked out from the URL as typed, before any Save or Test makes it live', () => {
+  assert.equal(P.sendsToText({ selected: 'claude', url: 'http://127.0.0.1:8000/v1' }), 'Your items are sent to Anthropic.')
+  assert.equal(P.sendsToText({ selected: 'other', url: ' http://127.0.0.1:8000/v1 ' }), 'Your items stay on this computer.')
+  assert.equal(P.sendsToText({ selected: 'other', url: 'http://localhost:11434/v1' }), 'Your items stay on this computer.')
+  assert.equal(P.sendsToText({ selected: 'other', url: 'http://[::1]:8000/v1' }), 'Your items stay on this computer.')
+  // A URL typed and not saved: named at once (it used to say "Save to see where your items go").
+  assert.equal(P.sendsToText({ selected: 'other', url: 'https://openrouter.ai/api/v1' }), 'Your items are sent to openrouter.ai.')
+  assert.equal(P.sendsToText({ selected: 'other', url: 'http://10.0.0.5:8000/v1' }), 'Your items are sent to 10.0.0.5:8000.')
+  assert.equal(P.sendsToText({ selected: 'other', url: 'http://127.0.0.1.evil.com/v1' }), 'Your items are sent to 127.0.0.1.evil.com.')
+  assert.match(P.sendsToText({ selected: 'other', url: 'ftp://x' }), /^Enter the server URL/)
+  assert.match(P.sendsToText({ selected: 'other', url: '' }), /^Enter the server URL/)
+  assert.equal(P.sendsToText({ selected: undefined, url: '' }), '')
+})
+
+test('sendsToHost names the host the backend\'s describe() names, for the same URL', () => {
+  // The page's copy of baseUrl / isLoopback must not drift from the host's: run the real describe() on each URL.
+  const { createModel } = require('../dist/lib/model.js')
+  const urls = ['http://127.0.0.1:8000/v1', 'http://127.255.255.255/v1', 'http://128.0.0.1/v1', 'http://localhost/v1', 'http://LOCALHOST:1/v1',
+    'http://[::1]:8000/v1', 'http://[0:0:0:0:0:0:0:1]/v1', 'https://openrouter.ai/api/v1/chat/completions', 'http://10.0.0.5:8000/v1',
+    'http://127.0.0.1.evil.com/v1', 'http://user:pw@127.0.0.1/v1', 'http://0.0.0.0/v1', 'https://api.openai.com/v1/', 'http://127.1/v1']
+  for (const url of urls) {
+    const conf = { provider: 'other', url, model: 'm' }
+    let m
+    try {
+      m = createModel(() => conf, {})
+    } catch {
+      m = null
+    }
+    const page = P.sendsToHost(url)
+    const mine = P.baseUrl(url) ? (P.isLoopback(new URL(P.baseUrl(url)).hostname) ? null : new URL(P.baseUrl(url)).host) : undefined
+    assert.equal(page, mine, url)
+    if (m && typeof m.describe === 'function' && page !== undefined) assert.equal(page, m.describe().sendsTo, url)
+  }
+  const M = require('../dist/lib/model.js')
+  for (const url of urls) assert.equal(P.baseUrl(url), M.baseUrl(url), `baseUrl ${url}`)
+  for (const host of ['localhost', '::1', '[::1]', '127.0.0.1', '127.256.0.1', '127.1', '0:0:0:0:0:0:0:1', 'example.com']) assert.equal(P.isLoopback(host), M.isLoopback(host), `isLoopback ${host}`)
 })
 
 test('errorTarget: each op\'s error beside its control, the poll\'s at the top', () => {

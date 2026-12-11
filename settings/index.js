@@ -50,7 +50,7 @@
   // Where item text goes, for the provider and URL as they are on screen now (logic.js sendsToText).
   function showSendsTo() {
     if (!state) return
-    $('sendsTo').textContent = P.sendsToText({ selected: radio('provider'), saved: state.config, describe: state.describe, url: $('url').value })
+    $('sendsTo').textContent = P.sendsToText({ selected: radio('provider'), url: $('url').value })
   }
 
   // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
