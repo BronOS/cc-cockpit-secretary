@@ -40,6 +40,8 @@ const { contentOf } = require('./content')
 const { dayOf, keyOf, oneLine, own, realClock, why, withTimeout } = require('./util')
 
 const DAILY_SESSIONS = 20
+/** How often a row drawn from a cached verdict may read the item's claim again. */
+const LOOK_MS = 30000
 const CALL_MS = 10000
 const CONTENT_MS = 20000
 const LIMIT_TEXT = 'Secretary started its 20th Autopilot session today, the daily limit: no more start until tomorrow. Sorting and the other actions go on.'
@@ -70,7 +72,7 @@ function createSessions(deps) {
 
   if (!available) {
     const off = async () => ({ ok: false, note: null })
-    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), dispose: () => Promise.resolve() }
+    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), seen() {}, noteOf: () => null, dispose: () => Promise.resolve() }
   }
 
   // Each claim call has the call limit, so a main that stops answering fails the claim (closed: no tab) and never
@@ -95,6 +97,14 @@ function createSessions(deps) {
   const waiting = new Map()
   /** key → the rev an update was last decided for (one log line per new rev, not one per feed change). */
   const decided = new Map()
+  /**
+   * A verdict this window got from the shared cache only places (the window that judged the rev first acts), so its
+   * playbook pick never reaches `start`. `seen` looks at the item's claim instead: key → { rev, note } while another
+   * window runs it (the row's note), and key → { rev, at } of the last look (a row drawn often reads the claim at most
+   * every LOOK_MS).
+   */
+  const elsewhere = new Map()
+  const looked = new Map()
 
   const settings = () => deps.settings() || {}
   const project = () => settings().project || {}
@@ -115,6 +125,41 @@ function createSessions(deps) {
       warn('log')(e)
     }
   }
+  /** Draw the item's row again (its notes changed here, outside a verdict). */
+  const row = (source, itemId) => {
+    try {
+      if (typeof deps.onRow === 'function') deps.onRow(keyOf(source, itemId))
+    } catch (e) {
+      warn('row')(e)
+    }
+  }
+
+  /** `seen`'s look, in the queue: the item's claim held by another window is logged once per rev and noted. */
+  async function observe(source, item, name) {
+    const k = keyOf(source, item.id)
+    if (disposed || runs.runOf(source, item.id) || runs.isQueued(source, item.id)) return
+    let o
+    try {
+      o = await claims.holder(source, item.id)
+    } catch (e) {
+      warn('claim')(e)
+      return
+    }
+    const had = elsewhere.get(k)
+    if (!o) {
+      if (had) {
+        elsewhere.delete(k)
+        row(source, item.id)
+      }
+      return
+    }
+    if (had && had.rev === item.rev) return
+    elsewhere.set(k, { rev: item.rev, note: 'running in another window' })
+    const who = ` (${oneLine(o.project, 200)}, ${oneLine(o.rule, 80) || 'a playbook'}, since ${utc(o.at)})`
+    await writeLog({ ...entryOf(source, item.id, name, item.title), step: 'claim', skip: `running in another window${who}: not opened here, not queued` })
+    row(source, item.id)
+  }
+
   const entryOf = (source, itemId, name, title = '') => ({ at: now(), source, id: itemId, playbook: name, title: oneLine(title, 200) })
 
   /**
@@ -585,6 +630,24 @@ function createSessions(deps) {
         .catch(warn('feed'))
     },
     onSessions,
+    /**
+     * A playbook pick in a verdict this window got from the shared cache (`actor.preview`): never a start here, only a
+     * look at whether another window runs it. At most one look per item and rev every LOOK_MS; not awaited.
+     */
+    seen({ source, item, name }) {
+      if (disposed || !item || typeof item.id !== 'string') return
+      const k = keyOf(source, item.id)
+      const t = now()
+      const last = looked.get(k)
+      if (last && last.rev === item.rev && t - last.at < LOOK_MS) return
+      looked.set(k, { rev: item.rev, at: t })
+      void ready.then(() => enqueue(() => observe(source, item, name))).catch(warn('seen'))
+    },
+    /** The row's note for an item another window runs at this rev, or null. */
+    noteOf(source, itemId, rev) {
+      const e = elsewhere.get(keyOf(source, itemId))
+      return e && e.rev === rev ? e.note : null
+    },
     /** The minute pass: the runs (a tab that never showed), the queue, deliveries, the claims' belt and refresh. */
     async tick(scheduled = false) {
       await ready
@@ -597,6 +660,11 @@ function createSessions(deps) {
         await settleClaims()
         if (scheduled) await claimsPass()
         await limits.prune(now()).catch(warn('limits'))
+        // The looks of items no row has drawn for a while (gone from the feed, or a new rev judged here).
+        for (const [k, l] of looked) if (now() - l.at >= LOOK_MS * 20) {
+          looked.delete(k)
+          elsewhere.delete(k)
+        }
       }).catch(warn('tick'))
     },
     /**
