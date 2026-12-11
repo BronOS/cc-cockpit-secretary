@@ -138,3 +138,19 @@ test('Improve with Claude: one unselected Claude tab on the saved case; Re-check
   assert.equal(page.posted[2].error, 'no such saved correction')
   await turns(10)
 })
+
+test('the watch asks Jira nothing before Inbox collects this window', T, async () => {
+  const { fakeJira } = require('./c-helpers')
+  const clock = fakeClock()
+  const jira = fakeJira({ 'CP-5': {} })
+  const src = fakeSource('mail', [item('m1', 'r1', clock.now() - MIN, { title: 'About CP-5' })])
+  const w = makeWindow({ clock, sources: [src], server: fakeServer(), used: { jira } })
+  await w.sec.ready
+  await w.sec.watch.tick()
+  assert.equal(jira.calls.length, 0)
+  await w.collect()
+  await clock.advance(3000)
+  const before = jira.calls.length
+  await w.sec.watch.tick()
+  assert.ok(jira.calls.slice(before).includes('issue:CP-5'))
+})
