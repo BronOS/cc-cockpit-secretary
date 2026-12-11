@@ -259,14 +259,17 @@ function createSessions(deps) {
 
   /**
    * Whether the person answered last: the newest part of the item's full text (a forwarded part belongs to the
-   * message before it) is marked `self` by its source. false for a source with no full text (nothing says so); null
-   * when the full text cannot be read (an error, a timeout, another rev): the caller refuses.
+   * message before it) is marked `self` by its source. 'unshared' for a source with no full text and null when the
+   * full text cannot be read (an error, a timeout, another rev): the caller refuses either way (only false starts or
+   * delivers).
    */
   async function answeredLast(source, item) {
     const s = deps.sources()
     const view = s ? s.get(source) : null
     const handle = s ? s.handle(source) : null
-    if (!view || !view.features.has('content') || !handle || typeof handle.content !== 'function') return false
+    // No full text to read (the source does not share it, or has no content call): who answered last cannot be seen,
+    // so the caller refuses as for an unreadable text (fail closed); 'unshared' only words the log line.
+    if (!view || !view.features.has('content') || !handle || typeof handle.content !== 'function') return 'unshared'
     let raw
     try {
       raw = await withTimeout(handle.content(item.id), CONTENT_MS, `${source} content`, clock)
@@ -277,6 +280,12 @@ function createSessions(deps) {
     if (!c.ok) return null
     const parts = c.parts.filter((p) => !p.forwarded)
     return parts.length > 0 && parts[parts.length - 1].self === true
+  }
+
+  /** Why the own-reply check could not answer, for the log: 'unshared' (no full text from the source) or null. */
+  function unreadText(last) {
+    if (last === 'unshared') return "the source does not share its items' full text, so who answered last cannot be seen"
+    return "the item's full text could not be read to see who answered last"
   }
 
   // ---- a session's start ----
@@ -355,7 +364,7 @@ function createSessions(deps) {
     const last = await answeredLast(source, item)
     if (last !== false) {
       await dequeue(source, item.id)
-      return last ? refuse('reply', 'you answered last: no session', 'you answered last') : refuse('reply', "the item's full text could not be read to see who answered last: not opened", 'not run')
+      return last === true ? refuse('reply', 'you answered last: no session', 'you answered last') : refuse('reply', `${unreadText(last)}: not opened`, 'not run')
     }
     // The app-wide claim before the cap: a window that loses neither opens nor queues the item, so two windows never
     // both hold it, and a queued item already owns it when its slot frees (it opens under the run id it was queued
@@ -479,7 +488,7 @@ function createSessions(deps) {
       if (had) runs.dropPending(source, item.id)
       const also = had ? `; the pending update (rev ${revText(had.item.rev)}) dropped too` : ''
       if (last === true) return skip(`your reply: not delivered${also}`)
-      return skip(`${where}: nothing sent (the item's full text could not be read to see who answered last)${also}`)
+      return skip(`${where}: nothing sent (${unreadText(last)})${also}`)
     }
     const replaced = runs.setPending(source, item.id, item)
     await writeLog({ ...base, step: 'update', note: `updated (rev ${revText(item.rev)}): pending for ${rec ? `tab ${rec.tabId}` : 'its tab (opening)'}, sent when Claude waits for input${replaced !== null ? `; replaces rev ${revText(replaced)}` : ''}` })
@@ -554,7 +563,7 @@ function createSessions(deps) {
       // reply can show in the content before the feed's next rev), and a rev the source moved past reads as null.
       const last = await answeredLast(pd.source, it)
       if (last !== false) {
-        await drop(`update rev ${revText(it.rev)} dropped: ${last === true ? 'you answered after it' : "the item's full text could not be read to see who answered last"}`)
+        await drop(`update rev ${revText(it.rev)} dropped: ${last === true ? 'you answered after it' : unreadText(last)}`)
         continue
       }
       let body

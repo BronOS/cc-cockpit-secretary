@@ -42,7 +42,8 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   - Trial mode is off.
   - The source's **Start Autopilot sessions** is on.
   - **Start Autopilot sessions here** is on in this project (This Project › Secretary).
-  - The item is news, and you did not answer it last.
+  - The item is news, and you did not answer it last. That is read from the source's full text, so a source that does
+    not share it (its "Let other plugins read full items" setting) starts nothing, and its open tabs get no updates.
   - The limits allow it: 20 sessions a day across all projects, the playbook's perDay and cooldown, and 10 an hour.
 - **Mode**: each playbook has one on the page's Playbooks card. **Investigate** (the default) reads and reports; **Act**
   may also do what the playbook lists under `## Allowed actions`.
@@ -53,8 +54,8 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   time }`, `key` the run id and `rule` the playbook's name. Never for a refused or queued start.
 - **When the item changes**, the tab gets the new version once Claude waits for input, at most 5 times. Nothing is
   pasted once you answered the item yourself: the check runs when the change comes and again just before the paste,
-  and a newer change you answered drops the older one still waiting. Typing in the
-  tab stops that for good, and so does the session's `ccc secretary stop <run>`, which works only from its own tab.
+  and a newer change you answered drops the older one still waiting. Typing in the tab stops that for good, and so
+  does the session's `ccc secretary stop <run>`, which works only from its own tab.
 - **A session tab cannot change the instructions**: `instructions set` and `revert` are refused there, and so are
   `case` and `eval`. While a session tab is opening (its id is not known yet), every Claude tab is refused for that
   moment and told to try again. This is a speed bump, not a boundary: a session tab can still run `ccc` without its

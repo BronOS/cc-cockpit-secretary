@@ -836,6 +836,24 @@ test('the full text unreadable: no session, logged', OPTS, async () => {
   await u.done()
 })
 
+test('a source that shares no full text: no session and no update (who answered last cannot be seen)', OPTS, async () => {
+  const t = await setup()
+  t.feed.noContent = true
+  await t.push([down('a')])
+  assert.deepEqual(t.answers, [{ ok: false, note: 'not run' }])
+  assert.equal(t.sess.opened.length, 0)
+  assert.deepEqual([t.log()[0].step, t.log()[0].skip], ['reply', "the source does not share its items' full text, so who answered last cannot be seen: not opened"])
+  assert.deepEqual(claimKeys(t.appStorage), [])
+  await t.done()
+  // The source stops sharing while a tab is open: nothing more goes in.
+  const u = await running()
+  u.feed.noContent = true
+  await u.push([down('b')])
+  assert.equal(u.log()[0].skip, "updated (rev b), tab tab-1 open: nothing sent (the source does not share its items' full text, so who answered last cannot be seen)")
+  assert.equal(rec(u).pending, null)
+  await u.done()
+})
+
 test('a notice on every start, none for a queued item until it opens', OPTS, async () => {
   const t = await setup({ settings: { maxRunning: 2 } })
   await t.push(downs(3))

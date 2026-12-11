@@ -195,7 +195,7 @@ async function sessionsSetup(o = {}) {
   for (const x of o.sessions || []) sess.list.push(x)
   const feed = { items: o.items || [], parts: {}, contentError: null }
   const sources = {
-    get: (pid) => (pid === SRC ? { pluginId: SRC, features: new Set(['content']), items: feed.items.map((i) => ({ ...i })) } : null),
+    get: (pid) => (pid === SRC ? { pluginId: SRC, features: new Set(feed.noContent ? [] : ['content']), items: feed.items.map((i) => ({ ...i })) } : null),
     handle: (pid) =>
       pid === SRC
         ? {
