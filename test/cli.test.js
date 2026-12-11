@@ -3,7 +3,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const T = { timeout: 5000 }
 const { afterEach } = require('node:test')
-const { makeWindow, fakeSource, fakeClock, fakeAppStorage, fakeServer, item, until, cleanup } = require('./helpers')
+const { makeWindow, fakeSource, fakeClock, fakeAppStorage, fakeServer, item, chatAnswer, verdict, until, cleanup } = require('./helpers')
 
 afterEach(cleanup)
 
@@ -68,7 +68,7 @@ test('why and log', T, async () => {
   assert.equal((await w.run(['why', 'mail:zz'])).code, 1)
   assert.equal((await w.run(['why', 'nocolon'])).code, 1)
   await clock.advance(3000)
-  assert.match((await w.run(['log'])).stdout, /Title a .*→ today/)
+  assert.match((await w.run(['log'])).stdout, /Title a .*→ Today/)
   assert.equal((await w.run(['log', '0'])).code, 1)
   assert.match((await w.run(['help'])).stdout, /instructions set/)
   assert.equal((await w.run(['bogus'])).code, 1)
@@ -132,4 +132,21 @@ test('the log keeps the time the model judged an item, also for a verdict anothe
   const log = await b.sec.store.readLog()
   assert.ok(log.length >= 1)
   assert.ok(log.every((e) => e.at === judgedAt), 'not the hour later b showed it')
+})
+
+test('the log and Recent decisions name groups as written and actions in words', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'fyi', keep: 'fyi', actions: ['markRead'] }))
+  const w = makeWindow({ clock, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 60000)])] })
+  await w.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  const out = (await w.run(['log'])).stdout
+  assert.match(out, /→ FYI {2}would: mark read/)
+  assert.doesNotMatch(out, /markRead|→ fyi/)
+  assert.equal((await w.sec.store.readLog())[0].group, 'fyi', 'the stored log keeps the id')
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'state' })
+  await until(() => page.posted.length === 1, 'state')
+  assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.would]), [['FYI', ['mark read']]])
 })
