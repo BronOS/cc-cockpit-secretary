@@ -15,12 +15,8 @@ const { isObj } = require('./util')
 
 const MAX_LINES = 6
 
-/** An action id in words, for "not …": `markRead` → "mark read", `autopilot:deploy` → "start deploy", `file` → "file". */
-const actionWords = (id) => {
-  const s = String(id)
-  if (s.startsWith('autopilot:')) return `start ${s.slice(10)}`
-  return s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
-}
+/** An action id in words, for "not …" (names.js). */
+const { actionWords } = require('./names')
 
 /** `deps`: `store`, `ledger`, `memory(source, id)` → `{ rev, kind, at }` or null, `app` (ctx.appStorage). */
 function createHistory(deps) {

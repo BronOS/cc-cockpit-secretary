@@ -217,13 +217,13 @@
         li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → Autopilot session ${r.playbook}: ${r.note}`)
         continue
       }
-      const what = [...r.would.map((a) => `would ${a}`), ...r.refused].join(', ')
-      li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → ${r.group}: ${what}`)
+      const what = [...(r.wouldLabels || r.would).map((a) => `would ${String(a).toLowerCase()}`), ...r.refused].join(', ')
+      li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → ${r.groupName || r.group}: ${what}`)
     }
     const done = $('done')
     done.textContent = ''
     if (!state.done.length) li(done, 'Nothing done yet.')
-    for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.action}${r.undone ? ' (undone)' : ''}`)
+    for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.actionLabel || r.action}${r.undone ? ' (undone)' : ''}`)
   }
 
   // A mode per playbook, into the policy through the same handler as the switches; Investigate until the person picks

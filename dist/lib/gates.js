@@ -25,9 +25,9 @@ const NOTES_MAX = 3
 const fit = (s) => (s.length <= NOTE_MAX ? s : `${s.slice(0, NOTE_MAX - 1)}…`)
 const lower = (label) => String(label || '').replace(/\s+/g, ' ').trim().toLowerCase()
 
-/** "would mark read", "would file", "would start night-incident". */
+/** "would mark read", "would file to Filed" (`action.to`: the special group's name), "would start night-incident". */
 function wouldNote(action) {
-  if (action.id === 'file') return 'would file'
+  if (action.id === 'file') return action.to ? fit(`would file to ${action.to}`) : 'would file'
   if (isPlaybookAction(action.id)) return fit(`would start ${action.id.slice(AUTOPILOT.length)}`)
   return fit(`would ${lower(action.label || action.id)}`)
 }

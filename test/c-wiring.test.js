@@ -56,7 +56,7 @@ test('Wrong? saves a case; a Save re-checks every case once and the result reads
   await until(() => card.posted.length === 1, 'state')
   const c = card.posted[0].state.corrections
   assert.deepEqual({ count: c.count, right: c.last.right, counted: c.last.counted, wrong: c.last.wrong, turns: c.turns }, { count: 3, right: 2, counted: 3, wrong: 1, turns: null })
-  assert.deepEqual(c.wrong.map((r) => [r.title, r.expected]), [['Title c', 'today']])
+  assert.deepEqual(c.wrong.map((r) => [r.title, r.expected, r.expectedName, r.not, r.notLabels]), [['Title c', 'today', 'Today', [], []]])
 })
 
 test('a case whose item cannot be read is partial, replayed and listed', T, async () => {

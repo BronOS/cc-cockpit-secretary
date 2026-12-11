@@ -36,6 +36,7 @@ const { createCases } = require('./cases')
 const { createEval } = require('./eval')
 const { createImprove } = require('./improve')
 const { jiraKeysOf } = require('./engine')
+const { namedEntry, groupNames, actionLabel } = require('./names')
 const { isObj, own, realClock, why, withTimeout } = require('./util')
 
 const fsp = require('node:fs/promises')
@@ -384,7 +385,8 @@ function start(ctx, opts = {}) {
 
   const status = async () => {
     const p = actor.policy()
-    return { provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
+    const requestsToday = await store.requestsToday().catch(() => null)
+    return { requestsToday, provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
   }
   /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
   const explainOf = (source, id) => {
@@ -411,7 +413,8 @@ function start(ctx, opts = {}) {
         status,
         instructions,
         explain: (source, id) => explainOf(source, id),
-        readLog: () => store.readLog(),
+        // Group names as the instructions write them and actions in words (the stored log keeps ids).
+        readLog: async () => (await store.readLog()).map((e) => namedEntry(e, effective)),
         policy: async () => policyView(),
         isRunTab,
         stop: (runId, tabId) => sessions.stop(runId, tabId),
@@ -440,6 +443,16 @@ function start(ctx, opts = {}) {
   }
   const evalStatus = async () => ({ cases: cases.count(), ...(await evals.status()) })
 
+  /**
+   * A Recent decisions row: `group` is the id of the group it shows in (the keep group while a filing waits), `would`
+   * the action ids; `groupName` and `wouldLabels` beside them for display (the name as written, "Mark read", "File").
+   */
+  function recentRow(e, groupName) {
+    const group = e.keep && e.group === effective.special ? e.keep : e.group
+    const would = e.would || []
+    return { at: e.at, title: e.title, group, groupName: groupName(group), would, wouldLabels: would.map(actionLabel), refused: (e.refused || []).map((r) => r.note), why: e.why }
+  }
+
   /** The Saved corrections card: counts, the last result and the run in progress; never a case's text. */
   async function correctionsView() {
     const s = await evalStatus()
@@ -456,7 +469,10 @@ function start(ctx, opts = {}) {
   /** One case on the card: its title and where it came from, for Open. */
   function caseRow(id) {
     const c = cases.read(id)
-    return c ? { id, title: typeof c.item.title === 'string' ? c.item.title.slice(0, 200) : '', source: c.source.label, expected: c.expected.group } : null
+    if (!c) return null
+    const name = groupNames(effective)
+    const not = c.expected.not || []
+    return { id, title: typeof c.item.title === 'string' ? c.item.title.slice(0, 200) : '', source: c.source.label, expected: c.expected.group, expectedName: name(c.expected.group), file: c.expected.file, not, notLabels: not.map(actionLabel) }
   }
   /** Open: the case's item at its source (the feed's own Open), when the item is still in this window's feeds. */
   async function openCase(id) {
@@ -513,17 +529,19 @@ function start(ctx, opts = {}) {
       const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
       const isStart = (e) => e.kind === 'session' && e.step === 'start'
+      const groupName = groupNames(effective)
       const recent = (await store.readLog()).filter((e) => isStart(e) || (e.would && e.would.length) || (e.refused && e.refused.length)).slice(-30).reverse()
       return {
         state: {
           policy: policyView(),
-          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : { at: e.at, title: e.title, group: e.keep && e.group === effective.special ? e.keep : e.group, would: e.would || [], refused: (e.refused || []).map((r) => r.note), why: e.why })),
-          done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, undone: r.undone !== undefined })),
+          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : recentRow(e, groupName))),
+          // Ids for the page's logic, with the group's name as written and each action's label beside them for display.
+          done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, actionLabel: actionLabel(r.action), undone: r.undone !== undefined })),
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
           describe: model.describe(),
-          instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id) },
+          instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
           status: engine.status(),
           playbooks: await playbooksView(),

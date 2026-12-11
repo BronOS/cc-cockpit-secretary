@@ -68,7 +68,7 @@ test('the night chat: one tab with the fixed frame and the fenced item, a notice
   await w.idle()
   const log = await w.run(['log', '5'])
   assert.match(log.stdout, /session night-incident: started in tab tab-1 \(run r[0-9a-f]{12}, investigate\)/)
-  assert.match(log.stdout, /did: autopilot:night-incident/)
+  assert.match(log.stdout, /did: start night-incident/)
 })
 
 test('Trial on: no tab, the row says would start', T, async () => {

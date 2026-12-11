@@ -29,18 +29,19 @@ test('trial: a filed verdict shows its keep group, would-file and every picked a
   const clock = fakeClock()
   const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN, { actions: [{ id: 'markRead', label: 'Mark read' }, { id: 'flag', label: 'Flag' }] })])
   const server = fakeServer()
-  server.chat = () => chatAnswer(verdict({ group: 'filed', keep: 'fyi', actions: ['markRead', 'flag'] }))
+  server.chat = () => chatAnswer(verdict({ group: 'filed', keep: 'fyi', actions: ['markRead'] }))
   const w = makeWindow({ clock, sources: [src], server })
   await w.collect()
   await until(() => w.labels('mail', 'a').includes('sec:fyi'), 'a verdict')
-  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi', 'sec:would-file', 'sec:would-markRead', 'sec:would-flag'])
-  // The offer reached the schema; nothing was acted on (no act call exists on the fake source).
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi', 'sec:would-file', 'sec:would-markRead'])
+  // The offer reached the schema (markRead only: a source's other actions, Flag here, are never offered); nothing
+  // was acted on.
   const schema = server.chats[0].response_format.json_schema.schema
-  assert.deepEqual(schema.properties.actions.items.enum.sort(), ['flag', 'markRead'])
+  assert.deepEqual(schema.properties.actions.items.enum, ['markRead'])
   await clock.advance(3000)
   const log = await w.sec.store.readLog()
   assert.equal(log.length, 1)
-  assert.deepEqual(log[0].would, ['file', 'markRead', 'flag'])
+  assert.deepEqual(log[0].would, ['file', 'markRead'])
 })
 
 test('no snapshot() call: no content read and no model call', T, async () => {
@@ -333,4 +334,52 @@ test('the stale deadline holds from the first stale rev, however often the rev m
   }
   // 75 s after the first stale rev: pending, though the last rev is only 25 s old.
   assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
+})
+
+test('a cached verdict judged under the old offer: its Mark unread pick is neither shown nor logged', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const readItem = () => item('a', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }] })
+  const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [readItem()])] })
+  await a.collect()
+  await clock.advance(3000)
+  // Put an old-style verdict in the cache, as an earlier version stored it.
+  const rec = await a.sec.store.getItem('mail', 'a')
+  rec.verdicts[0].actions = ['markUnread']
+  await a.sec.store.putVerdict('mail', 'a', rec.verdicts[0])
+  const b = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [readItem()])] })
+  await b.collect()
+  await clock.advance(3000)
+  assert.equal(server.chats.length, 1, 'b took it from the cache')
+  assert.ok(!b.labels('mail', 'a').some((l) => /markUnread/.test(l)))
+  assert.ok((await b.sec.store.readLog()).every((e) => !(e.would || []).includes('markUnread')))
+})
+
+test('a fresh answer that picks an action not offered: dropped, no label, nothing logged as would', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'fyi', keep: 'fyi', actions: ['markUnread', 'flag'] }))
+  const w = makeWindow({ clock, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }, { id: 'flag', label: 'Flag' }] })])] })
+  await w.collect()
+  await until(() => w.labels('mail', 'a').includes('sec:fyi'), 'a verdict')
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi'])
+  await clock.advance(3000)
+  assert.deepEqual((await w.sec.store.readLog())[0].would, [])
+})
+
+test('a restart that takes its verdicts from the cache does not log them again', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const storage = fakeAppStorage()
+  const a = makeWindow({ clock, appStorage, server, storage, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  await a.collect()
+  await clock.advance(3000)
+  assert.equal((await a.sec.store.readLog()).length, 1)
+  const b = makeWindow({ clock, appStorage, server, storage, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  await b.collect()
+  await clock.advance(3000)
+  assert.equal(server.chats.length, 1)
+  assert.equal((await b.sec.store.readLog()).length, 1)
 })
