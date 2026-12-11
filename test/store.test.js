@@ -194,3 +194,55 @@ test('first counts per project; a record from before projects were told apart ke
   const rec = await s.getItem('mail', 'a')
   assert.deepEqual(Object.keys(rec.firstBy).sort(), ['0000000a', '0000000b'])
 })
+
+test('a project that took the rev from the cache: its re-judge under the same or new instructions is not first', T, async () => {
+  const app = fakeAppStorage()
+  const s = createStore(app, null, { clock: fakeClock() })
+  // P judges first; Q places P's verdict (same basis) and records its sight.
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b1'), null, { project: '0000000a' })).first, true)
+  assert.equal(await s.sight('mail', 'a', 'r1', '0000000b'), 1)
+  // An instructions edit: Q wins the claim and re-judges. Not news, so nothing acts.
+  const q = await s.putVerdict('mail', 'a', v('r1', 'b2'), null, { project: '0000000b' })
+  assert.equal(q.first, false)
+  // A record write that lost Q's firstBy entry (two projects writing the record at once) still cannot make it first.
+  const rec = app.map.get(itemKey('mail', 'a'))
+  delete rec.firstBy['0000000b']
+  app.map.set(itemKey('mail', 'a'), rec)
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b3'), null, { project: '0000000b' })).first, false)
+})
+
+test('a record that cannot be read: nothing written over it and nothing first; a failed sight counter is seen too', T, async () => {
+  const app = fakeAppStorage()
+  const s = createStore(app, null, { clock: fakeClock() })
+  await s.putVerdict('mail', 'a', v('r1', 'b1'), null, { project: '0000000a' })
+  const before = structuredClone(app.map.get(itemKey('mail', 'a')))
+  app.fail = (op, k) => op === 'get' && k.startsWith('i:')
+  assert.equal(await s.putVerdict('mail', 'a', v('r2', 'b1'), null, { project: '0000000a' }), null)
+  app.fail = null
+  assert.deepEqual(app.map.get(itemKey('mail', 'a')), before)
+  app.fail = (op, k) => op === 'increment' && k.startsWith('fb:')
+  const r = await s.putVerdict('mail', 'a', v('r3', 'b1'), null, { project: '0000000a' })
+  assert.equal(r.first, false)
+  assert.equal(await s.sight('mail', 'a', 'r3', '0000000a'), null)
+})
+
+test('prune keeps the record and ledger keys of an item still in a feed, and drops a gone item\'s sight keys with it', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const s = createStore(app, null, { clock })
+  for (const id of ['live', 'gone']) {
+    await s.putVerdict('mail', id, v('r1', 'b1'), null, { project: '0000000a' })
+    await s.addAx('mail', id, `${id}hash:markRead`)
+    app.map.set(`ax:${id}hash`, 1)
+  }
+  await s.sight('mail', 'gone', 'r1', '0000000b')
+  s.setLive(() => [['mail', 'live']])
+  await clock.advance(31 * 86400000)
+  await s.prune()
+  assert.ok(app.map.has(itemKey('mail', 'live')))
+  assert.ok(!app.map.has(itemKey('mail', 'gone')))
+  const keys = [...app.map.keys()]
+  assert.equal(keys.filter((k) => k.startsWith('ax:')).length, 1)
+  assert.equal(keys.filter((k) => k.startsWith('fb:')).length, 1, 'only the live item\'s sight')
+  assert.equal((await s.putVerdict('mail', 'live', v('r1', 'b2'), null, { project: '0000000a' })).first, false)
+})

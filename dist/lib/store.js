@@ -38,6 +38,11 @@ const CLAIM_STALE_MIN = 10
 const TEXT_FIELDS = ['summary', 'why', 'due']
 
 const itemKey = (source, id) => `i:${h(source, id)}`
+/**
+ * A project's sight of one rev of an item: an atomic counter (`increment`), so two windows or a lost record write can
+ * never both read "not seen". `fb:<item hash>:<rev hash>:<project>`; it goes with the item's `i:` record at prune.
+ */
+const sightKey = (source, id, rev, project) => `fb:${h(source, id)}:${h(rev).slice(0, 16)}:${project}`
 const senderKey = (address) => `s:${h(String(address).toLowerCase())}`
 const jiraKey = (key) => `k:${h(String(key).toUpperCase())}`
 const claimBase = (source, id, rev, basis) => `cl:${h(source, id, rev, basis)}:`
@@ -140,10 +145,34 @@ function createStore(app, project, opts = {}) {
    * `firstBy`: there any verdict of the rev counts, so nothing old acts. A model verdict never replaces the person's for the same rev: Wrong? holds
    * for its rev whatever the instructions say later.
    */
+  /**
+   * Record that `project` saw (source, id, rev) with a verdict: on a cache take, and inside `putVerdict`. Resolves
+   * the count after this sight (1: the first), or null when the store failed (a caller reads that as seen).
+   */
+  async function sight(source, id, rev, project) {
+    if (typeof project !== 'string' || !/^[0-9a-f]{8}$/.test(project) || typeof rev !== 'string') return null
+    try {
+      const n = await app.increment(sightKey(source, id, rev, project))
+      return typeof n === 'number' ? n : null
+    } catch (e) {
+      log.warn(`store: sight: ${why(e)}`)
+      return null
+    }
+  }
+
   async function putVerdict(source, id, v, still, extra = {}) {
     const key = itemKey(source, id)
     const now = clock.now()
-    const rec = (await getItem(source, id)) || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: now }
+    // A record that cannot be read is not written over (its verdicts and ledger list would go) and is never news:
+    // gates.js's rule, a key it cannot read is no action.
+    let stored
+    try {
+      stored = recordOf(await app.get(key), source, id)
+    } catch (e) {
+      log.warn(`store: get: ${why(e)}`)
+      return null
+    }
+    const rec = stored || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: now }
     if (still && !still()) return null
     const clean = verdictOf(v)
     if (!clean) return null
@@ -152,7 +181,11 @@ function createStore(app, project, opts = {}) {
     const firstBy = { ...(rec.firstBy || {}) }
     const legacy = Object.keys(firstBy).length === 0 && Object.keys(rec.firstAt).length > 0
     const mine = project ? firstBy[project] || {} : null
-    const first = project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined
+    // First only when both say so: the record (which knows revs judged before sight keys existed) and the project's
+    // atomic sight counter (which a cache take also bumps, and which a concurrent write of the record cannot lose).
+    const recordFirst = project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined
+    const seen = project ? await sight(source, id, clean.rev, project) : 1
+    const first = recordFirst && seen === 1
     if (project) {
       const m = { ...mine }
       if (m[clean.rev] === undefined) m[clean.rev] = clean.at || clock.now()
@@ -408,7 +441,15 @@ function createStore(app, project, opts = {}) {
         const keys = await app.keys()
         const now = clock.now()
         const minute = Math.floor(now / CLAIM_MS)
-        const groups = { i: [], s: [], k: [] }
+        const groups = { i: [], s: [], k: [], fb: [] }
+        // Items still in a feed of this window keep their record and ledger keys whatever their age: a re-judge of an
+        // unchanged item must still find that its rev was seen and what was done.
+        let live = new Set()
+        try {
+          live = new Set((liveItems() || []).map(([source, id]) => itemKey(source, id)))
+        } catch {
+          live = new Set()
+        }
         const today = Number(dayOf(now))
         for (const k of keys) {
           // Ledger days: `d:<yyyymmdd>:…` 3 days, `u:<yyyymmdd>:…` 14 days (compared as dates, not numbers).
@@ -421,7 +462,8 @@ function createStore(app, project, opts = {}) {
           if (k.startsWith('cl:')) {
             const m = Number(k.slice(k.lastIndexOf(':') + 1))
             if (!Number.isFinite(m) || minute - m > CLAIM_STALE_MIN) await app.delete(k).catch(() => {})
-          } else if (k.startsWith('i:')) groups.i.push(k)
+          } else if (k.startsWith('fb:')) groups.fb.push(k)
+          else if (k.startsWith('i:')) groups.i.push(k)
           else if (k.startsWith('s:')) groups.s.push(k)
           else if (k.startsWith('k:')) groups.k.push(k)
         }
@@ -430,18 +472,26 @@ function createStore(app, project, opts = {}) {
           await app.delete(k).catch(() => {})
           if (k.startsWith('i:') && isObj(v) && Array.isArray(v.ax)) for (const e of v.ax) if (typeof e === 'string') await app.delete(`ax:${e.split(':')[0]}`).catch(() => {})
         }
+        const kept = new Set()
         const sweep = async (list, cap, ageOf) => {
           const dated = []
           for (const k of list) {
+            if (live.has(k)) {
+              kept.add(k)
+              continue
+            }
             const v = await app.get(k).catch(() => undefined)
             const at = ageOf(v)
             if (now - at > LIFETIME) await drop(k, v)
             else dated.push([k, at, v])
           }
           dated.sort((a, b) => b[1] - a[1])
+          for (const [k] of dated.slice(0, cap)) kept.add(k)
           for (const [k, , v] of dated.slice(cap)) await drop(k, v)
         }
         await sweep(groups.i, KEEP.items, (v) => (isObj(v) ? num(v.seen) : 0))
+        // A sight key goes with its item's record.
+        for (const k of groups.fb) if (!kept.has(`i:${k.split(':')[1]}`)) await app.delete(k).catch(() => {})
         await sweep(groups.s, KEEP.senders, (v) => (isObj(v) ? num(v.at) : 0))
         await sweep(groups.k, KEEP.keys, (v) => (isObj(v) && Array.isArray(v.items) && v.items[0] ? num(v.items[0].at) : 0))
       } catch (e) {
@@ -453,7 +503,13 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
+  /** The (source, id) pairs still in this window's feeds, for prune; set once the engine exists. */
+  let liveItems = () => []
+  const setLive = (fn) => {
+    if (typeof fn === 'function') liveItems = fn
+  }
+
+  return { setLive, sight, getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

@@ -273,6 +273,7 @@ function start(ctx, opts = {}) {
   })()
   const ready = (async () => {
     await base
+    store.setLive(() => engine.liveItems())
     void store.prune()
     if (set) {
       sources = createSources(set, {

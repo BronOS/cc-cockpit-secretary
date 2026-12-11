@@ -451,6 +451,9 @@ function createEngine(deps) {
     const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
     if (v) {
       counters.cacheHits++
+      // This project has now seen the rev with a verdict: a later re-judge here (an instructions edit, the Jira watch)
+      // is not the rev's first verdict, so it only re-places. Awaited, so the sight is down before anything else runs.
+      if (deps.store.sight) await deps.store.sight(q.source, q.id, q.rev, projectTag)
       await deps.store.touch(q.source, q.id, rec)
       // A verdict from the cache only places: acting is for the window that judged the rev first.
       apply(key, v, deps.preview ? safePreview(it, v) : null)
@@ -754,6 +757,10 @@ function createEngine(deps) {
 
   return {
     reconcile,
+    /** The (source, id) of every item in this window's feeds (prune keeps their records). */
+    liveItems() {
+      return [...items.values()].map((it) => [it.source, it.id])
+    },
     /** The item, what its row shows and the verdict held, or null: for the placement. */
     entry(source, id) {
       const key = keyOf(source, id)
