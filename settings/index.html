@@ -11,13 +11,19 @@
       The component stylesheet comes with the SDK (`ccc guide style`): .cc-settings-group, .cc-settings-card,
       .cc-field, .cc-toolbar, .cc-error-line. The rules below only lay those out; colours only from theme tokens. -->
     <script src="/__sdk/panel.js"></script>
+    <script src="logic.js" defer></script>
     <script src="index.js" defer></script>
     <style>
       body { margin: 0; background: var(--cc-bg); }
       [hidden] { display: none !important; }
+      /* An error box with nothing in it is not drawn: the component gives .cc-error-line padding and a red
+         background, so an empty one showed as a red bar at the top of the page and in two cards. */
+      .cc-error-line:empty { display: none; }
       #main { padding: var(--cc-space-4) var(--cc-space-4) var(--cc-space-5); }
       .line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cc-space-2); }
       .note { color: var(--cc-fg-muted); font-size: var(--cc-text-s); }
+      .note.err { color: var(--cc-status-ended); }
+      .note.stale { color: var(--cc-status-needs-permission); font-size: var(--cc-text-m); }
       .cc-settings-card { padding: var(--cc-space-3) var(--cc-space-4); display: flex; flex-direction: column; gap: var(--cc-space-3); }
       .cc-field { margin: 0; }
       input[type='text'], input[type='password'] { min-width: 18em; }
@@ -27,8 +33,11 @@
     </style>
   </head>
   <body>
-    <div id="error" class="cc-error-line"></div>
-    <div id="main">
+    <div id="error" class="cc-error-line" role="alert"></div>
+    <!-- Until the first state arrives the controls are empty (no provider picked, no choices): a Save then would send an
+      empty config, so they stay hidden behind a loading line. -->
+    <div id="loading" class="cc-empty"><span class="cc-spinner"></span><p>Loading Secretary's settings…</p></div>
+    <div id="main" hidden>
       <section class="cc-settings-group">
         <h2>Model</h2>
         <div class="cc-settings-card">
@@ -65,7 +74,8 @@
           <div class="line">
             <button id="save">Save</button>
             <button id="test">Test</button>
-            <span id="testResult" class="note"></span>
+            <span id="testResult" class="note" role="status"></span>
+            <span id="modelResult" class="note" role="status"></span>
           </div>
         </div>
       </section>
@@ -74,6 +84,7 @@
         <h2>What Secretary may do</h2>
         <div class="cc-settings-card">
           <div class="cc-error-line" id="policyError"></div>
+          <div class="cc-error-line" id="policyResult" role="alert"></div>
           <div class="line">
             <label class="line"><input type="checkbox" id="trial" /> Trial mode: Secretary shows what it would do and does nothing</label>
           </div>
@@ -98,13 +109,17 @@
             <label class="line"><input type="radio" name="level" value="global" checked /> All projects</label>
             <label class="line"><input type="radio" name="level" value="project" /> This project</label>
           </div>
+          <div class="note stale line" id="insStale" role="status" hidden>
+            <span>Changed elsewhere since you opened it; Save replaces that version.</span>
+            <button id="loadSaved">Load the saved text</button>
+          </div>
           <textarea id="text" spellcheck="false"></textarea>
           <ul class="errors cc-error-line" id="insErrors"></ul>
           <div class="line">
             <button id="saveIns">Save</button>
             <select id="versions"></select>
             <button id="revert">Revert to this version</button>
-            <span id="insResult" class="note"></span>
+            <span id="insResult" class="note" role="status"></span>
           </div>
           <div class="note" id="turns" hidden></div>
           <h3>Saved corrections</h3>
@@ -112,7 +127,7 @@
           <div class="line">
             <span id="corrLast"></span>
             <button id="recheck">Re-check</button>
-            <span id="corrResult" class="note"></span>
+            <span id="corrResult" class="note" role="status"></span>
           </div>
           <ul id="corrWrong" class="list"></ul>
         </div>

@@ -7,10 +7,24 @@
   const $ = (id) => document.getElementById(id)
   let state = null
   let level = 'global'
-  let dirty = { global: false, project: false }
   let drafts = { global: null, project: null }
+  // The saved text last put in the box per level, and the levels whose saved text changed elsewhere (Claude, another
+  // window) while the person was editing them here (logic.js insSync).
+  const shown = { global: null, project: null }
+  const stale = { global: false, project: false }
+  // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
+  let ownSave = false
+  // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
+  let modelAsk = null
+  const SAVED_TEXT = { save: 'Saved.', setKey: 'Key set.', clearKey: 'Key cleared.' }
+  const P = window.SecretaryPage
 
   const send = (m) => ccPanel.post(m)
+  // A result line's text; `err` colours it as a failure.
+  const say = (id, text, err = false) => {
+    $(id).textContent = text
+    $(id).classList.toggle('err', err)
+  }
   const radio = (name) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value
 
   function options(select, values, current) {
@@ -28,6 +42,13 @@
     const p = radio('provider')
     $('claude').hidden = p !== 'claude'
     $('other').hidden = p !== 'other'
+    showSendsTo()
+  }
+
+  // Where item text goes, for the provider and URL as they are on screen now (logic.js sendsToText).
+  function showSendsTo() {
+    if (!state) return
+    $('sendsTo').textContent = P.sendsToText({ selected: radio('provider'), saved: state.config, describe: state.describe, url: $('url').value })
   }
 
   // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
@@ -47,7 +68,7 @@
     $('keyState').textContent = state.keySet ? 'Set' : 'Not set'
     $('clearKey').disabled = !state.keySet
     const d = state.describe
-    $('sendsTo').textContent = d.sendsTo ? `Your items are sent to ${d.sendsTo}.` : 'Your items stay on this Mac.'
+    showSendsTo()
     const s = state.status
     const lines = [
       `Model: ${d.label}, ${s.model.state}${s.model.reason ? `: ${s.model.reason}` : ''}`,
@@ -67,12 +88,38 @@
     }
   }
 
+  // The saved instructions changed elsewhere: an untouched level shows the new text, an edited one keeps the person's
+  // text and says Save would replace the other version (with Load the saved text to take it instead).
+  function syncIns() {
+    const ins = state.instructions
+    let redraw = false
+    for (const lvl of ['global', 'project']) {
+      const saved = lvl === 'project' ? ins.project : ins.global
+      const mine = lvl === level ? $('text').value : drafts[lvl]
+      const edited = mine !== null && mine !== shown[lvl]
+      const what = P.insSync({ saved, shown: shown[lvl], edited })
+      if (what === 'redraw') {
+        drafts[lvl] = null
+        stale[lvl] = false
+        if (lvl === level) redraw = true
+        else shown[lvl] = saved
+      } else if (what === 'stale') stale[lvl] = true
+    }
+    if (redraw) renderIns()
+    else $('insStale').hidden = !stale[level]
+  }
+
   function renderIns() {
     const ins = state.instructions
     const projectRadio = document.querySelector('input[name="level"][value="project"]')
     projectRadio.disabled = !ins.hasProject
     const saved = level === 'project' ? ins.project : ins.global
-    $('text').value = drafts[level] !== null ? drafts[level] : saved
+    if (drafts[level] !== null) $('text').value = drafts[level]
+    else {
+      $('text').value = saved
+      shown[level] = saved
+    }
+    $('insStale').hidden = !stale[level]
     const list = $('insErrors')
     list.textContent = ''
     for (const e of ins.ok ? [] : ins.errors) {
@@ -92,17 +139,40 @@
     sel.disabled = $('revert').disabled = vs.length === 0
   }
 
+  // Builds a list only when its data changed (logic.js dataKey): each reply and the 10 s poll call the renderers, and
+  // rebuilding every time took the keyboard focus off a switch and closed an open dropdown. When a list must be built
+  // again, focus goes back to the element with the same data-focus key. `built[name] = null` forces the next build.
+  const built = {}
+  function rebuild(name, data, build) {
+    const key = P.dataKey(data)
+    if (built[name] === key) return
+    built[name] = key
+    const a = document.activeElement
+    const f = a && a.dataset ? a.dataset.focus : undefined
+    build()
+    if (f) {
+      const n = document.querySelector(`[data-focus="${CSS.escape(f)}"]`)
+      if (n) n.focus({ preventScroll: true })
+    }
+  }
+
   const li = (list, text) => {
     const el = document.createElement('li')
     el.textContent = text
     list.appendChild(el)
   }
 
-  // Redrawn from every state: each switch saves at once, so nothing typed here can be lost.
+  // Drawn from every state, each list built again only when its data changed (rebuild above).
   function renderPolicy() {
     const p = state.policy
     $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
     $('trial').checked = p.trial
+    rebuild('sources', p.sources, () => renderSources(p))
+    renderPlaybooks()
+    rebuild('log', [state.recent, state.done], renderLog)
+  }
+
+  function renderSources(p) {
     const box = $('sources')
     box.textContent = ''
     if (!p.sources.length) {
@@ -122,6 +192,7 @@
       const cb = document.createElement('input')
       cb.type = 'checkbox'
       cb.checked = s.act
+      cb.dataset.focus = `act:${s.pluginId}`
       cb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { act: cb.checked } } } }))
       act.append(cb, ' Act on its items')
       const ses = document.createElement('label')
@@ -129,12 +200,15 @@
       const sb = document.createElement('input')
       sb.type = 'checkbox'
       sb.checked = s.sessions
+      sb.dataset.focus = `ses:${s.pluginId}`
       sb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { sessions: sb.checked } } } }))
       ses.append(sb, ' Start Autopilot sessions')
       row.append(act, ses)
       box.appendChild(row)
     }
-    renderPlaybooks()
+  }
+
+  function renderLog() {
     const recent = $('recent')
     recent.textContent = ''
     if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
@@ -162,6 +236,10 @@
     else if (!pb.sessionsHere) notes.push('Sessions are off in this project: turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
     notes.push('Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".')
     $('pbNote').textContent = notes.join(' ')
+    rebuild('playbooks', pb.list, () => renderPlaybookList(pb))
+  }
+
+  function renderPlaybookList(pb) {
     const box = $('playbooks')
     box.textContent = ''
     if (!pb.list.length) {
@@ -192,6 +270,7 @@
         sel.appendChild(o)
       }
       sel.value = r.mode || 'investigate'
+      sel.dataset.focus = `pb:${r.name}`
       sel.addEventListener('change', () => send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } }))
       row.appendChild(sel)
       box.appendChild(row)
@@ -212,15 +291,20 @@
     // With Claude every replay is a turn on the person's subscription: say what a Save and a Re-check spend.
     $('turns').hidden = !c.turns || !c.count
     if (c.turns) $('turns').textContent = `With Claude, a Save re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
+    rebuild('corrections', c.wrong, () => renderWrongCases(c.wrong))
+  }
+
+  function renderWrongCases(wrong) {
     const list = $('corrWrong')
     list.textContent = ''
-    for (const r of c.wrong) {
+    for (const r of wrong) {
       const el = document.createElement('li')
       el.className = 'line'
       const t = document.createElement('span')
       t.textContent = `${r.source} · ${r.title} → expected ${r.expected}`
       const open = document.createElement('button')
       open.textContent = 'Open'
+      open.dataset.focus = `open:${r.id}`
       open.addEventListener('click', () => send({ op: 'openCase', id: r.id }))
       el.append(t, open)
       list.appendChild(el)
@@ -233,32 +317,48 @@
 
   ccPanel.onMessage((m) => {
     if (!m || typeof m !== 'object') return
-    $('error').textContent = m.error ? String(m.error) : ''
+    // An error goes beside the control that asked (logic.js errorTarget) and stays until that control's next answer;
+    // the 10 s poll clears only the top box, which holds the poll's own failures.
+    const target = P.errorTarget(m.op)
+    if (m.error && target !== 'testResult') say(target, target === 'error' || target === 'policyResult' ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    else if (!m.error && (target === 'error' || target === 'policyResult' || target === 'modelResult')) say(target, '')
+    // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
+    if (m.op === 'savedPolicy' && m.error) built.sources = built.playbooks = null
+    if (m.op === 'saved' && m.error) {
+      ownSave = false
+      modelAsk = null
+    }
     if (m.state) {
       const first = !state
       state = m.state
-      if (first || m.op === 'saved') renderModel()
+      if (first) {
+        $('loading').hidden = true
+        $('main').hidden = false
+      }
+      if (P.refillModel({ first, op: m.op, ownSave })) renderModel()
+      if (m.op === 'saved') {
+        if (modelAsk) say('modelResult', SAVED_TEXT[modelAsk])
+        ownSave = false
+        modelAsk = null
+      }
       if (first) renderIns()
+      // A save answers through its own branch below; any other state may carry text saved elsewhere.
+      else if (m.op !== 'savedIns') syncIns()
       renderStatus()
       renderPolicy()
       renderCorrections()
     }
-    if (m.op === 'recheck' && m.result) $('corrResult').textContent = m.result.started ? 'Started.' : `Not started: ${m.result.why}`
-    if (m.op === 'openCase' && !m.error) $('corrResult').textContent = ''
-    if (m.op === 'test' && m.test) {
-      const t = m.test
-      let text
-      if (t.health.state !== 'ready') text = `Not ready: ${t.health.reason || t.health.state}`
-      else if (!t.judge) text = 'Ready.'
-      else if (t.judge.ok) text = `Works (${(t.ms / 1000).toFixed(1)} s): put a sample lunch invitation in "${t.judge.group}": ${t.judge.summary}`
-      else text = `Reachable, but the answer was not usable (${t.judge.why}).`
-      $('testResult').textContent = text
+    if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
+    if (m.op === 'openCase' && !m.error) say('corrResult', '')
+    if (m.op === 'test') {
+      say('testResult', P.testText(m), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
       $('test').disabled = false
     }
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
         drafts[level] = null
-        $('insResult').textContent = `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`
+        stale[level] = false
+        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`)
         renderIns()
       } else {
         const list = $('insErrors')
@@ -268,34 +368,54 @@
           li.textContent = e
           list.appendChild(li)
         }
-        $('insResult').textContent = 'Not saved.'
+        say('insResult', 'Not saved.', true)
       }
     }
   })
 
   for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', showProvider)
+  $('url').addEventListener('input', showSendsTo)
+  // "Saved." describes the fields as saved: an edit after it takes it away.
+  for (const id of ['url', 'model', 'claudeModel', 'claudeEffort', 'firstRun']) $(id).addEventListener('input', () => say('modelResult', ''))
+  for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', () => say('modelResult', ''))
   for (const el of document.querySelectorAll('input[name="level"]')) {
     el.addEventListener('change', () => {
       drafts[level] = $('text').value
       level = radio('level')
-      $('insResult').textContent = ''
+      say('insResult', '')
       renderIns()
     })
   }
   $('trial').addEventListener('change', () => send({ op: 'savePolicy', patch: { trial: $('trial').checked } }))
-  $('save').addEventListener('click', () => send({ op: 'saveModel', config: config() }))
+  $('save').addEventListener('click', () => {
+    ownSave = true
+    modelAsk = 'save'
+    send({ op: 'saveModel', config: config() })
+  })
   $('test').addEventListener('click', () => {
     $('test').disabled = true
-    $('testResult').textContent = 'Testing…'
+    say('testResult', 'Testing…')
     send({ op: 'test', config: config() })
   })
   $('setKey').addEventListener('click', () => {
     const k = $('key').value
     $('key').value = ''
-    if (k.trim()) send({ op: 'setKey', key: k })
+    if (k.trim()) {
+      modelAsk = 'setKey'
+      send({ op: 'setKey', key: k })
+    }
   })
-  $('clearKey').addEventListener('click', () => send({ op: 'clearKey' }))
+  $('clearKey').addEventListener('click', () => {
+    modelAsk = 'clearKey'
+    send({ op: 'clearKey' })
+  })
   $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
+  $('loadSaved').addEventListener('click', () => {
+    drafts[level] = null
+    stale[level] = false
+    say('insResult', '')
+    renderIns()
+  })
   $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value }))
   $('revert').addEventListener('click', () => {
     const n = Number($('versions').value)
