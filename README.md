@@ -70,19 +70,41 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
 
 ## The model
 
-Pick one on Secretary's settings page (Plugins › Secretary):
+A list of up to 5 servers on Secretary's settings page (Plugins › Secretary), tried from the top: Secretary uses the
+first one that works. Each has a short name of your own (at most 40 characters; none shows the server's host, or
+"Claude") and is one of:
 
 - **Claude**: your own `claude` CLI and subscription, run locked down: no tools, no hooks, plugins, MCP servers or
   CLAUDE.md (`--restricted --safe-mode --strict-mcp-config --tools ""`), no prompts, no session saved per item. Model
   haiku, sonnet or opus; effort low, medium or high (default haiku, low). Your items go to Anthropic.
 - **Other**: any OpenAI-compatible server. The URL includes its version path (default `http://127.0.0.1:8000/v1`, a
   local server such as Splash running Qwen); an API key is kept in the system keychain and never shown again. A server on
-  this Mac keeps your items here; any other host is named on the page. The key is tied to the server saved when you
-  enter it: it is never sent to another one (change the URL and enter the key again), and a key entered before this
-  rule must be entered once more. Over plain `http` to another machine the key is sent unencrypted, and the page warns
-  about it: use `https` when the server offers it.
+  this Mac keeps your items here; any other host is named on the page. Each server has its own key, tied to that
+  server's URL as saved when you enter it: it is never sent to another server in the list or anywhere else (change the
+  URL and enter the key again), and a key entered before this rule must be entered once more. Removing a server deletes
+  its key. Over plain `http` to another machine the key is sent unencrypted, and the page warns about it: use `https`
+  when the server offers it.
 
-**Test** checks the model and judges one made-up item.
+**When a server fails** (not reachable, timed out, the key refused, an unknown model or any other 4xx, a 5xx, a claude
+missing a flag it needs, Claude reporting a plan limit or being signed out), the request goes to the next server at
+once and the failed one shows a warning on the page and in `ccc secretary status`: what went wrong and since when. A
+failed server is skipped until it works again, so a dead first server costs one failure, not one per item. Each failed
+server is checked again every minute (its model list, or `claude --help`) and used again as soon as that passes: when
+the first one comes back, Secretary goes back to it. A server that passes that check but still fails real requests is
+checked less often each time, up to every 10 minutes, until it gives a usable answer. An answer that comes back but is
+not usable (not JSON, off the schema) is the item's problem, not the server's: it is retried as below, never sent to
+the next server. When every server fails, Secretary waits as before: rows stay as they are, items wait, and a re-check
+of the saved corrections keeps its last result.
+
+**Verdicts rest on the list, not on one server**: switching to another server in the list (a failover or a return to
+the first), editing, adding, removing or reordering servers never judges your items again. Changing the instructions
+does. A list made from the single model of 0.1.2 keeps the verdicts made with it. After an edit of the list, the saved
+corrections are re-checked once, as after a change of the model before.
+
+**Test** on a server checks it alone, with the fields as typed (not saved), and judges one made-up item.
+
+Going back to 0.1.2 reads the first server (and, if it is the one carried over from 0.1.2, its key); a Save there keeps
+only that server.
 
 ## What it reads
 
@@ -109,7 +131,7 @@ Edit them on the page or with `ccc secretary instructions`; the `secretary-instr
 ## `ccc secretary`
 
 ```
-status [--json]                          the model, the queue, today's counts (no item text)
+status [--json]                          the model server in use and any failed, the queue, today's counts (no item text)
 instructions get|set -|versions|revert   [--global|--project]
 why <source:id>                          how one item was judged, what ran, what the gates say
 log [n]                                  the last decisions

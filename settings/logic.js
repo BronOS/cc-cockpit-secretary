@@ -49,6 +49,32 @@
   }
 
   /**
+   * Whether Test would try one server's fields as typed rather than as saved: `fields` is the row on the page, `saved`
+   * the stored list (state.config.servers). A row with no saved twin (a new one) is unsaved. A name does not count
+   * (Test does not use it).
+   */
+  function entryUnsaved(fields, saved) {
+    if (!fields) return false
+    const twin = Array.isArray(saved) ? saved.find((e) => e && e.id === fields.id) : null
+    if (!twin) return true
+    if (fields.type !== twin.type) return true
+    const t = (v) => String(v || '').trim()
+    if (fields.type === 'claude') return fields.claudeModel !== twin.claudeModel || fields.claudeEffort !== twin.claudeEffort
+    return t(fields.url) !== t(twin.url) || t(fields.model) !== t(twin.model)
+  }
+
+  /**
+   * A server's name as the host shows it when the person typed none (model.js `displayName`, run beside this copy in a
+   * page test): "Claude", else the URL's host and port, else "Other server". For the name field's placeholder.
+   */
+  function defaultName(entry) {
+    if (!entry) return ''
+    if (entry.type === 'claude') return 'Claude'
+    const base = baseUrl(entry.url)
+    return base ? new URL(base).host : 'Other server'
+  }
+
+  /**
    * The banner over an instructions box whose saved text changed elsewhere while the person edited it. `by`: who saved
    * the newer version (versions[0].by: 'cli' is `ccc`, Claude or a script; 'page' another window's page). `refused`:
    * this page's Save or Revert was refused for it (the host's `changed: true`), so nothing was saved; otherwise a
@@ -383,7 +409,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, entryUnsaved, defaultName, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

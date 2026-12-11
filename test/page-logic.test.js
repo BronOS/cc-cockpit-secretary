@@ -270,3 +270,31 @@ test('corrSummary: a re-check result from before a change elsewhere says so', ()
   assert.equal(P.corrSummary({ count: 64, last: { at: 1, right: 61, counted: 64, flaky: 1, stale: true } }, when), '64 saved. Last re-check 09:12: 61 of 64 were right then; changed since; Re-check.')
   assert.match(P.corrSummary({ count: 64, last: { at: 1, right: 61, counted: 64, flaky: 0, stale: false } }, when), /still right\.$/)
 })
+
+test('servers: the default name is the host\'s displayName, for the same entry', () => {
+  const { displayName, configOf } = require('../dist/lib/model.js')
+  const entries = [{ type: 'claude' }, { type: 'other', url: 'http://127.0.0.1:8000/v1' }, { type: 'other', url: 'https://openrouter.ai/api/v1/' }, { type: 'other', url: 'ftp://x' }, { type: 'other', url: 'http://[::1]:8000/v1' }]
+  for (const e of entries) {
+    const host = displayName(configOf({ servers: [{ ...e, id: 'sa' }] }).servers[0])
+    assert.equal(P.defaultName(e), host, JSON.stringify(e))
+  }
+  assert.equal(P.defaultName({ type: 'other', url: 'ftp://x' }), 'Other server')
+  assert.equal(P.defaultName({ type: 'claude', name: 'Mine' }), 'Claude', 'the default, not the name typed')
+})
+
+test('servers: Test on a row says "not saved" when its fields differ from its saved twin, or it has none', () => {
+  const saved = [{ id: 'sa', type: 'other', name: 'Mac', url: 'http://h/v1', model: 'm', claudeModel: 'haiku', claudeEffort: 'low' }]
+  assert.equal(P.entryUnsaved({ ...saved[0], name: 'Renamed' }, saved), false)
+  assert.equal(P.entryUnsaved({ ...saved[0], url: ' http://h/v1 ' }, saved), false)
+  assert.equal(P.entryUnsaved({ ...saved[0], model: 'n' }, saved), true)
+  assert.equal(P.entryUnsaved({ ...saved[0], type: 'claude' }, saved), true)
+  assert.equal(P.entryUnsaved({ type: 'other', url: 'http://h/v1', model: 'm' }, saved), true, 'a new row')
+})
+
+test('servers: the key line is per row: one row\'s plain-http warning or wrong server never shows on another', () => {
+  const vm = { keySet: true, keyServer: 'http://192.168.1.10:8000', selected: 'other', url: 'http://192.168.1.10:8000/v1', savedUrl: 'http://192.168.1.10:8000/v1' }
+  const cloud = { keySet: true, keyServer: 'https://openrouter.ai', selected: 'other', url: 'https://openrouter.ai/api/v1', savedUrl: 'https://openrouter.ai/api/v1' }
+  assert.match(P.keyLine(vm).note, /unencrypted over plain http/)
+  assert.deepEqual([P.keyLine(cloud).tone, P.keyLine(cloud).note], ['green', ''])
+  assert.equal(P.keyLine({ keySet: false }).badge, 'Not set')
+})
