@@ -757,9 +757,9 @@ function createEngine(deps) {
 
   return {
     reconcile,
-    /** The (source, id) of every item in this window's feeds (prune keeps their records). */
+    /** The (source, id, rev) of every item in this window's feeds (prune keeps their records); null before the first collect. */
     liveItems() {
-      return [...items.values()].map((it) => [it.source, it.id])
+      return collected ? [...items.values()].map((it) => [it.source, it.id, it.rev]) : null
     },
     /** The item, what its row shows and the verdict held, or null: for the placement. */
     entry(source, id) {

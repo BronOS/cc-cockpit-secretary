@@ -119,6 +119,7 @@ test('prune: old claims, items past 30 days and past 5,000 go', T, async () => {
   app.map.set('u:20261120:xyz', { action: 'file' })
   app.map.set('u:20261201:xyz', { action: 'file' })
   app.map.set('model', { provider: 'other' })
+  s.setLive(() => [])
   await s.prune()
   assert.deepEqual([...app.map.keys()].sort(), [`cl:abc:${minute}`, 'd:20261209:act', 'i:new', 'model', 'u:20261201:xyz'])
 })
@@ -236,7 +237,7 @@ test('prune keeps the record and ledger keys of an item still in a feed, and dro
     app.map.set(`ax:${id}hash`, 1)
   }
   await s.sight('mail', 'gone', 'r1', '0000000b')
-  s.setLive(() => [['mail', 'live']])
+  s.setLive(() => [['mail', 'live', 'r1']])
   await clock.advance(31 * 86400000)
   await s.prune()
   assert.ok(app.map.has(itemKey('mail', 'live')))
@@ -268,4 +269,31 @@ test('twenty saves from a Claude tab keep the last page-saved version and the la
   assert.deepEqual(pins.filter((x) => x.kept === 'page').map((x) => x.n), [43])
   assert.ok(pins.some((x) => x.n === 2 && x.kept === 'day'), 'still the last version of its day once no longer the page pin')
   assert.equal((await s.version('global', 2)).text, 'the person\'s text')
+})
+
+test('a record from before sight keys: its revs are seen by every project, later revs are per project again', T, async () => {
+  const app = fakeAppStorage()
+  const s = createStore(app, null, { clock: fakeClock() })
+  // The old shape: P's firstBy only, no sight counters, no sk.
+  app.map.set(itemKey('mail', 'a'), { source: 'mail', id: 'a', verdicts: [v('r1', 'b1')], firstAt: { r1: 1 }, firstBy: { '0000000a': { r1: 1 } }, read: false, jira: [], ax: [], seen: 1 })
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b2'), null, { project: '0000000b' })).first, false, 'Q took r1 from the cache before the upgrade')
+  assert.equal((await s.putVerdict('mail', 'a', v('r2', 'b2'), null, { project: '0000000a' })).first, true)
+  assert.equal((await s.putVerdict('mail', 'a', v('r2', 'b2'), null, { project: '0000000b' })).first, true, 'a new rev: each project\'s own first again')
+})
+
+test('no prune before the feeds are known; a pruned live item keeps a fresh seen and only its current rev\'s sights', T, async () => {
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const s = createStore(app, null, { clock })
+  await s.putVerdict('mail', 'a', v('r1', 'b1'), null, { project: '0000000a' })
+  await s.putVerdict('mail', 'a', v('r2', 'b1'), null, { project: '0000000a' })
+  await clock.advance(31 * 86400000)
+  await s.prune()
+  assert.ok(app.map.has(itemKey('mail', 'a')), 'no live list yet: nothing pruned')
+  s.setLive(() => [['mail', 'a', 'r2']])
+  await s.prune()
+  assert.ok(app.map.has(itemKey('mail', 'a')))
+  assert.equal(app.map.get(itemKey('mail', 'a')).seen, clock.now(), 'seen refreshed for other windows\' prunes')
+  assert.equal([...app.map.keys()].filter((k) => k.startsWith('fb:')).length, 1, 'the r1 sight went')
+  assert.equal((await s.putVerdict('mail', 'a', v('r2', 'b2'), null, { project: '0000000a' })).first, false)
 })

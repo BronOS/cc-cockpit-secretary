@@ -107,6 +107,9 @@ function recordOf(raw, source, id) {
     ax: Array.isArray(own(raw, 'ax')) ? own(raw, 'ax').filter((k) => typeof k === 'string').slice(0, 20) : [],
     readAt: readAtOf(own(raw, 'readAt')),
     seen: num(own(raw, 'seen')),
+    // Sight keys era (see putVerdict): `pre` holds the revs the record listed before it, seen by every project.
+    sk: own(raw, 'sk') === 1 ? 1 : 0,
+    pre: Array.isArray(own(raw, 'pre')) ? own(raw, 'pre').filter((r) => typeof r === 'string').slice(0, KEEP.revs) : [],
   }
 }
 
@@ -183,7 +186,11 @@ function createStore(app, project, opts = {}) {
     const mine = project ? firstBy[project] || {} : null
     // First only when both say so: the record (which knows revs judged before sight keys existed) and the project's
     // atomic sight counter (which a cache take also bumps, and which a concurrent write of the record cannot lose).
-    const recordFirst = project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined
+    // A record written before sight keys existed (no `sk`) cannot know which projects took a rev from the cache: the revs
+    // it lists then (`pre`) count as seen for every project (a version change re-judges them all on the first start
+    // after); revs after that are per project again.
+    const pre = rec.sk === 1 ? rec.pre || [] : stored ? Object.keys(rec.firstAt) : []
+    const recordFirst = !pre.includes(clean.rev) && (project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined)
     const seen = project ? await sight(source, id, clean.rev, project) : 1
     const first = recordFirst && seen === 1
     if (project) {
@@ -209,6 +216,9 @@ function createStore(app, project, opts = {}) {
       jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
       ax: rec.ax,
       ...(projects.length ? { firstBy: Object.fromEntries(projects) } : {}),
+      // Written since sight keys exist: `firstBy` and the counters together decide "first" (see recordFirst).
+      sk: 1,
+      ...(pre.length ? { pre: pre.filter((r) => revs.some(([x]) => x === r)) } : {}),
       // The read flip is history for the next verdict of another rev; that verdict's write ends it.
       ...(rec.readAt && rec.readAt.rev === clean.rev ? { readAt: rec.readAt } : {}),
       seen: now,
@@ -480,6 +490,14 @@ function createStore(app, project, opts = {}) {
 
   function prune() {
     if (pruning) return pruning
+    // Not before this window knows its feeds: an empty live list would let a start prune drop what is still shown.
+    let livePairs
+    try {
+      livePairs = liveItems()
+    } catch {
+      livePairs = null
+    }
+    if (!Array.isArray(livePairs)) return Promise.resolve()
     pruning = (async () => {
       try {
         const keys = await app.keys()
@@ -487,13 +505,11 @@ function createStore(app, project, opts = {}) {
         const minute = Math.floor(now / CLAIM_MS)
         const groups = { i: [], s: [], k: [], fb: [] }
         // Items still in a feed of this window keep their record and ledger keys whatever their age: a re-judge of an
-        // unchanged item must still find that its rev was seen and what was done.
-        let live = new Set()
-        try {
-          live = new Set((liveItems() || []).map(([source, id]) => itemKey(source, id)))
-        } catch {
-          live = new Set()
-        }
+        // unchanged item must still find that its rev was seen and what was done. Their `seen` is refreshed here too,
+        // so another window's prune (which does not know them) keeps them as well. Only their current rev's sight keys
+        // matter (a re-judge is always of the current rev): older ones go, so a busy chat item does not pile them up.
+        const live = new Map()
+        for (const [source, id, rev] of livePairs) live.set(itemKey(source, id), { source, id, rev: typeof rev === 'string' ? h(rev).slice(0, 16) : null })
         const today = Number(dayOf(now))
         for (const k of keys) {
           // Ledger days: `d:<yyyymmdd>:…` 3 days, `u:<yyyymmdd>:…` 14 days (compared as dates, not numbers).
@@ -522,6 +538,10 @@ function createStore(app, project, opts = {}) {
           for (const k of list) {
             if (live.has(k)) {
               kept.add(k)
+              const l = live.get(k)
+              const v = await app.get(k).catch(() => undefined)
+              const rec = recordOf(v, l.source, l.id)
+              if (rec && now - rec.seen >= DAY) await app.set(k, { ...v, seen: now }).catch(() => {})
               continue
             }
             const v = await app.get(k).catch(() => undefined)
@@ -534,8 +554,12 @@ function createStore(app, project, opts = {}) {
           for (const [k, , v] of dated.slice(cap)) await drop(k, v)
         }
         await sweep(groups.i, KEEP.items, (v) => (isObj(v) ? num(v.seen) : 0))
-        // A sight key goes with its item's record.
-        for (const k of groups.fb) if (!kept.has(`i:${k.split(':')[1]}`)) await app.delete(k).catch(() => {})
+        // A sight key goes with its item's record; a live item keeps only its current rev's.
+        for (const k of groups.fb) {
+          const [, item, rev] = k.split(':')
+          const l = live.get(`i:${item}`)
+          if (!kept.has(`i:${item}`) || (l && l.rev && rev !== l.rev)) await app.delete(k).catch(() => {})
+        }
         await sweep(groups.s, KEEP.senders, (v) => (isObj(v) ? num(v.at) : 0))
         await sweep(groups.k, KEEP.keys, (v) => (isObj(v) && Array.isArray(v.items) && v.items[0] ? num(v.items[0].at) : 0))
       } catch (e) {
@@ -547,8 +571,11 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  /** The (source, id) pairs still in this window's feeds, for prune; set once the engine exists. */
-  let liveItems = () => []
+  /**
+   * The (source, id, rev) of the items in this window's feeds, for prune; null until the feeds are known (no prune
+   * runs before). Set by the plugin.
+   */
+  let liveItems = () => null
   const setLive = (fn) => {
     if (typeof fn === 'function') liveItems = fn
   }
