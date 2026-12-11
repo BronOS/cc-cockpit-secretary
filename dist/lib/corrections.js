@@ -79,6 +79,13 @@ function createCorrections(deps) {
     }
     const rejects = data.actions.filter((a) => a.startsWith('not:')).map((a) => a.slice(4))
     if (group !== e.special && entry.verdict && entry.verdict.group === e.special && !rejects.includes('file')) rejects.push('file')
+    // "Should not be filed" with the special group left as picked (the form's default on a filed row): the item goes
+    // to its keep group, as an Undo of the filing does; the special group would file it again.
+    if (rejects.includes('file') && e.special && group === e.special) {
+      const kept = entry.verdict && entry.verdict.keep
+      group = kept && kept !== e.special && e.groups.some((g) => g.id === kept) ? kept : (e.groups.find((g) => !g.special) || {}).id
+      filedOver = null
+    }
     const seed = await seedOf(entry, group, rejects, data)
     if (rejects.length) {
       const r = await deps.actor.undo(entry, async () => {}, rejects)

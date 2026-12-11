@@ -124,3 +124,20 @@ test('Wrong? with a group and "Should be filed": filed wins, the row says which 
   p = x.w.placement('mail', 'a')
   assert.equal(p.group, 'today', 'the group picked with it')
 })
+
+test('Wrong? "Should not be filed" on a filed row with the form\'s default group: the row goes to its keep group, not filed again', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: [] })
+  const ref = { source: 'mail', id: 'a', rev: 'r1' }
+  assert.deepEqual(await x.svc.rowAction(ref, 'wrong', { group: 'fyi', actions: ['file'] }), { ok: true })
+  assert.equal(x.w.placement('mail', 'a').group, 'filed')
+  assert.deepEqual(await x.svc.rowAction(ref, 'wrong', { group: 'filed', actions: ['not:file'] }), { ok: true })
+  const p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'fyi')
+  assert.deepEqual(p.rowActions.map((a) => a.id), ['wrong'], 'no filing left to undo')
+  await until(() => x.w.sec.cases.count() === 2, 'both cases saved')
+  // Case ids end in a random part, so find the second case by what it says.
+  const last = x.w.sec.cases.ids().map((id) => x.w.sec.cases.read(id)).find((c) => c.expected.not.includes('file'))
+  assert.equal(last.expected.group, 'fyi')
+  assert.equal(last.expected.file, false)
+})
+
