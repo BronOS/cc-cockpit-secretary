@@ -17,13 +17,13 @@
    * The line beside Test for its reply. An error reply (`{ op: 'test', error }`, the backend's catch) has no `test`:
    * it gets its own line, and the page re-enables Test for every reply (it stayed disabled and "Testing…" before).
    */
-  function testText(m) {
+  function testText(m, names) {
     if (m.error) return `Test failed: ${String(m.error)}`
     const t = m.test
     if (!t || !t.health) return 'Test failed: no answer.'
     if (t.health.state !== 'ready') return `Not ready: ${t.health.reason || t.health.state}`
     if (!t.judge) return 'Ready.'
-    if (t.judge.ok) return `Works (${(t.ms / 1000).toFixed(1)} s): put a sample lunch invitation in "${t.judge.group}": ${t.judge.summary}`
+    if (t.judge.ok) return `Works (${(t.ms / 1000).toFixed(1)} s): put a sample lunch invitation in "${groupName(t.judge.group, names)}": ${t.judge.summary}`
     return `Reachable, but the answer was not usable (${t.judge.why}).`
   }
 
@@ -76,7 +76,155 @@
     return edited ? 'stale' : 'redraw'
   }
 
-  const api = { refillModel, testText, sendsToText, errorTarget, dataKey, insSync }
+  /**
+   * A group id as the person wrote it (`instructions.groupNames`, sent beside the ids since 0.x: "FYI", not `fyi`);
+   * an id the map does not have, or no map at all (an older host), is shown as it is.
+   */
+  function groupName(id, names) {
+    return names && typeof names === 'object' && Object.prototype.hasOwnProperty.call(names, id) && typeof names[id] === 'string' ? names[id] : String(id)
+  }
+
+  // ---- Times: a short form for a list row, the whole date on hover. English (en-GB) like every word on the page, so
+  // "Mon 11:02" sits beside "Yest 18:40" in one language; the time zone is the person's own. `opts` { locale,
+  // timeZone } are for the tests.
+  function parts(at, opts) {
+    const f = new Intl.DateTimeFormat(opts && opts.locale ? opts.locale : 'en-GB', { timeZone: opts && opts.timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    const o = {}
+    for (const p of f.formatToParts(new Date(at))) o[p.type] = p.value
+    return { day: Date.UTC(Number(o.year), Number(o.month) - 1, Number(o.day)), hm: `${o.hour}:${o.minute}`, year: Number(o.year) }
+  }
+  /**
+   * A list row's time: "09:02" today, "Yest 18:40", "Mon 11:02" within the week, "8 Dec" before, "8 Dec 2025" in
+   * another year. The day is the person's local one (a row from 23:50 is "Yest" right after midnight).
+   */
+  function shortTime(at, now, opts = {}) {
+    const a = parts(at, opts)
+    const n = parts(now, opts)
+    const days = Math.round((n.day - a.day) / 86400000)
+    const fmt = (o) => new Intl.DateTimeFormat(opts.locale || 'en-GB', { timeZone: opts.timeZone, ...o }).format(new Date(at))
+    if (days === 0) return a.hm
+    if (days === 1) return `Yest ${a.hm}`
+    if (days > 1 && days < 7) return `${fmt({ weekday: 'short' })} ${a.hm}`
+    return a.year === n.year ? fmt({ day: 'numeric', month: 'short' }) : fmt({ day: 'numeric', month: 'short', year: 'numeric' })
+  }
+  /** The whole date and time, for a short time's hover: "Thu 10 Dec 2026, 09:02". */
+  function fullTime(at, opts = {}) {
+    return new Intl.DateTimeFormat(opts.locale || 'en-GB', { timeZone: opts.timeZone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(at))
+  }
+  /** The local day of `now`, so a list keyed by it is drawn again at midnight ("09:02" becomes "Yest 09:02"). */
+  function dayOf(now, opts = {}) {
+    return parts(now, opts).day
+  }
+
+  const cap = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t)
+  const low = (t) => String(t).charAt(0).toLowerCase() + String(t).slice(1)
+  /** A gate note's kind ("would …", "would start …", "not allowed: …", "cap reached"), as Inbox colours its chips. */
+  function noteKind(text) {
+    const t = String(text).toLowerCase()
+    if (t.startsWith('would start ')) return 'auto'
+    if (t.startsWith('would ')) return 'would'
+    if (t.startsWith('not allowed')) return 'refused'
+    if (t.startsWith('cap reached')) return 'cap'
+    return 'plain'
+  }
+  // The host's action labels are a fixed set (names.js actionLabel: "Mark read", "Mark unread", "File", "Start <p>");
+  // a done row says what happened in the past tense for those, and shows any other label as it is.
+  const PAST = { 'Mark read': 'Marked read', 'Mark unread': 'Marked unread', File: 'Filed' }
+  function doneText(label) {
+    const s = String(label)
+    if (PAST[s]) return PAST[s]
+    if (s.startsWith('Start ')) return `Started ${s.slice(6)}`
+    return s
+  }
+
+  /**
+   * Recent decisions: the would-do log (`recent`: verdicts and session starts) and the done list in one list, newest
+   * first. Each row: `{ at, title, why, group, acts: [{ text, kind }] }`; kind is would, auto (a session), refused, cap,
+   * done, undone or plain, for its colour. Group names and action labels come from the host beside the ids; an older
+   * host's ids are shown as they are.
+   */
+  function logRows(recent, done) {
+    const rows = []
+    for (const r of Array.isArray(recent) ? recent : []) {
+      if (!r || typeof r !== 'object') continue
+      if (r.kind === 'session') {
+        rows.push({ at: r.at, title: String(r.title || ''), why: String(r.note || ''), group: '', acts: [{ text: `Started ${r.playbook}`, kind: 'auto' }] })
+        continue
+      }
+      const labels = Array.isArray(r.wouldLabels) ? r.wouldLabels : Array.isArray(r.would) ? r.would : []
+      const acts = labels.map((l) => {
+        const t = `would ${low(l)}`
+        return { text: cap(t), kind: noteKind(t) }
+      })
+      for (const n of Array.isArray(r.refused) ? r.refused : []) acts.push({ text: cap(String(n)), kind: noteKind(n) })
+      rows.push({ at: r.at, title: String(r.title || ''), why: typeof r.why === 'string' ? r.why : '', group: r.groupName || r.group || '', acts })
+    }
+    for (const r of Array.isArray(done) ? done : []) {
+      if (!r || typeof r !== 'object') continue
+      const t = doneText(r.actionLabel || r.action || '')
+      rows.push({ at: r.at, title: String(r.title || ''), why: '', group: '', acts: [{ text: r.undone ? `${t}, undone` : t, kind: r.undone ? 'undone' : 'done' }] })
+    }
+    // Newest first; equal times keep their order (Array.prototype.sort is stable).
+    return rows.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
+  }
+
+  /**
+   * The Trial card's status line from `engine.status()` and `describe()`: `{ text, dot }`, dot ok (ready), down
+   * (down or misconfigured: the reason, which says what to do) or idle (not checked yet).
+   */
+  function heroStatus(status, describe) {
+    const label = (describe && describe.label) || 'The model'
+    const m = (status && status.model) || {}
+    if (m.state === 'ready') {
+      const ms = status.medianMs
+      return { text: typeof ms === 'number' ? `Ready. ${label} answers in ${(ms / 1000).toFixed(1)} s an item.` : `Ready. ${label}.`, dot: 'ok' }
+    }
+    if (m.state === 'down') return { text: `${label} does not answer${m.reason ? `: ${m.reason}` : '.'}`, dot: 'down' }
+    if (m.state === 'misconfigured') return { text: `${label} cannot be used${m.reason ? `: ${m.reason}` : '.'}`, dot: 'down' }
+    return { text: `${label}: not checked yet.`, dot: 'idle' }
+  }
+  /** The Trial card's Today line (the old Today card's counters, in one sentence), and whether Inbox asked yet. */
+  function heroToday(status) {
+    const s = status || {}
+    const t = s.today || {}
+    const n = (v) => (typeof v === 'number' ? v : 0)
+    const bits = [`${n(t.placed)} sorted`, `${n(t.did)} acted on`, `${n(t.would)} it would have acted on`]
+    if (n(s.pending)) bits.push(`${n(s.pending)} waiting to be read`)
+    if (n(s.failed)) bits.push(`${n(s.failed)} with no usable answer`)
+    return { text: `Today: ${bits.join(', ')}.`, waiting: s.collected === false }
+  }
+  /** The Trial card's help, for the mode in force (the stored one: a refused save snaps it back). */
+  function trialHelp(trial) {
+    return trial
+      ? "On: Secretary sorts and summarises your Inbox but doesn't mark anything read or start sessions; each row says what it would have done. Turn it off when you trust it."
+      : "Off: Secretary marks read, files and starts sessions as your instructions ask, for items that arrive after the switch, on the sources allowed below. Inbox's Undo takes an action back."
+  }
+
+  /** The Saved corrections card's head line. `when` formats a time (shortTime in the page). */
+  function corrSummary(c, when) {
+    if (!c) return ''
+    if (!c.count) return 'None saved yet. Press Wrong? on a row in Inbox to save one.'
+    const head = `${c.count} saved.`
+    if (c.running) return `${head} Re-checking: ${c.running.done} of ${c.running.total}.`
+    if (c.last) {
+      const flaky = c.last.flaky ? `, ${c.last.flaky} ${c.last.flaky === 1 ? 'gives' : 'give'} a different answer from run to run` : ''
+      return `${head} Last re-check ${when(c.last.at)}: ${c.last.right} of ${c.last.counted} still right${flaky}.`
+    }
+    return `${head} Not re-checked yet.`
+  }
+  /**
+   * A failing case's second line: where it came from and what it should be ("Mail · should be Today, not mark read").
+   * `file` (the person ticked "should file") adds "filed" unless the group is the special one, which says it already.
+   */
+  function caseHelp(r, special) {
+    const bits = [`should be ${r.expectedName || r.expected}`]
+    if (r.file && r.expected !== special) bits.push('filed')
+    const not = Array.isArray(r.notLabels) ? r.notLabels : Array.isArray(r.not) ? r.not : []
+    if (not.length) bits.push(`not ${not.map(low).join(', ')}`)
+    return `${r.source} · ${bits.join(', ')}`
+  }
+
+  const api = { refillModel, testText, sendsToText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
