@@ -129,6 +129,7 @@ test('switched on: read items already judged elsewhere move to Rest at once, wit
   assert.equal(w.placement('mail', 'a').group, 'now')
   assert.equal(w.placement('mail', 'b').group, 'now')
   const asked = server.chats.length
+  assert.doesNotMatch((await w.run(['status'])).stdout, /Already read items/, 'off: status says nothing of it')
   w.setSettings(ON)
   await settleAll(clock)
   assert.equal(w.placement('mail', 'a').group, 'rest')
@@ -251,9 +252,35 @@ test('under the rule: no Jira re-judge of a read item, and the model being down 
   assert.equal(server.chats.length, 0)
 })
 
-test('the status says nothing of the rule while it is off', T, async () => {
+test("a rule placement is no news: the rev's later model verdict only places, in the window and after a restart and a prune", T, async () => {
   const clock = fakeClock()
-  const w = makeWindow({ clock, sources: [fakeSource('mail', [])] })
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  const server = fakeServer()
+  // A filing with Mark read: as the rev's first verdict it would act (the filing is the ledger's record).
+  const filed = { group: 'filed', keep: 'fyi', actions: ['markRead'] }
+  const chats = perItem(server, { a: [filed], b: [filed], c: [filed] })
+  // c is the control: unread and new, its first verdict acts.
+  const src = fakeSource('mail', [readItem('a', clock, { time: clock.now() + 1000 }), readItem('b', clock, { time: clock.now() + 1000 }), item('c', 'r1', clock.now() + 1000)])
+  const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
   await w.collect()
-  assert.doesNotMatch((await w.run(['status'])).stdout, /Already read items/)
+  await settleAll(clock)
+  assert.equal(w.sec.ledger.liveFor('mail', 'c', 'r1').length, 2, 'the control filed and marked read')
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+  // Unread again at the same rev in this window: judged, placed, nothing run.
+  readIn(w, src, 'a', false)
+  await settleAll(clock)
+  assert.equal(chats('a'), 1)
+  assert.ok(w.labels('mail', 'a').includes('sec:would-file') || w.placement('mail', 'a').group === 'fyi')
+  assert.deepEqual(w.sec.ledger.liveFor('mail', 'a', 'r1'), [])
+  // b's sight survives a prune (it has no record), then a restart with the switch off judges it: nothing run.
+  await w.sec.store.prune()
+  w.dispose()
+  const src2 = fakeSource('mail', src.items.map((x) => ({ ...x })))
+  const w2 = makeWindow({ clock, appStorage, server, sources: [src2] })
+  await w2.collect()
+  await settleAll(clock)
+  assert.equal(chats('b'), 1)
+  assert.deepEqual(w2.sec.ledger.liveFor('mail', 'b', 'r1'), [])
+  assert.deepEqual(src2.acts, [])
 })
