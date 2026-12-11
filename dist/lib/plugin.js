@@ -248,6 +248,11 @@ function start(ctx, opts = {}) {
     const firstRunBefore = cfg.firstRun
     try {
       cfg = configOf(await store.getModel())
+    } catch (e) {
+      // Not the defaults: a failed read would otherwise switch this window to Claude for a minute.
+      log.warn(`settings: model: ${why(e)}`)
+    }
+    try {
       const g = await store.getIns('global')
       const p = projectStorage ? await store.getIns('project') : null
       texts = { global: g ? g.text : DEFAULT_TEXT, project: p ? p.text : '' }
@@ -528,8 +533,26 @@ function start(ctx, opts = {}) {
       closed = true
     })
     const state = async () => {
+      // Nothing before the settings were first read: a hello then posted the defaults, which a Save would write back.
+      await base
       // The policy as stored now: another window's save shows here at once, not at this window's next minute.
       actor.setPolicy(await readPolicy(ctx.appStorage))
+      // The model settings and the texts as stored now, not this window's copy (refreshed once a minute): a page
+      // showing another window's old choice writes it back with its next Save or Test.
+      let config = cfg
+      let configUnread = false
+      try {
+        config = configOf(await store.getModel())
+      } catch {
+        configUnread = true
+      }
+      const shown = { ...texts }
+      try {
+        const g = await store.getIns('global')
+        const p = projectStorage ? await store.getIns('project') : null
+        shown.global = g ? g.text : DEFAULT_TEXT
+        shown.project = p ? p.text : ''
+      } catch {}
       let keySet = false
       // The origin the key is tied to (not secret), so the page can say when it is not this server's.
       let keyServer = null
@@ -548,12 +571,13 @@ function start(ctx, opts = {}) {
           recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : recentRow(e, groupName))),
           // Ids for the page's logic, with the group's name as written and each action's label beside them for display.
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, actionLabel: actionLabel(r.action), undone: r.undone !== undefined })),
-          config: cfg,
+          config,
+          ...(configUnread ? { configUnread: true } : {}),
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
           keyServer: typeof keyServer === 'string' ? keyServer : null,
           describe: model.describe(),
-          instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
+          instructions: { global: shown.global, project: shown.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
           status: engine.status(),
           playbooks: await playbooksView(),
@@ -574,7 +598,8 @@ function start(ctx, opts = {}) {
       if (op === 'hello' || op === 'state') return void reply('state', state)
       if (op === 'saveModel') {
         return void reply('saved', async () => {
-          const next = configOf({ ...cfg, ...(isObj(own(m, 'config')) ? m.config : {}) })
+          // Over the stored settings, not this window's copy; unreadable ones are not written over.
+          const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
           const bad = next.provider === 'other' ? urlProblem(next.url) : null
           if (bad) return { error: bad }
           await store.setModel(next)

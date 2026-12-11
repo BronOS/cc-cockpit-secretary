@@ -451,7 +451,8 @@ function createStore(app, project, opts = {}) {
 
   // ---- the model settings (written by the page's handler only) ----
 
-  const getModel = () => app.get('model').catch(() => undefined)
+  // A read error throws: the caller keeps what it had (never the defaults, which would mean Claude).
+  const getModel = () => app.get('model')
   const setModel = (v) => app.set('model', v)
 
   // ---- the project's decision log ----

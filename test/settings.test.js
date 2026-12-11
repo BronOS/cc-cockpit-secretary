@@ -113,3 +113,26 @@ test('the page: a URL with a user name, password or query is not saved; nothing 
   assert.match(page.posted[3].error, /not saved/)
   assert.ok(!JSON.stringify(w.appStorage.map.get('model') || {}).includes('pw'))
 })
+test('the page shows the settings as stored now, and a read error gives no defaults and saves nothing', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  // Another window switched to Claude; this window's copy is up to a minute old.
+  w.appStorage.map.set('model', { ...w.appStorage.map.get('model'), provider: 'claude' })
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  assert.equal(page.posted[0].state.config.provider, 'claude')
+  // This window takes Claude at its refresh; then the store cannot be read: it keeps Claude, never the defaults.
+  await w.sec.refresh()
+  w.appStorage.fail = (op, k) => op === 'get' && k === 'model'
+  await w.sec.refresh()
+  page.send({ op: 'state' })
+  await until(() => page.posted.length === 2, 'state')
+  assert.equal(page.posted[1].state.configUnread, true)
+  assert.equal(page.posted[1].state.config.provider, 'claude', 'this window\'s last good copy')
+  page.send({ op: 'saveModel', config: { firstRun: 'unread' } })
+  await until(() => page.posted.length === 3, 'refused')
+  assert.match(page.posted[2].error, /storage down/)
+  w.appStorage.fail = null
+  assert.notEqual(w.appStorage.map.get('model').firstRun, 'unread', 'nothing written')
+})
