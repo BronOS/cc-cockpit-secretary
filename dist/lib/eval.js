@@ -71,9 +71,11 @@ function createEval(deps) {
     const { user, offer } = userFor(c, eff)
     const sent = { groups: eff.groups.map((g) => g.id), special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
     const res = await deps.model.judge({ system: systemOf(eff.text), user: user.text, schema: schemaOf(sent) })
-    // Only a model that was not reached (down, timed out, not set up, or Claude saying it cannot answer now) is an
-    // outage; an answer that came back unusable (cut at the token limit, empty, not JSON, an HTTP error) is the case's.
-    if (!res.ok) return { error: res.kind, outage: OUTAGE.has(res.kind) || res.unavailable === true }
+    // Only a model that was not reached (down, timed out, not set up, a server error, or Claude saying it cannot answer
+    // now) is an outage; an answer that came back unusable (cut at the token limit, empty, not JSON, a 4xx) is the case's.
+    // A server error (5xx) is the server's, like down; a 4xx is about this request, so it is the case's.
+    const serverError = res.kind === 'http' && typeof res.code === 'number' && res.code >= 500
+    if (!res.ok) return { error: res.kind, outage: OUTAGE.has(res.kind) || res.unavailable === true || serverError }
     const checked = checkAnswer(res.json, sent)
     if (!checked.ok) return { error: 'unusable' }
     return meets(c, checked.answer, eff.special)
