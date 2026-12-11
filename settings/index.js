@@ -127,6 +127,8 @@
     part(li, 'model').value = e.model || ''
     options(part(li, 'claudeModel'), state.choices.claudeModels, e.claudeModel)
     options(part(li, 'claudeEffort'), state.choices.claudeEfforts, e.claudeEffort)
+    // A row built while a Test runs (a refill) waits for it like the others.
+    li.querySelector('.test').disabled = !!testing
     refreshEntry(li)
     return li
   }
@@ -159,7 +161,7 @@
     const badge = li.querySelector('.key-state')
     badge.textContent = k.badge
     badge.className = `cc-badge ${k.tone} key-state`
-    const note = saved ? k.note : 'Save the model first: a key is tied to a saved server.'
+    const note = saved ? k.note : 'Save model first: a key is tied to a saved server.'
     if (part(li, 'keyNote').textContent !== note) part(li, 'keyNote').textContent = note
     part(li, 'key').hidden = li.querySelector('.set-key').hidden = !saved
     // Clear only when there is a key to clear (a disabled Clear read as broken).
@@ -189,8 +191,8 @@
     // One server is not a list: its fields are the card's own rows.
     if (single) list().setAttribute('role', 'none')
     else list().removeAttribute('role')
+    // One server is always open (its fields are the card's rows); with more, the person may close them all.
     if (single) setOpen(es[0], true)
-    else if (es.length && !es.some((li) => li.querySelector('.entry-toggle').getAttribute('aria-expanded') === 'true')) setOpen(es[0], true)
     $('keptHelp').hidden = single
     $('modelDesc').textContent = single
       ? 'Which model reads your items. Add a fallback server and Secretary uses it when this one does not work.'
@@ -267,23 +269,29 @@
   const place = (node, before) => (typeof list().moveBefore === 'function' ? list().moveBefore(node, before) : list().insertBefore(node, before))
   function reorder(update) {
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (!still && typeof list().startViewTransition === 'function') list().startViewTransition(update)
-    else if (!still && typeof document.startViewTransition === 'function') document.startViewTransition(update)
+    let t = null
+    if (!still && typeof list().startViewTransition === 'function') t = list().startViewTransition(update)
+    else if (!still && typeof document.startViewTransition === 'function') t = document.startViewTransition(update)
     else update()
+    // A quick second press skips the running transition (wanted: the update still runs); its promises then reject,
+    // which is not an error.
+    if (t) for (const done of [t.ready, t.finished]) if (done && typeof done.catch === 'function') done.catch(() => {})
   }
   function move(li, dir, btn) {
-    const es = entries()
-    const i = es.indexOf(li)
-    const j = i + dir
-    if (i < 0 || j < 0 || j >= es.length) return
+    // Everything read inside the update: with motion a view transition runs it later, and a second press before then
+    // must move from where the first one left the row (read outside, both presses made the same move).
     reorder(() => {
+      const es = entries()
+      const i = es.indexOf(li)
+      const j = i + dir
+      if (i < 0 || j < 0 || j >= es.length) return
       if (dir < 0) place(li, es[j])
       else place(es[j], li)
       renumber()
       if (document.activeElement !== btn) btn.focus()
+      $('announce').textContent = P.moveText(nameOf(li), j + 1, es.length)
+      say('modelResult', 'The new order is used once you save the model.')
     })
-    $('announce').textContent = P.moveText(nameOf(li), j + 1, es.length)
-    say('modelResult', 'The new order is used once you save the model.')
   }
   // Remove: the row goes and an Undo takes its place, until the next Save or refill.
   function remove(li) {
