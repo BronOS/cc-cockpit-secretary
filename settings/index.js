@@ -138,7 +138,9 @@
       o.title = P.fullTime(v.at)
       sel.appendChild(o)
     }
-    sel.disabled = $('revert').disabled = vs.length === 0
+    // No saved version yet: say so, not an empty picker beside a disabled Revert (QA S6).
+    sel.hidden = $('revert').hidden = vs.length === 0
+    $('noVersions').hidden = vs.length > 0
   }
 
   // Builds a list only when its data changed (logic.js dataKey): each reply and the 10 s poll call the renderers, and
@@ -172,10 +174,10 @@
     const p = state.policy
     $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
     rebuild('sources', p.sources, () => renderSources(p))
-    $('limits').textContent = `"Act on its items" lets Secretary press the item's own buttons (Mark read, Mark unread) when your instructions ask. Daily limits: ${p.dailyItems || 100} items acted on and 20 Autopilot sessions; at a limit, that kind of action pauses until tomorrow.`
+    $('limits').textContent = `"Act on its items" lets Secretary mark its items read when your instructions ask. Daily limits: ${p.dailyItems || 100} items acted on and 20 Autopilot sessions; at a limit, that kind of action pauses until tomorrow.`
     renderPlaybooks()
     // The day is in the key: at midnight "09:02" becomes "Yest 09:02" with no new data.
-    rebuild('log', [state.recent, state.done, P.dayOf(Date.now()), logAll], renderLog)
+    rebuild('log', [state.recent, state.done, state.instructions.groupNames, state.instructions.special, P.dayOf(Date.now()), logAll], renderLog)
   }
 
   // One row per source in columns: its name, then a switch for acting on its items and one for starting sessions.
@@ -221,7 +223,7 @@
   function renderLog() {
     const list = $('log')
     list.textContent = ''
-    const rows = P.logRows(state.recent, state.done)
+    const rows = P.logRows(state.recent, state.done, state.instructions)
     if (!rows.length) list.appendChild(el('li', 'empty', 'Nothing yet. Decisions show here as items arrive.'))
     const now = Date.now()
     const shown = logAll ? rows : rows.slice(0, LOG_FIRST)
