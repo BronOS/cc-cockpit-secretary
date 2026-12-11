@@ -189,3 +189,28 @@ test('Test right after the server comes up: no backoff carried from the window\'
   await until(() => page.posted.length === 1, 'test')
   assert.equal(page.posted[0].test.health.state, 'ready')
 })
+
+test('a model save carries the settings it edited; settings changed elsewhere since are not written back', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  const base = page.posted[0].state.configBase
+  assert.equal(typeof base, 'string')
+  // Another window switches to Claude meanwhile; this page, still showing Other, changes First run.
+  w.appStorage.map.set('model', { ...w.appStorage.map.get('model'), provider: 'claude' })
+  page.send({ op: 'saveModel', base, config: { ...page.posted[0].state.config, firstRun: 'unread3d' } })
+  await until(() => page.posted.length === 2, 'refused')
+  assert.equal(page.posted[1].changed, true)
+  assert.match(page.posted[1].error, /changed elsewhere/)
+  assert.equal(page.posted[1].state.config.provider, 'claude', 'the stored values, to show')
+  assert.equal(w.appStorage.map.get('model').provider, 'claude', 'nothing written')
+  assert.notEqual(w.appStorage.map.get('model').firstRun, 'unread3d')
+  // With the base it was just given, the save goes through.
+  page.send({ op: 'saveModel', base: page.posted[1].state.configBase, config: { firstRun: 'unread3d' } })
+  await until(() => page.posted.length === 3, 'saved')
+  assert.equal(page.posted[2].error, undefined)
+  assert.equal(w.appStorage.map.get('model').firstRun, 'unread3d')
+  assert.equal(w.appStorage.map.get('model').provider, 'claude')
+})

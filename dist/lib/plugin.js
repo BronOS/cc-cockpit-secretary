@@ -553,6 +553,12 @@ function start(ctx, opts = {}) {
   }
 
   const CHANGED_ELSEWHERE = 'the instructions were changed elsewhere since this page read them: nothing was saved'
+  const MODEL_CHANGED_ELSEWHERE = 'the model settings were changed elsewhere since this page read them: nothing was saved'
+  /**
+   * The model settings' base, as the page was given them: a hash of the stored settings (as read), so a page open since
+   * before another window's change cannot write that window's choice back with its next save (it spreads every field).
+   */
+  const configBaseOf = (stored) => require('./util').h(JSON.stringify(configOf(stored))).slice(0, 16)
   /**
    * Whether the level's newest version is no longer the one the page edited (`base`: the version number it was given).
    * A page that sends no base is not checked (an older page); one that does never overwrites a newer `ccc` set.
@@ -580,8 +586,11 @@ function start(ctx, opts = {}) {
       // showing another window's old choice writes it back with its next Save or Test.
       let config = cfg
       let configUnread = false
+      let configBase = null
       try {
-        config = configOf(await store.getModel())
+        const stored = await store.getModel()
+        config = configOf(stored)
+        configBase = configBaseOf(stored)
       } catch {
         configUnread = true
       }
@@ -611,6 +620,8 @@ function start(ctx, opts = {}) {
           // Ids for the page's logic, with the group's name as written and each action's label beside them for display.
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, actionLabel: actionLabel(r.action), undone: r.undone !== undefined })),
           config,
+          // Sent back as `base` with saveModel: a save over settings changed since is refused (`changed: true`).
+          configBase,
           ...(configUnread ? { configUnread: true } : {}),
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
@@ -638,7 +649,11 @@ function start(ctx, opts = {}) {
       if (op === 'saveModel') {
         return void reply('saved', async () => {
           // Over the stored settings, not this window's copy; unreadable ones are not written over.
-          const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
+          const stored = await store.getModel()
+          // A page that sends no base is not checked (an older page); one that does never overwrites a newer save.
+          const b = own(m, 'base')
+          if (b !== undefined && b !== configBaseOf(stored)) return { error: MODEL_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
+          const next = configOf({ ...configOf(stored), ...(isObj(own(m, 'config')) ? m.config : {}) })
           const bad = next.provider === 'other' ? urlProblem(next.url) : null
           if (bad) return { error: bad }
           const savedFrom = evalTag()
