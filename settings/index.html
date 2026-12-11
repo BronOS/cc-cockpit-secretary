@@ -202,6 +202,12 @@
         </div>
         <div class="cc-settings-card">
           <p class="card-foot" id="configNote" role="status" hidden>The saved model settings could not be read, so these fields are this window's copy. Save model stores them again.</p>
+          <div class="card-foot model-stale" id="modelStale" hidden>
+            <div class="stale" role="status">
+              <span id="modelStaleText"></span>
+              <button type="button" id="restoreModel">Put back my values</button>
+            </div>
+          </div>
           <div class="cc-settings-row">
             <div class="cc-settings-row-text">
               <span class="cc-settings-label" id="lProvider">Provider</span>
