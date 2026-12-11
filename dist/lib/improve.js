@@ -6,8 +6,8 @@
 // yes in the tab: the tab is the person's own (not an Autopilot run tab), so the save is theirs.
 //
 // - At most one tab per case a day, and the app's own limit on opened tabs applies; a refusal says why in fixed words.
-// - The tab opens focused only from a click on the page (the person asked to go there); from Wrong?'s box it opens
-//   unselected.
+// - The tab opens focused: it reads the case (an outsider's text) and may save the instructions, and its "ask me before
+//   saving" rule is prompt text only, so the person must be in it, from the page's click and from Wrong?'s box alike.
 
 const { realClock, dayOf, why } = require('./util')
 

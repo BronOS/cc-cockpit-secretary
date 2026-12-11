@@ -116,12 +116,12 @@ test('every command the Improve tab is told to run is one ccc secretary knows', 
   }
 })
 
-test('Improve with Claude: one unselected Claude tab on the saved case; Re-check and Open on the card', T, async () => {
+test('Improve with Claude: one focused Claude tab on the saved case; Re-check and Open on the card', T, async () => {
   const x = await setup()
   await wrong(x, 'a', { group: 'today', improve: true })
   await until(() => x.opened.length === 1, 'a tab opened')
   const id = x.w.sec.cases.ids()[0]
-  assert.equal(x.opened[0].focus, false)
+  assert.equal(x.opened[0].focus, true, 'the person is put in front of the tab that may save')
   assert.match(x.opened[0].prompt, new RegExp(`case ${id}`))
   assert.doesNotMatch(x.opened[0].prompt, /Title a|Full text/)
   const page = x.w.ctx.openPage('app')

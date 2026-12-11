@@ -206,11 +206,14 @@ function start(ctx, opts = {}) {
     log,
   })
   const improve = createImprove({ sessions: ctx.sessions, cases, storage: evalStorage, clock, log })
-  /** Wrong?'s case, saved in the background; with "Improve with Claude" ticked, a Claude tab opens on it (unselected). */
+  /**
+   * Wrong?'s case, saved in the background; with "Improve with Claude" ticked, a Claude tab opens on it, focused: it
+   * reads the outsider's case and may save, so the person is put in front of it.
+   */
   const savedCases = {
     add: async (seed) => {
       const id = await cases.add(seed)
-      if (id && seed.improve) await improve.open(id, { focus: false })
+      if (id && seed.improve) await improve.open(id, { focus: true })
       return id
     },
   }
