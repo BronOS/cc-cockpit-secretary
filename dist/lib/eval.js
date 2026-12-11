@@ -3,9 +3,12 @@
 //
 // - No side effects: a replay calls `model.judge` and nothing else: no verdict written, no action, no log entry,
 //   no claim, no counter of the live engine.
-// - One run at a time. A Save of the instructions starts `--runs 1` at the lowest priority: each case waits until
-//   the live queue is empty (a Save also re-judges every row), and a newer Save cancels it and starts over. `--runs 3`
-//   only from Re-check or `ccc secretary eval`, which replaces nothing that runs.
+// - One run at a time. A Save of the instructions or the model starts `--runs 1` at the lowest priority, in the
+//   window that saved only: each case waits until the live queue is empty (a Save also re-judges every row), and a
+//   newer Save cancels it and starts over. Another window's change cancels a run of the saved text here and marks the
+//   last result stale (`tag`). `--runs 3` only from Re-check or `ccc secretary eval`, which replaces nothing that runs.
+// - A result is written only when every call reached the model (an answer that does not validate counts, as the
+//   case's own "without a usable answer"); else the last result stays.
 // - `start` answers at once (a `ccc` call has 30 s); `status` reads the progress and the last result.
 // - Results carry ids and counts only. A case whose expected group is not in today's groups is skipped (not counted);
 //   a `partial` case (title and preview only) is replayed and counted like any other, and listed.
@@ -208,7 +211,16 @@ function createEval(deps) {
     return eff && eff.ok ? userFor(c, eff).user.text : null
   }
 
-  return { start, status, cost, userText, wait: () => latest || Promise.resolve(null), cancel: () => current && (current.cancelled = true) }
+  return {
+    start,
+    status,
+    cost,
+    userText,
+    wait: () => latest || Promise.resolve(null),
+    cancel: () => current && (current.cancelled = true),
+    /** Cancel a run of the saved text (not a draft's): what it rests on changed. */
+    cancelSaved: () => current && !current.effective && (current.cancelled = true),
+  }
 }
 
 module.exports = { createEval, LAST_KEY, LAST3_KEY, DRAFT_KEY }

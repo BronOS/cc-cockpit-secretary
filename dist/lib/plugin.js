@@ -259,7 +259,6 @@ function start(ctx, opts = {}) {
   /** What a re-check's result rests on: the model and the instructions in force (a result under others is stale). */
   const evalTag = () => require('./util').h(`${modelKey()}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
 
-  let refreshedOnce = false
   /**
    * Read the settings and both texts again; tell the engine when what a verdict rests on changed. `o.savedFrom`: the
    * eval tag before this window's own Save (the page's, or `ccc`'s here), whose re-check this window starts.
@@ -289,7 +288,9 @@ function start(ctx, opts = {}) {
     // their last result as stale (its tag is not today's) with Re-check beside it. Compared with the tag from before
     // the write, so a minute's refresh that read the new text first does not swallow the Save's re-check.
     if (o.savedFrom !== undefined && o.savedFrom !== evalTag() && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
-    refreshedOnce = true
+    // Changed elsewhere: a re-check running here is for the old text or model and would be dropped at its end; stop
+    // it now rather than spend its turns (a draft's run is for its own text and goes on).
+    else if (after !== before && o.savedFrom === undefined) evals.cancelSaved()
     await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
     if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()

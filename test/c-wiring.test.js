@@ -191,3 +191,34 @@ test('a Save in another window does not re-check here: the last result reads as 
   await settle(x)
   assert.doesNotMatch((await x.w.run(['eval', 'status'])).stdout, /changed since/)
 })
+
+test('a model Save on the page re-checks here; another window\'s change stops a re-check running here', T, async () => {
+  const x = await setup()
+  await wrong(x, 'a', { group: 'today' })
+  await until(() => x.w.sec.cases.count() === 1, 'saved')
+  x.server.chat = byTitle
+  const page = x.w.ctx.openPage('app')
+  page.send({ op: 'state' })
+  await until(() => page.posted.length === 1, 'state')
+  page.send({ op: 'saveModel', base: page.posted[0].state.configBase, config: { model: 'another-model' } })
+  await until(() => page.posted.length === 2, 'saved')
+  await settle(x)
+  const st = await x.w.sec.evals.status()
+  assert.ok(st.last, 'the model Save re-checked')
+  assert.equal(st.stale, false)
+  // A Re-check waits behind live work; meanwhile another window saves the global text: it stops here.
+  let busy = true
+  const idle = x.w.sec.engine.status
+  x.w.sec.engine.status = () => ({ ...idle(), due: busy ? 1 : idle().due })
+  assert.equal((await x.w.run(['eval', '--runs', '3'])).code, 0)
+  assert.ok((await x.w.sec.evals.status()).running)
+  x.w.appStorage.map.set('ins', { text: DEFAULT_TEXT + '\n# Notes\nfrom another window\n', at: x.clock.now() })
+  await x.w.sec.refresh()
+  const before = x.server.chats.length
+  busy = false
+  await settle(x)
+  // Only the live re-judges of the two rows the person did not correct: none of the stopped re-check's three replays.
+  assert.equal(x.server.chats.length - before, 2)
+  assert.equal((await x.w.sec.evals.status()).running, null)
+  assert.equal(await x.w.sec.evals.wait(), null, 'cancelled, nothing written')
+})
