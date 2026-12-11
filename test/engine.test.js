@@ -458,3 +458,23 @@ test('unreadable instructions: nothing is asked; a Save that fixes them judges w
   assert.equal(w.server.chats.length, 1)
   assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
 })
+
+test('a throw while judging ends the pass but not the work: the queue is picked up again shortly', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, appStorage, sources: [src] })
+  await w.sec.ready
+  let fails = 1
+  const claim = w.sec.store.claim
+  w.sec.store.claim = async (...a) => {
+    if (fails-- > 0) throw new Error('storage down')
+    return claim(...a)
+  }
+  await w.collect()
+  await clock.advance(3000)
+  assert.equal(w.server.chats.length, 0)
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.equal(w.server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
+})

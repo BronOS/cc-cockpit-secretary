@@ -39,6 +39,8 @@ const { dayOf, h, keyOf, realClock, why, withTimeout } = require('./util')
 const RETRY_MS = Object.freeze([60000, 5 * 60000, 30 * 60000])
 /** A failed read of a source's first-sight time is tried again after this. */
 const BASELINE_RETRY_MS = 30000
+/** After a pass of the queue ended with a throw. */
+const PUMP_RETRY_MS = 5000
 const CONTENT_MS = 25000
 const CONTENT_GAP_MS = 2000
 const SOURCE_NULLS = 3
@@ -436,6 +438,8 @@ function createEngine(deps) {
       }
     } catch (e) {
       log.warn(`engine: ${why(e)}`)
+      // A throw ends this pass: the queue is picked up again shortly, not at the next source change.
+      if (!disposed) wakeAt(clock.now() + PUMP_RETRY_MS)
     } finally {
       busy = false
     }
