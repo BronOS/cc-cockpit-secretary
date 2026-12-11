@@ -17,8 +17,9 @@ const { isObj } = require('./util')
 const RUNS_KEY = 'runs'
 
 /**
- * `storage`: ctx.storage; `live(tabId)`: the sessions part's memory ('run' | 'opening' | 'restoring' | 'unknown' |
- * false). Returns `runTabOf(tabId)` → Promise<false | 'run' | 'opening' | 'restoring' | 'unknown' | 'unreadable'>: false for a tab that may
+ * `storage`: ctx.storage; `live(tabId)`: the sessions part's memory ('run' | 'opening' | 'restoring' | 'suspect' |
+ * 'unknown' | false). Returns `runTabOf(tabId)` → Promise<false | 'run' | 'opening' | 'restoring' | 'suspect' | 'unknown' |
+ * 'unreadable'>: false for a tab that may
  * write, else why not.
  */
 function createRunTab(storage, live = () => false) {
@@ -47,6 +48,7 @@ function createRunTab(storage, live = () => false) {
 /** The refusal's text for `runTabOf`'s answer; `what`: what the call would do ("change the instructions"). */
 function runTabRefusal(why, what) {
   if (why === 'opening') return `refused for now: an Autopilot session is opening in this window and its tab is not known yet, so no Claude tab may ${what}; try again in a moment`
+  if (why === 'suspect') return `refused: this tab was open when Secretary restarted, and an Autopilot session tab from before the restart could not be matched, so it may be that one; it may not ${what} until it closes`
   if (why === 'restoring') return `refused for now: Secretary is matching its Autopilot session tabs after a restart, so no Claude tab may ${what}; try again in a minute`
   if (why === 'unknown') return `refused: an Autopilot session tab was opened without a tab id from the app, so no Claude tab may ${what} until the window reloads`
   if (why === 'unreadable') return `refused for now: Secretary's session records could not be read, so no Claude tab may ${what}; try again`
