@@ -205,9 +205,9 @@ test('keyLine: the key\'s server on its badge, and why it is not sent to the URL
   assert.equal(old.badge, 'Set')
   assert.equal(old.tone, 'amber')
   assert.match(old.note, /before keys were tied to a server/)
-  // Plain http to another machine: never sent.
+  // Plain http to another machine: sent, with a warning.
   assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'http://10.0.0.5:8000', selected: 'other', url: 'http://10.0.0.5:8000/v1', savedUrl: 'http://10.0.0.5:8000/v1' }),
-    { badge: 'Set for 10.0.0.5:8000', tone: 'amber', note: 'A key is never sent over plain http to another machine: use https.' })
+    { badge: 'Set for 10.0.0.5:8000', tone: 'amber', note: 'This key is sent unencrypted over plain http to another machine: anyone on the network in between can read it. Use https if the server offers it.' })
   // Claude selected, or a URL not yet usable: the badge only.
   assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'http://127.0.0.1:8000', selected: 'claude', url: 'https://x.example/v1', savedUrl: local }), { badge: 'Set for 127.0.0.1:8000', tone: 'green', note: '' })
   assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'garbage', selected: 'other', url: 'nope', savedUrl: local }), { badge: 'Set', tone: 'green', note: '' })

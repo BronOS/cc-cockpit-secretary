@@ -306,7 +306,9 @@ function createModel(cfg, deps) {
 
   /**
    * The headers for a request to `base`: `{ headers }`, or `{ problem }` (fixed words) when a key is set but may not
-   * go there: set for another origin (or before keys were tied to one), or plain http to another machine.
+   * go there: set for another origin (or before keys were tied to one). Plain http to another machine is sent: the
+   * page warns about it, the person decides (Oleg, 2026-12-11: "we can only warn, but can not refuse it"; a model on
+   * his own VM over plain http).
    */
   async function headers(json, base) {
     const out = json ? { 'content-type': 'application/json' } : {}
@@ -326,7 +328,6 @@ function createModel(cfg, deps) {
       return { problem: 'the URL is not an http(s) address' }
     }
     if (typeof origin !== 'string' || origin !== u.origin) return { problem: 'the API key was entered for another server: enter it again for this one' }
-    if (u.protocol === 'http:' && !isLoopback(u.hostname)) return { problem: 'the API key is never sent over plain http to another machine: use https' }
     out.authorization = `Bearer ${key}`
     return { headers: out }
   }

@@ -173,7 +173,7 @@ test('Other: health reads /models, the context it reports, and names a bad key',
   assert.equal((await createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: '' }, { fetch: srv.fetch }).health()).state, 'misconfigured')
 })
 
-test('the key goes only to the origin it was entered for, never over plain http to another machine', T, async () => {
+test('the key goes only to the origin it was entered for, plain http to another machine included', T, async () => {
   const secretsFor = (origin) => ({ get: async (k) => ({ apiKey: 'sk-test', apiKeyOrigin: origin })[k] })
   const run = async (url, origin) => {
     const srv = fakeServer()
@@ -190,10 +190,12 @@ test('the key goes only to the origin it was entered for, never over plain http 
   assert.match(moved.h.reason, /entered for another server/)
   // A key stored before keys were tied to a server (no origin) is not sent either.
   assert.equal((await run('https://openrouter.example/api/v1', undefined)).calls, 0)
-  // Plain http to another machine, even the key's own origin: refused.
+  // Plain http to another machine, at the key's own origin: sent (the page warns; the person decides).
   const lan = await run('http://192.168.1.10:8000/v1', 'http://192.168.1.10:8000')
-  assert.equal(lan.calls, 0)
-  assert.match(lan.h.reason, /never sent over plain http/)
+  assert.equal(lan.r.ok, true)
+  assert.ok(lan.sent >= 1)
+  // ...but still never to another origin over it.
+  assert.equal((await run('http://192.168.1.10:8000/v1', 'http://192.168.1.11:8000')).calls, 0)
   // Its own https origin: sent.
   const ok = await run('https://openrouter.example/api/v1', 'https://openrouter.example')
   assert.equal(ok.r.ok, true)

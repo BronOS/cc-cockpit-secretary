@@ -140,8 +140,8 @@
 
   /**
    * The API key's badge and note. The host ties a key to the origin of the URL saved when it was set (`keyServer`) and
-   * sends it only there, and never over plain http to another machine (model.js `headers`); the page says so before a
-   * Test fails on it. `url` is the URL as typed, `savedUrl` the saved one (Set key ties the key to the saved URL).
+   * sends it only there (model.js `headers`); the page says so before a Test fails on it. Over plain http to another
+   * machine the key is sent, and the page warns (the person's call, not a refusal). `url` is the URL as typed, `savedUrl` the saved one (Set key ties the key to the saved URL).
    * Returns `{ badge, tone: green|amber|grey, note }`.
    */
   function keyLine({ keySet, keyServer, selected, url, savedUrl }) {
@@ -158,7 +158,7 @@
     const then = saved && new URL(saved).origin === here.origin ? 'Set the key again' : 'Save this URL, then set the key again'
     if (!server) return { badge, tone: 'amber', note: `This key was set before keys were tied to a server, so it is not sent. ${then}.` }
     if (server.origin !== here.origin) return { badge, tone: 'amber', note: `This key is for ${server.host}, so it is not sent to ${here.host}. ${then}.` }
-    if (here.protocol === 'http:' && !isLoopback(here.hostname)) return { badge, tone: 'amber', note: 'A key is never sent over plain http to another machine: use https.' }
+    if (here.protocol === 'http:' && !isLoopback(here.hostname)) return { badge, tone: 'amber', note: 'This key is sent unencrypted over plain http to another machine: anyone on the network in between can read it. Use https if the server offers it.' }
     return { badge, tone: 'green', note: '' }
   }
 
