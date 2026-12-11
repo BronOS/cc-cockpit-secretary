@@ -384,7 +384,8 @@ function start(ctx, opts = {}) {
 
   const status = async () => {
     const p = actor.policy()
-    return { provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
+    const requestsToday = await store.requestsToday().catch(() => null)
+    return { requestsToday, provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
   }
   /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
   const explainOf = (source, id) => {

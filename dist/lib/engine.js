@@ -566,6 +566,7 @@ function createEngine(deps) {
   /** One model call and its check; null when it failed (the queue entry is already rescheduled). */
   async function ask(q, userText, sent) {
     counters.requests++
+    if (deps.store.countRequest) deps.store.countRequest().catch(() => {})
     const res = await deps.model.judge({ system: systemOf(eff.text), user: userText, schema: schemaOf(sent) })
     if (!res.ok) {
       if (res.kind === 'timeout') {

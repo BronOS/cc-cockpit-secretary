@@ -226,7 +226,10 @@ function statusText(s) {
   lines.push(`Items: ${s.engine.items} in the feeds, ${s.engine.judged} judged, ${s.engine.pending} not judged yet, ${s.engine.failed} gave no usable answer; queue ${s.engine.queue}`)
   lines.push(`Today: ${s.engine.today.placed} placed, ${s.engine.today.did} acted on, ${s.engine.today.would} with something it would do${s.engine.medianMs !== null ? `; ${(s.engine.medianMs / 1000).toFixed(1)} s per item` : ''}`)
   const c = s.engine.counters
-  lines.push(`Since start: ${c.requests} requests, ${c.cacheHits} from the cache, ${c.invalid} unusable answers, ${c.timeouts} timeouts`)
+  // A window's own counters: another window, or this one before a restart, may have asked for the verdicts it took
+  // from the cache. The app-wide line says how many requests were made today.
+  lines.push(`This window since it started: ${c.requests} requests, ${c.cacheHits} verdicts taken from the cache (asked by another window or before a restart), ${c.invalid} unusable answers, ${c.timeouts} timeouts`)
+  if (typeof s.requestsToday === 'number') lines.push(`Model requests today, all windows: ${s.requestsToday}`)
   if (s.engine.lastError) lines.push(`Last error: ${s.engine.lastError.category}${s.engine.lastError.code !== null ? ` ${s.engine.lastError.code}` : ''}`)
   return lines.join('\n')
 }

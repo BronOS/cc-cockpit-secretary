@@ -3,7 +3,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const T = { timeout: 5000 }
 const { afterEach } = require('node:test')
-const { makeWindow, fakeSource, fakeClock, fakeAppStorage, item, until, cleanup } = require('./helpers')
+const { makeWindow, fakeSource, fakeClock, fakeAppStorage, fakeServer, item, until, cleanup } = require('./helpers')
 
 afterEach(cleanup)
 
@@ -98,4 +98,20 @@ test('policy: read only, the switches and the limits; status and why say what ac
   await clock.advance(61000)
   assert.match((await w.run(['policy'])).stdout, /cannot be read/)
   assert.match((await w.run(['why', 'mail:a'])).stdout, /Gates: the settings cannot be read, nothing runs/)
+})
+
+test('status: a window that took every verdict from the cache says so, and today\'s requests count all windows', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 60000)])] })
+  await a.collect()
+  await clock.advance(3000)
+  const b = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 60000)])] })
+  await b.collect()
+  await clock.advance(3000)
+  assert.equal(server.chats.length, 1)
+  const st = (await b.run(['status'])).stdout
+  assert.match(st, /This window since it started: 0 requests, 1 verdicts taken from the cache \(asked by another window or before a restart\)/)
+  assert.match(st, /Model requests today, all windows: 1/)
 })

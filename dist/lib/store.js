@@ -187,6 +187,16 @@ function createStore(app, project, opts = {}) {
     return { record, first, firstAt: firstOfRev }
   }
 
+  /**
+   * Today's judging requests across every window and project (`d:<day>:req`, pruned with the other day keys): a
+   * window's own counters start at 0 and miss what another window or the run before a restart asked.
+   */
+  const countRequest = () => app.increment(`d:${dayOf(clock.now())}:req`)
+  async function requestsToday() {
+    const n = await app.get(`d:${dayOf(clock.now())}:req`)
+    return typeof n === 'number' ? n : 0
+  }
+
   /** The item went from unread to read at `rev` after a verdict judged it unread (history's "handled"). */
   async function noteRead(source, id, rev) {
     const rec = await getItem(source, id)
@@ -431,7 +441,7 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
+  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
 }
 
 /** A verdict without its text (only the newest one keeps it). */
