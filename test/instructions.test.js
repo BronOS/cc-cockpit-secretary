@@ -10,8 +10,8 @@ test('the default text reads: five groups, filed special, no playbooks', T, () =
   assert.deepEqual(p.groups.map((g) => g.id), ['now', 'today', 'fyi', 'rest', 'filed'])
   assert.equal(p.groups.find((g) => g.special).id, 'filed')
   assert.deepEqual(p.autopilot, [])
-  // Every "never" rule names the group the item goes to instead.
-  for (const l of DEFAULT_TEXT.split('\n').filter((x) => /^- Never /.test(x))) assert.match(l, /: put it in (now|today|fyi|rest) instead\.$/, l)
+  // Every "never" rule names a group: where the item goes instead, or the lowest it may go.
+  for (const l of DEFAULT_TEXT.split('\n').filter((x) => /^- Never /.test(x))) assert.match(l, /: (put it in (now|today|fyi|rest) instead|never lower than (now|today|fyi|rest))\.$/, l)
   assert.match(DEFAULT_TEXT, /mentions me \(an @-mention, or my name in the text\)/)
 })
 

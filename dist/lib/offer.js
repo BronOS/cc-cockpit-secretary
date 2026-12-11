@@ -4,12 +4,14 @@
 // the acting side treats it as the action `file`.
 //
 // - The item's own actions as its source declares them now (`markRead`, `markUnread`, …), except `open` (it
-//   opens a window on the person's screen and changes nothing) and `done` (decided: there is no done at the source).
+//   opens a window on the person's screen and changes nothing), `done` and `archive` (decided: no done or archive at
+//   the source in this version, whatever the source declares; trials saw the default text archive a thread holding
+//   the person's own promise).
 // - `autopilot:<name>` for each playbook named in the instructions' `# Autopilot` list.
 // An id is used as it is in the answer schema's enum, so only ids of the feed contract's shape pass (feed.js already
 // checked them: `^[a-z][A-Za-z0-9-]{0,39}$`).
 
-const LEFT_OUT = new Set(['open', 'done'])
+const LEFT_OUT = new Set(['open', 'done', 'archive'])
 const AUTOPILOT = 'autopilot:'
 const MAX_OFFER = 28 // 8 item actions (the feed's cap) + 20 playbooks
 
