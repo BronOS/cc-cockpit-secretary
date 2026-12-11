@@ -36,13 +36,16 @@
 //   reason and since. An unusable answer (not JSON, off the schema) is the item's, not the server's: returned as
 //   0.1.2 returned it, no failover. A failed entry is skipped for new requests until a re-check passes, so a dead first
 //   server costs one failure, not one per item.
-// - Re-checks (`recheck()`, on the plugin's minute tick): each failed entry's health check (as above) every 60 s; when
-//   it passes the entry is used again, so an earlier entry that works again is gone back to. A health check passes
+// - Re-checks (`recheck()`, on a timer 60 s after the failure and on the plugin's minute tick): each failed entry's
+//   health check (as above); when it passes the entry is used again, so an earlier entry that works again is gone
+//   back to. A check that ends after a usable answer from the entry is dropped. A health check passes
 //   while Claude is signed out or a server lists its models but fails every chat, so each time an entry that passed
 //   one fails a real request again the interval doubles, to 10 minutes; only a usable answer from it resets it.
-// - All entries failed: each is tried in order, under its own backoff, as 0.1.2's one model was, and the last
+// - All entries failed before a request: each is tried in order, under its own backoff, as 0.1.2's one model was. A
 //   failure is returned with 0.1.2's kinds and codes, so the engine and eval treat it as before (an outage keeps the
-//   last result). A one-entry list behaves exactly as 0.1.2's single model.
+//   last result); an outage on any server the request tried wins over another server's 4xx (isOutage). Before each
+//   next server the live list is read again: a server removed or changed meanwhile is never tried. A one-entry list
+//   behaves exactly as 0.1.2's single model.
 // - The verdict cache rests on `connectionId` (plugin.js modelKey), one for the whole list: switching between entries
 //   or editing them never re-judges.
 // Nothing here logs item text, an answer or a key: only fixed words and numbers.
@@ -63,11 +66,11 @@ const NAME_MAX = 40
 // migration and a downgrade still finds its key.
 const MIGRATED_ID = 's0'
 const ID_RE = /^[a-z][a-z0-9]{0,23}$/
-const CONNECTION_ID_MAX = 600
+// Room for any 0.1.2 model key (an origin from a URL of up to 2000 characters and a model name of up to 200): a migrated
+// connectionId must read back as it was written, or a later Save would store another one and re-judge everything.
+const CONNECTION_ID_MAX = 2400
 const RECHECK_MS = 60000
 const RECHECK_MAX_MS = 10 * 60000
-// The minute tick fires at most this much before an entry's re-check time comes due: it is checked then, not a minute late.
-const RECHECK_SLACK_MS = 5000
 const CLAUDE_BIN = 'claude'
 // The fixed part of every Claude run, in order (the argv of the probe this plugin was built against).
 const CLAUDE_FIXED = Object.freeze(['-p', '--restricted', '--safe-mode', '--strict-mcp-config', '--tools', '', '--permission-prompts', 'none', '--no-session-persistence', '--output-format', 'json'])
@@ -198,7 +201,8 @@ function configOf(raw) {
     }
     if (servers.length) {
       const cid = own(raw, 'connectionId')
-      const connectionId = typeof cid === 'string' && cid.length > 0 && cid.length <= CONNECTION_ID_MAX && !/[\u0000-\u001f]/.test(cid) ? cid : legacyKeyOf(servers[0])
+      // Any text 0.1.2's model key could be (a model name may hold a newline): it is only ever hashed.
+      const connectionId = typeof cid === 'string' && cid.length > 0 && cid.length <= CONNECTION_ID_MAX ? cid : legacyKeyOf(servers[0])
       return { connectionId, servers, firstRun }
     }
   }
@@ -450,12 +454,18 @@ function createConnection(c, deps) {
     const out = json ? { 'content-type': 'application/json' } : {}
     let key
     let origin
+    let again
     try {
       key = deps.secrets ? await deps.secrets.get(names.key) : undefined
       origin = typeof key === 'string' && key ? await deps.secrets.get(names.origin) : undefined
+      // The key read again after its origin: a Set key landing between the two reads (old key deleted, new origin
+      // written, new key written) would otherwise pair the old key with the new origin and send it there. The page's
+      // handler deletes the key before it writes the origin, so an unchanged key here means the origin read is its own.
+      again = typeof key === 'string' && key ? await deps.secrets.get(names.key) : key
     } catch {
       return { problem: 'the API key could not be read' }
     }
+    if (again !== key) return { problem: 'the API key changed while it was read: try again' }
     if (typeof key !== 'string' || !key) return { headers: out }
     let u
     try {
@@ -589,27 +599,46 @@ function failureOf(r, conn) {
 }
 
 /**
+ * Whether a failure means the model was not there (eval.js's outage: down, a timeout, not set up, a 5xx, Claude saying
+ * it cannot answer now), not an answer about this item. A request with an outage on any server it tried is an outage,
+ * whatever a later server said: a 503 from the first and a 400 from the second is not the item's fault.
+ */
+const isOutage = (r) => r.kind === 'down' || r.kind === 'timeout' || r.kind === 'refused' || r.unavailable === true || (r.kind === 'http' && typeof r.code === 'number' && r.code >= 500)
+
+/**
  * The list. `cfg()`: the `model` record now (read fresh: the page changes it). `deps`: a connection's (above), plus
- * `fresh()` (the stored record, read before each request: another window's Save takes effect before this one's
- * refresh) and `changed()` (called when it differs).
+ * `fresh()` (the stored record, read before each request and before each next server tried: another window's Save
+ * takes effect before this one's refresh), `changed()` (called when it differs) and `timers` (true: a failed entry's
+ * re-check runs on the clock at its time, besides the plugin's minute tick; Test's throwaway list has none). `dispose()`
+ * clears those timers.
  */
 function createModel(cfg, deps) {
   const clock = deps.clock || realClock
   const log = deps.log || { info() {}, warn() {} }
   const conf = () => configOf(typeof cfg === 'function' ? cfg() : cfg)
-  // id -> { sig, conn, failed: { kind, reason, since } | null, checkAt, streak, cleared, checking }
+  // id -> { sig, conn, failed: { kind, reason, since } | null, checkAt, streak, cleared, checking, okAt, timer }
   const slots = new Map()
+  let disposed = false
+  const unarm = (s) => {
+    if (s.timer != null) clock.clearTimeout(s.timer)
+    s.timer = null
+  }
 
   /** The entries now, each with its slot; an edited entry gets a new connection and starts over. */
   function entries() {
     const c = conf()
     const ids = new Set(c.servers.map((e) => e.id))
-    for (const id of [...slots.keys()]) if (!ids.has(id)) slots.delete(id)
+    for (const [id, s] of [...slots]) {
+      if (ids.has(id)) continue
+      unarm(s)
+      slots.delete(id)
+    }
     return c.servers.map((e) => {
       const sig = sigOf(e)
       let s = slots.get(e.id)
       if (!s || s.sig !== sig) {
-        s = { sig, conn: createConnection(e, deps), failed: null, checkAt: 0, streak: 0, cleared: false, checking: false }
+        if (s) unarm(s)
+        s = { sig, conn: createConnection(e, deps), failed: null, checkAt: 0, streak: 0, cleared: false, checking: false, okAt: -1, timer: null }
         slots.set(e.id, s)
       }
       return { e, s }
@@ -626,17 +655,71 @@ function createModel(cfg, deps) {
     if (!fromHealth && s.cleared) s.streak++
     s.cleared = false
     s.failed = { kind: f.kind, reason: f.reason, since: s.failed ? s.failed.since : now }
-    s.checkAt = now + interval(s) - RECHECK_SLACK_MS
+    // From the failure: the re-check comes at its time, not at the minute tick after it.
+    s.checkAt = now + interval(s)
+    unarm(s)
+    if (deps.timers === true && !disposed) {
+      s.timer = clock.setTimeout(() => {
+        s.timer = null
+        recheck().catch(() => {})
+      }, s.checkAt - now)
+    }
   }
   function healthPassed(s) {
+    s.okAt = clock.now()
+    unarm(s)
     if (!s.failed) return
     s.failed = null
     s.cleared = true
   }
   function answered(s) {
+    s.okAt = clock.now()
+    unarm(s)
     s.failed = null
     s.cleared = false
     s.streak = 0
+  }
+
+  /**
+   * Whether `e` may still be sent items: this window's list (a refresh meanwhile) and the stored one (another window's
+   * Save) still hold it with the same fields. Asked before each next server of a request, so a server removed or
+   * changed while the request waited on another is never tried.
+   */
+  async function stillHere(e) {
+    if (!conf().servers.some((x) => x.id === e.id && sigOf(x) === sigOf(e))) return false
+    if (typeof deps.fresh !== 'function') return true
+    try {
+      return configOf(await deps.fresh()).servers.some((x) => x.id === e.id && sigOf(x) === sigOf(e))
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * The background re-check (on each failed entry's timer and the plugin's minute tick): each failed entry whose time
+   * came, by its health check; one that passes is used again from the next request. Never a request with an item. A
+   * result older than the entry's last success (a slow /models answer arriving after a chat worked) is dropped.
+   */
+  async function recheck() {
+    for (const x of entries()) {
+      const s = x.s
+      if (!s.failed || s.checking || clock.now() < s.checkAt) continue
+      s.checking = true
+      const started = clock.now()
+      let r
+      try {
+        r = await s.conn.health()
+      } catch {
+        r = { state: 'down', kind: 'unreachable', reason: 'health check failed' }
+      } finally {
+        s.checking = false
+      }
+      // An edit meanwhile replaced the slot: this answer is for the old fields.
+      if (slots.get(x.e.id) !== s || disposed) continue
+      if (s.okAt >= started) continue
+      if (r.state === 'ready') healthPassed(s)
+      else markFailed(s, { kind: r.kind || 'unreachable', reason: r.reason || r.state }, true)
+    }
   }
 
   /**
@@ -717,9 +800,11 @@ function createModel(cfg, deps) {
       return { state: 'misconfigured', reason }
     },
     /**
-     * One request: the entries not failed, in order; a server failure moves on to the next at once. When none of them
-     * answered, the failed ones skipped are tried too (all down: as 0.1.2's single model, under each one's backoff).
-     * The answer carries `server`, the entry's id; a failure is the last entry's, in 0.1.2's kinds.
+     * One request: the entries not failed, in order; a server failure moves on to the next at once. When every entry
+     * had failed before the request, they are all tried in order (all down: as 0.1.2's single model, under each one's
+     * backoff); an entry failing now is not tried again in the same request (the next one tries it). The answer carries
+     * `server`, the entry's id; a failure is returned in 0.1.2's kinds: the last outage when any server tried had one
+     * (isOutage), else the last failure.
      */
     async judge(req) {
       const list = entries()
@@ -729,10 +814,16 @@ function createModel(cfg, deps) {
       }
       const tried = new Set()
       let last = null
+      let outage = null
       for (const pass of [0, 1]) {
+        if (pass === 1 && tried.size > 0) break
         for (let i = 0; i < list.length; i++) {
           const { e, s } = list[i]
           if (tried.has(e.id) || (pass === 0 && s.failed)) continue
+          if (tried.size > 0 && !(await stillHere(e))) {
+            changed()
+            continue
+          }
           tried.add(e.id)
           const r = await s.conn.judge(req)
           if (r.ok) {
@@ -744,32 +835,15 @@ function createModel(cfg, deps) {
           markFailed(s, f)
           if (list.length > 1) log.info(`model: server ${i + 1} failed (${f.kind})`)
           last = r
+          if (isOutage(r)) outage = r
         }
       }
-      return last || { ok: false, kind: 'down' }
+      return outage || last || { ok: false, kind: 'down' }
     },
-    /**
-     * The background re-check (the plugin's minute tick): each failed entry whose time came, by its health check; one
-     * that passes is used again from the next request. Never a request with an item.
-     */
-    async recheck() {
-      for (const x of entries()) {
-        const s = x.s
-        if (!s.failed || s.checking || clock.now() < s.checkAt) continue
-        s.checking = true
-        let r
-        try {
-          r = await s.conn.health()
-        } catch {
-          r = { state: 'down', kind: 'unreachable', reason: 'health check failed' }
-        } finally {
-          s.checking = false
-        }
-        // An edit meanwhile replaced the slot: this answer is for the old fields.
-        if (slots.get(x.e.id) !== s) continue
-        if (r.state === 'ready') healthPassed(s)
-        else markFailed(s, { kind: r.kind || 'unreachable', reason: r.reason || r.state }, true)
-      }
+    recheck,
+    dispose() {
+      disposed = true
+      for (const s of slots.values()) unarm(s)
     },
     /** For status: the first entry's backoff (a one-entry list: 0.1.2's). */
     state: () => {
@@ -779,4 +853,4 @@ function createModel(cfg, deps) {
   }
 }
 
-module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, failureOf, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, failureOf, isOutage, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

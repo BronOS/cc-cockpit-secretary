@@ -14,7 +14,7 @@ test('the page: state on hello, the key set and cleared but never posted back', 
   await until(() => page.posted.length === 1, 'state')
   assert.equal(page.posted[0].state.keySet, false)
   assert.equal(page.posted[0].state.config.provider, 'other')
-  page.send({ op: 'setKey', key: 'sk-very-secret' })
+  page.send({ op: 'setKey', key: 'sk-very-secret', url: page.posted[0].state.config.url })
   await until(() => page.posted.length === 2, 'saved')
   assert.equal(page.posted[1].state.keySet, true)
   assert.equal(w.ctx.secretsMap.get('apiKey'), 'sk-very-secret')

@@ -82,14 +82,14 @@ test('the page: a key per server, tied to that server\'s saved origin; id-less i
   const w = makeWindow({ server: net, model: LIST })
   await w.sec.ready
   const page = w.ctx.openPage('app')
-  let r = await ask(page, { op: 'setKey', id: 'sb', key: 'sk-vm' })
+  let r = await ask(page, { op: 'setKey', id: 'sb', key: 'sk-vm', url: B.url })
   assert.equal(w.ctx.secretsMap.get('apiKey:sb'), 'sk-vm')
   assert.equal(w.ctx.secretsMap.get('apiKeyOrigin:sb'), 'http://192.168.1.10:8000')
   assert.deepEqual(r.state.servers.map((x) => x.keySet), [false, true])
-  r = await ask(page, { op: 'setKey', key: 'sk-first' })
+  r = await ask(page, { op: 'setKey', key: 'sk-first', url: A.url })
   assert.equal(w.ctx.secretsMap.get('apiKey:sa'), 'sk-first')
   assert.equal(w.ctx.secretsMap.get('apiKeyOrigin:sa'), 'http://127.0.0.1:8000')
-  assert.equal((await ask(page, { op: 'setKey', id: 'nope', key: 'k' })).error, 'no such server: save it first')
+  assert.equal((await ask(page, { op: 'setKey', id: 'nope', key: 'k', url: A.url })).error, 'no such server: save it first')
   r = await ask(page, { op: 'clearKey', id: 'sb' })
   assert.equal(w.ctx.secretsMap.has('apiKey:sb'), false)
   assert.deepEqual(r.state.servers.map((x) => x.keySet), [true, false])
@@ -250,4 +250,44 @@ test('the page: a server another window edited shows its stored words, and no wa
   w.appStorage.map.set('model', { ...LIST, servers: [{ ...A, name: 'Mac 3' }, B] })
   const s2 = (await ask(page, { op: 'state' })).state
   assert.deepEqual([s2.servers[0].name, s2.servers[0].state, s2.servers[0].failed.kind], ['Mac 3', 'failed', 'unreachable'])
+})
+
+// ---- review fixes (Codex sol/high on v0.1.2..e50a22d) ----
+
+test('Set key from a page showing a server another window has since changed is refused; nothing stored', T, async () => {
+  const net = twoServers()
+  const w = makeWindow({ server: net, model: LIST })
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  const shown = (await ask(page, { op: 'hello' })).state
+  // Another window points row sa at the VM.
+  w.appStorage.map.set('model', { ...LIST, servers: [{ ...A, url: B.url }, B] })
+  const r = await ask(page, { op: 'setKey', id: 'sa', key: 'sk-for-the-mac', url: shown.config.servers[0].url })
+  assert.equal(r.changed, true)
+  assert.match(r.error, /changed in another window since the page showed it/)
+  assert.equal(r.state.config.servers[0].url, B.url, 'the page is given the server as it is now')
+  assert.equal(w.ctx.secretsMap.has('apiKey:sa'), false)
+  // No URL at all: refused too.
+  assert.match((await ask(page, { op: 'setKey', id: 'sa', key: 'k' })).error, /did not say which server/)
+  assert.equal(w.ctx.secretsMap.has('apiKey:sa'), false)
+  // The URL it shows now: saved, tied to it.
+  await ask(page, { op: 'setKey', id: 'sa', key: 'sk-vm', url: B.url })
+  assert.equal(w.ctx.secretsMap.get('apiKeyOrigin:sa'), 'http://192.168.1.10:8000')
+})
+
+test('the saved corrections\' tag: one server keeps 0.1.2\'s; two on one origin swapped is another', T, async () => {
+  const P1 = { id: 'sp', type: 'other', name: '', url: 'http://127.0.0.1:8000/v1', model: 'qwen-test' }
+  const P2 = { id: 'sq', type: 'other', name: '', url: 'http://127.0.0.1:8000/v2', model: 'qwen-test' }
+  const w = makeWindow({ model: { v: 2, connectionId: 'conn-1', servers: [P1, P2], firstRun: 'all' } })
+  await w.sec.ready
+  const t1 = w.sec.evalTag()
+  const page = w.ctx.openPage('app')
+  const s = (await ask(page, { op: 'hello' })).state
+  await ask(page, { op: 'saveModel', base: s.configBase, config: { servers: [s.config.servers[1], s.config.servers[0]] } })
+  assert.notEqual(w.sec.evalTag(), t1)
+  // One server: 0.1.2's formula, so a migrated list's last result is not stale.
+  const one = makeWindow()
+  await one.sec.ready
+  const eff = one.sec.engine.effective()
+  assert.equal(one.sec.evalTag(), h(`other:http://127.0.0.1:8000:qwen-test\u0000${eff.text}\u0000${eff.ok}`).slice(0, 16))
 })

@@ -78,6 +78,8 @@ function start(ctx, opts = {}) {
     // The stored settings, read at each request: a save in another window takes effect before this one's refresh.
     fresh: () => store.getModel(),
     changed: () => void refresh(),
+    // A failed server is checked again at its time, not at the next minute tick.
+    timers: true,
   })
 
   // The model's part of every verdict's basis: one id for the whole list of servers (Oleg, 2026-12-11: "it could use
@@ -260,9 +262,11 @@ function start(ctx, opts = {}) {
   /**
    * What a re-check's result rests on: the servers and the instructions in force (a result under others is stale). Not
    * the connectionId: the saved corrections measure the models, so an edit of the list re-checks them, as a model change
-   * did in 0.1.2. Each server in 0.1.2's model key words, so a migrated, unedited list keeps 0.1.2's tag (not stale).
+   * did in 0.1.2. One server: 0.1.2's model key, so a migrated, unedited list keeps 0.1.2's tag (not stale). Two or
+   * more: each server's whole base URL and model (sigOf), so two servers on one origin, swapped, are another tag.
    */
-  const evalTag = () => require('./util').h(`${cfg.servers.map(legacyKeyOf).join('\u0001')}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
+  const evalModels = () => (cfg.servers.length === 1 ? legacyKeyOf(cfg.servers[0]) : JSON.stringify(cfg.servers.map(sigOf)))
+  const evalTag = () => require('./util').h(`${evalModels()}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
 
   /**
    * Read the settings and both texts again; tell the engine when what a verdict rests on changed. `o.savedFrom`: the
@@ -577,6 +581,8 @@ function start(ctx, opts = {}) {
   }
 
   const CHANGED_ELSEWHERE = 'the instructions were changed elsewhere since this page read them: nothing was saved'
+  const KEY_NO_URL = 'the page did not say which server the key is for: reload the page and set it again'
+  const KEY_CHANGED_ELSEWHERE = 'this server was changed in another window since the page showed it, so the key was not saved: check its URL and set the key again'
   const MODEL_CHANGED_ELSEWHERE = 'the model settings were changed elsewhere since this page read them: nothing was saved'
   /**
    * The model settings' base, as the page was given them: a hash of the stored settings (as read), so a page open since
@@ -774,6 +780,12 @@ function start(ctx, opts = {}) {
           if (!e) return { error: 'no such server: save it first' }
           const base = baseUrl(e.url)
           if (!base) return { error: 'save the server URL first: the key is tied to it' }
+          // `url`: the server's URL as the page showed it (like the marketplace's `expect`). A page open since before
+          // another window changed this row to another server would otherwise tie the key typed for the old one to the
+          // new one, and the next request would send it there.
+          const shown = baseUrl(own(m, 'url'))
+          if (!shown) return { error: KEY_NO_URL }
+          if (new URL(shown).origin !== new URL(base).origin) return { error: KEY_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
           const n = keyNames(e.id)
           // The old key goes first: between the two writes it would otherwise pair with the new origin.
           await ctx.secrets.delete(n.key).catch(() => {})
@@ -881,6 +893,8 @@ function start(ctx, opts = {}) {
     ready,
     refresh,
     status,
+    /** What the saved corrections' last result rests on (tests: a change of it reads the result as stale). */
+    evalTag: () => evalTag(),
     get sources() {
       return sources
     },
@@ -898,6 +912,7 @@ function start(ctx, opts = {}) {
         } catch {}
       }
       engine.dispose()
+      model.dispose()
       watch.dispose()
       evals.cancel()
       if (sources) sources.dispose()

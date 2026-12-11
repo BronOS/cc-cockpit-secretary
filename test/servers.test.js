@@ -5,7 +5,7 @@ const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
 const T = { timeout: 5000 }
 const { createModel, configOf, storedOf, serversFrom, keyNames, legacyKeyOf, MIGRATED_ID, MAX_SERVERS, NAME_MAX, RECHECK_MS } = require('../dist/lib/model')
-const { fakeClaude, fakeServer, fakeClock, chatAnswer, verdict, tempDir, cleanup } = require('./helpers')
+const { fakeClaude, fakeServer, fakeClock, chatAnswer, verdict, tempDir, until, cleanup } = require('./helpers')
 
 afterEach(cleanup)
 const req = { system: 'SYS', user: 'USER TEXT', schema: { type: 'object' } }
@@ -169,15 +169,15 @@ test('a server that passes its health check but fails every request is re-checke
     assert.equal(byId(m, 'sa').state, 'inUse', 'the health check passed')
     await m.judge(req)
   }
-  // 60 s, then doubling to 10 minutes (each less the tick's slack).
-  assert.deepEqual(gaps.map((g) => Math.round(g / 1000)), [55, 115, 235, 475, 595, 595])
+  // 60 s from the failure, then doubling to 10 minutes.
+  assert.deepEqual(gaps.map((g) => Math.round(g / 1000)), [60, 120, 240, 480, 600, 600])
   net.a.chat = () => chatAnswer(verdict())
   await clock.advance(byId(m, 'sa').failed.checkAt - clock.now())
   await m.recheck()
   assert.equal((await m.judge(req)).server, 'sa')
   net.a.chat = () => ({ status: 500, json: {} })
   await m.judge(req)
-  assert.equal(Math.round((byId(m, 'sa').failed.checkAt - clock.now()) / 1000), 55)
+  assert.equal(Math.round((byId(m, 'sa').failed.checkAt - clock.now()) / 1000), 60)
 })
 
 test('all down: the outage of 0.1.2 (the last failure in its kinds, each server under its own backoff)', T, async () => {
@@ -348,4 +348,110 @@ test('describe and servers: names default to the host or "Claude", sendsTo per s
   )
   const d = m.describe()
   assert.deepEqual([d.provider, d.label, d.sendsTo, d.inUse], ['other', 'qwen', null, 'sa'])
+})
+
+// ---- review fixes (Codex sol/high on v0.1.2..e50a22d) ----
+
+test('a key rotated between the reads of a key and its origin is never sent with the new origin', T, async () => {
+  // Entry sa now points at B's server; Set key for it is running: the old key is read, then the new origin.
+  const reads = { key: ['sk-old', 'sk-new'], origin: ['http://192.168.1.10:8000'] }
+  const secrets = { get: async (k) => (k === 'apiKey:sa' ? reads.key.shift() : k === 'apiKeyOrigin:sa' ? reads.origin.shift() : undefined) }
+  const { m, net } = list([{ ...A, url: B.url }], { secrets })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind], [false, 'refused'])
+  assert.match(r.reason, /changed while it was read/)
+  assert.ok(!net.b.calls.some((c) => c.init.headers && c.init.headers.authorization === 'Bearer sk-old'))
+  assert.equal(net.b.calls.length, 0)
+})
+
+test('a server removed while a request waits on the one before it is never tried', T, async () => {
+  let stored = { v: 2, connectionId: 'conn-1', servers: [A, B], firstRun: 'new' }
+  let changed = 0
+  const { m, net } = list([A, B], { fresh: async () => stored, changed: () => changed++ })
+  let fail
+  net.a.chat = () => new Promise((resolve) => (fail = () => resolve({ network: true })))
+  const p = m.judge(req)
+  await until(() => !!fail, 'A asked')
+  stored = { ...stored, servers: [A] }
+  fail()
+  const r = await p
+  assert.equal(r.ok, false)
+  assert.equal(net.b.calls.length, 0, 'B is gone: nothing sent there')
+  assert.equal(changed, 1)
+})
+
+test('an outage on any server tried wins over another server\'s 4xx (a 503 then a 400 is not the item\'s fault)', T, async () => {
+  const { m, net } = list([A, B])
+  net.a.chat = () => ({ status: 503, json: {} })
+  net.b.chat = () => ({ status: 400, json: {} })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind, r.code], [false, 'down', 503])
+  // Two 4xx and no outage: the item's.
+  const two = list([A, B])
+  two.net.a.chat = () => ({ status: 404, json: {} })
+  two.net.b.chat = () => ({ status: 400, json: {} })
+  const r2 = await two.m.judge(req)
+  assert.deepEqual([r2.kind, r2.code], ['http', 400])
+})
+
+test('a slow health check failing after the server answered a request does not fail it again', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ network: true })
+  net.b.chat = () => ({ network: true })
+  await m.judge(req)
+  await clock.advance(RECHECK_MS)
+  let answer
+  net.a.health = () => new Promise((resolve) => (answer = resolve))
+  net.b.health = () => ({ network: true })
+  const rc = m.recheck()
+  await until(() => !!answer, 'A checked')
+  net.a.chat = () => chatAnswer(verdict())
+  assert.equal((await m.judge(req)).server, 'sa')
+  answer({ network: true })
+  await rc
+  assert.equal(byId(m, 'sa').state, 'inUse')
+})
+
+test('the first re-check comes 60 s after the failure, on the clock, not at a later minute tick', T, async () => {
+  const net = twoServers()
+  const clock = fakeClock()
+  const cfg = { connectionId: 'conn-1', servers: [A, B], firstRun: 'new' }
+  const m = createModel(() => cfg, { fetch: net.fetch, clock, dataDir: tempDir(), timers: true })
+  net.a.chat = () => ({ network: true })
+  net.a.health = () => ({ network: true })
+  await m.judge(req)
+  net.a.health = () => ({ status: 200, json: { data: [] } })
+  await clock.advance(RECHECK_MS - 1)
+  assert.equal(byId(m, 'sa').state, 'failed')
+  await clock.advance(1)
+  await until(() => byId(m, 'sa').state === 'inUse', 're-checked on its timer')
+  m.dispose()
+})
+
+test('a server failing now is not tried again in the same request; the next request tries every failed one', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ network: true })
+  await m.judge(req)
+  const aCalls = net.a.calls.length
+  net.b.chat = () => ({ status: 503, json: {} })
+  const r = await m.judge(req)
+  assert.deepEqual([r.kind, r.code], ['down', 503])
+  assert.equal(net.a.calls.length, aCalls, 'A, failed before, not asked in this request')
+  await clock.advance(3000) // past A's own 2 s backoff
+  await m.judge(req)
+  assert.equal(net.a.calls.length, aCalls + 1, 'the next request asks it')
+})
+
+test('migration accepts what 0.1.2 accepted: a model name with a newline keeps its connectionId through later edits', T, () => {
+  const v1 = { provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'qwen\nx' }
+  const c = configOf(v1)
+  assert.equal(c.connectionId, 'other:http://127.0.0.1:8000:qwen\nx')
+  const s = storedOf(c)
+  const edited = { ...s, servers: [{ ...s.servers[0], url: 'http://192.168.1.10:8000/v1' }] }
+  assert.equal(configOf(edited).connectionId, c.connectionId)
+  // The longest 0.1.2 key reads back too.
+  const long = configOf({ provider: 'other', url: `http://h.example/${'p'.repeat(1900)}`, model: 'm'.repeat(200) })
+  const longEdited = storedOf(long)
+  longEdited.servers[0].model = 'other'
+  assert.equal(configOf(longEdited).connectionId, long.connectionId)
 })
