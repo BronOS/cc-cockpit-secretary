@@ -272,7 +272,12 @@ function createLookups(deps) {
     return out
   }
 
-  return { plan, prefetch, offerIds, asked, issue, counters, UNAVAILABLE }
+  /** The watch's fresh read of an issue's facts, kept as the cached ones (the watch re-judges on a change it saw). */
+  function remember(key, f) {
+    if (typeof key === 'string' && isObj(f)) put(`${key}|facts`, f, CACHE_MS)
+  }
+
+  return { plan, prefetch, offerIds, asked, issue, remember, counters, UNAVAILABLE }
 }
 
 module.exports = { createLookups, keysIn, htmlText, UNAVAILABLE, DOCS_PER_MINUTE, CACHE_MS }

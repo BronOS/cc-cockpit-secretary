@@ -74,3 +74,12 @@ test('the (special) group cannot be first: the first group is where nothing is d
   assert.ok(p.errors.some((e) => /cannot be the first/.test(e)))
   assert.deepEqual(parse('# Groups\n- Now: urgent\n- Filed (special): notices\n').errors, [])
 })
+
+test('a global text must read on its own too: projects with no text of their own use it as it is', T, () => {
+  const project = '# Groups\n- mine: what is mine\n'
+  const r = validate('# Notes\nonly notes', 'global', project)
+  assert.equal(r.ok, false)
+  assert.match(r.errors[0], /^without this project's text \(as other projects use it\): /)
+  assert.equal(validate(DEFAULT_TEXT, 'global', project).ok, true)
+  assert.equal(validate(DEFAULT_TEXT + '\n# Notes\nmore', 'global', '').ok, true)
+})

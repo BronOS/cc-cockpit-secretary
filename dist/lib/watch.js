@@ -10,14 +10,19 @@
 // - Keys come from the items in this window's feeds (title and jira: labels), never the item's own issue.
 // - Nothing is logged but counts.
 
-const { h, realClock } = require('./util')
+const { h, realClock, withTimeout } = require('./util')
 const { jiraKeysOf } = require('./engine')
 
 const TICK_MS = 5 * 60000
 const PER_TICK = 20
 const MAX_KEYS = 500
+/** One issue call's deadline: a call that never answers must not stop the watch (the next tick is set when one ends). */
+const CALL_MS = 20000
 
-/** `deps`: `engine`, `jira()` → `{ pluginId, handle }` or null, `clock`, `log`. */
+/**
+ * `deps`: `engine`, `jira()` → `{ pluginId, handle }` or null, `clock`, `log`; `lookups` (optional): its
+ * `remember(key, facts)` takes the facts the watch just read, so the re-judge reads them and not a copy from before.
+ */
 function createWatch(deps) {
   const clock = deps.clock || realClock
   const log = deps.log || { info() {}, warn() {} }
@@ -62,7 +67,7 @@ function createWatch(deps) {
       let f
       try {
         counters.checks++
-        f = await j.handle.issue(key, { maxAgeMs: TICK_MS })
+        f = await withTimeout(j.handle.issue(key, { maxAgeMs: TICK_MS }), CALL_MS, 'jira issue', clock)
       } catch {
         counters.failed++
         continue
@@ -76,6 +81,9 @@ function createWatch(deps) {
       if (!becameDone && now.assignee === before.assignee) continue
       counters.changes++
       const tag = h(key, String(now.done), now.assignee).slice(0, 16)
+      // The judge's lookup keeps an issue's facts for 5 minutes: without this it would read the old ones and spend
+      // the change's one re-judge on them.
+      if (deps.lookups && typeof deps.lookups.remember === 'function') deps.lookups.remember(key, f)
       for (const it of map.get(key) || []) if (deps.engine.rejudge(it.source, it.id, tag)) counters.rejudged++
     }
     cursor = (cursor + n) % Math.max(1, keys.length)
@@ -105,4 +113,4 @@ function createWatch(deps) {
   }
 }
 
-module.exports = { createWatch, TICK_MS, PER_TICK }
+module.exports = { createWatch, TICK_MS, PER_TICK, CALL_MS }

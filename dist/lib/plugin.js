@@ -180,7 +180,7 @@ function start(ctx, opts = {}) {
     rand: opts.rand,
   })
   // No Inbox, no work: the watch asks Jira nothing until Inbox collected this window's annotations.
-  const watch = createWatch({ engine, jira: () => (engine.status().collected ? usedService(JIRA) : null), clock, log })
+  const watch = createWatch({ engine, jira: () => (engine.status().collected ? usedService(JIRA) : null), lookups, clock, log })
 
   // ---- saved corrections: Wrong? saves a case; a Save re-checks them (once, when nothing else waits) ----
 
