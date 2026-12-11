@@ -158,6 +158,14 @@
     }
   }
 
+  // An element with a class and text (text only, never markup).
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag)
+    if (cls) n.className = cls
+    if (text !== undefined) n.textContent = text
+    return n
+  }
+
   const li = (list, text) => {
     const el = document.createElement('li')
     el.textContent = text
@@ -169,42 +177,42 @@
     const p = state.policy
     $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
     rebuild('sources', p.sources, () => renderSources(p))
+    $('limits').textContent = `"Act on its items" lets Secretary press the item's own buttons (Mark read, Mark unread) when your instructions ask. Daily limits: ${p.dailyItems || 100} items acted on and 20 Autopilot sessions; at a limit, that kind of action pauses until tomorrow.`
     renderPlaybooks()
     rebuild('log', [state.recent, state.done], renderLog)
   }
 
+  // One row per source in columns: its name, then a switch for acting on its items and one for starting sessions.
+  // Each switch is a checkbox with role=switch and a name that says its source ("Act on Jira items").
   function renderSources(p) {
     const box = $('sources')
     box.textContent = ''
     if (!p.sources.length) {
-      const d = document.createElement('div')
-      d.className = 'note'
-      d.textContent = 'No sources in this window yet.'
-      box.appendChild(d)
+      box.appendChild(el('li', 'empty', 'No plugin feeds your Inbox in this window yet.'))
+      return
     }
+    const head = el('li', 'cc-settings-item grid-head')
+    head.setAttribute('aria-hidden', 'true')
+    head.append(el('span', '', 'Source'), el('span', '', 'Act on its items'), el('span', '', 'Start Autopilot sessions'))
+    box.appendChild(head)
     for (const s of p.sources) {
-      const row = document.createElement('div')
-      row.className = 'line'
-      const name = document.createElement('b')
-      name.textContent = s.label
-      row.appendChild(name)
-      const act = document.createElement('label')
-      act.className = 'line'
-      const cb = document.createElement('input')
-      cb.type = 'checkbox'
-      cb.checked = s.act
-      cb.dataset.focus = `act:${s.pluginId}`
-      cb.addEventListener('change', () => policy('policyResult', { sources: { [s.pluginId]: { act: cb.checked } } }))
-      act.append(cb, ' Act on its items')
-      const ses = document.createElement('label')
-      ses.className = 'line'
-      const sb = document.createElement('input')
-      sb.type = 'checkbox'
-      sb.checked = s.sessions
-      sb.dataset.focus = `ses:${s.pluginId}`
-      sb.addEventListener('change', () => policy('policyResult', { sources: { [s.pluginId]: { sessions: sb.checked } } }))
-      ses.append(sb, ' Start Autopilot sessions')
-      row.append(act, ses)
+      const row = el('li', 'cc-settings-item')
+      const cell = (key, on, label, patch) => {
+        const l = el('label', 'cell')
+        const cb = document.createElement('input')
+        cb.type = 'checkbox'
+        cb.setAttribute('role', 'switch')
+        cb.checked = on
+        cb.dataset.focus = `${key}:${s.pluginId}`
+        cb.addEventListener('change', () => policy('policyResult', { sources: { [s.pluginId]: patch(cb.checked) } }))
+        l.append(cb, el('span', 'cell-label', label))
+        return l
+      }
+      row.append(
+        el('span', 'src', s.label),
+        cell('act', s.act, `Act on ${s.label} items`, (v) => ({ act: v })),
+        cell('ses', s.sessions, `Start sessions from ${s.label}`, (v) => ({ sessions: v })),
+      )
       box.appendChild(row)
     }
   }
@@ -231,12 +239,21 @@
   // Act. A link or a name the instructions cannot use is listed with why it never runs.
   function renderPlaybooks() {
     const pb = state.playbooks || { available: false, list: [], folder: '' }
-    const notes = [`Folder: ${pb.folder || '(none)'}, its playbooks/<name>.md (the folder is set above).`]
+    const desc = $('pbDesc')
+    desc.textContent = ''
+    if (pb.folder) {
+      const code = document.createElement('code')
+      code.textContent = pb.folder
+      desc.append('What an Autopilot session may do: each is playbooks/<name>.md in the Playbooks folder at the top of this page, ', code, '.')
+    } else desc.textContent = 'What an Autopilot session may do. Set the Playbooks folder at the top of this page to use them.'
+    const notes = []
     if (pb.problem) notes.push(pb.problem)
     if (!pb.available) notes.push('This cc-cockpit cannot open sessions for Secretary: a playbook pick only says "would start".')
-    else if (!pb.sessionsHere) notes.push('Sessions are off in this project: turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
-    notes.push('Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".')
-    $('pbNote').textContent = notes.join(' ')
+    else if (!pb.sessionsHere) notes.push('Sessions are off in this project. Turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
+    const box = $('pbNotice')
+    box.textContent = ''
+    for (const n of notes) box.appendChild(el('div', '', n))
+    box.hidden = !notes.length
     rebuild('playbooks', pb.list, () => renderPlaybookList(pb))
   }
 
@@ -244,36 +261,39 @@
     const box = $('playbooks')
     box.textContent = ''
     if (!pb.list.length) {
-      const d = document.createElement('div')
-      d.className = 'note'
-      d.textContent = 'No playbooks in the folder.'
-      box.appendChild(d)
+      box.appendChild(el('li', 'empty', 'No playbooks in the folder. Add playbooks/<name>.md files there, then name them under # Autopilot.'))
+      return
     }
     for (const r of pb.list) {
-      const row = document.createElement('div')
-      row.className = 'line'
-      const name = document.createElement('b')
-      name.textContent = r.name
-      row.appendChild(name)
+      const row = el('li', 'cc-settings-item')
+      const name = el('span', 'pb')
+      const code = document.createElement('code')
+      code.textContent = r.name
+      name.appendChild(code)
       if (r.link || r.invalid) {
-        const why = document.createElement('span')
-        why.className = 'note'
-        why.textContent = r.link ? ' a link: never read' : ' this name cannot be used in "# Autopilot" (a-z, 0-9 and -, starting with a letter, at most 40)'
-        row.appendChild(why)
+        name.appendChild(el('span', 'cc-settings-help warn', r.link ? 'Never read: it is a link.' : 'Never runs: a name may use only a-z, 0-9 and -, start with a letter and be at most 40 long.'))
+        row.append(name, el('span', '', ''))
         box.appendChild(row)
         continue
       }
-      const sel = document.createElement('select')
+      // Investigate | Act as native radios (arrow keys move the pick), saved on change.
+      const seg = el('span', 'seg')
+      seg.setAttribute('role', 'radiogroup')
+      seg.setAttribute('aria-label', `${r.name} mode`)
       for (const [value, label] of [['investigate', 'Investigate'], ['act', 'Act']]) {
-        const o = document.createElement('option')
-        o.value = value
-        o.textContent = label
-        sel.appendChild(o)
+        const l = document.createElement('label')
+        const input = document.createElement('input')
+        input.type = 'radio'
+        input.name = `pb:${r.name}`
+        input.value = value
+        input.checked = (r.mode || 'investigate') === value
+        // The value is in the focus key: a rebuild puts the focus back on this radio, not the group's first.
+        input.dataset.focus = `pb:${r.name}:${value}`
+        input.addEventListener('change', () => { if (input.checked) policy('pbResult', { playbooks: { [r.name]: { mode: value } } }) })
+        l.append(input, label)
+        seg.appendChild(l)
       }
-      sel.value = r.mode || 'investigate'
-      sel.dataset.focus = `pb:${r.name}`
-      sel.addEventListener('change', () => policy('policyResult', { playbooks: { [r.name]: { mode: sel.value } } }))
-      row.appendChild(sel)
+      row.append(name, seg)
       box.appendChild(row)
     }
   }
@@ -327,7 +347,7 @@
     // An error goes beside the control that asked (logic.js errorTarget) and stays until that control's next answer;
     // the 10 s poll clears only the top box, which holds the poll's own failures.
     const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
-    const box = target === 'error' || target === 'policyResult' || target === 'trialResult'
+    const box = ['error', 'trialResult', 'policyResult', 'pbResult'].includes(target)
     if (m.error && target !== 'testResult') say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
     else if (!m.error && (box || target === 'modelResult')) say(target, '')
     // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.

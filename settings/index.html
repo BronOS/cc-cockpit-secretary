@@ -101,6 +101,22 @@
       .errors { margin: 0; padding-left: calc(var(--cc-space-3) + 1em); }
       .stale { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: center; padding: 6px var(--cc-space-3); border-radius: var(--cc-radius-m); background: color-mix(in srgb, var(--cc-status-needs-permission) 12%, transparent); color: var(--cc-fg); font-size: 12px; }
 
+      /* ---- 3. What Secretary may do: a grid whose switches line up in columns (.cc-settings-grid); the column
+         heads only when wide, each switch named for its source ("Act on Jira items") either way. ---- */
+      .sources { --cc-settings-cols: minmax(0, 1fr) 11rem 11rem; }
+      .sources .grid-head { min-height: 0; padding-block: 8px; color: var(--cc-fg-subtle); font-size: var(--cc-text-s); }
+      .sources .grid-head span:not(:first-child), .sources .cell { justify-self: center; }
+      .src { font-weight: 500; overflow-wrap: anywhere; }
+      .cell { display: inline-flex; gap: var(--cc-space-2); align-items: center; cursor: pointer; }
+      .cell .cell-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .notice-row { display: flex; flex-direction: column; gap: 4px; padding: 10px var(--cc-space-4); background: color-mix(in srgb, var(--cc-project-yellow) 8%, transparent); color: var(--cc-fg); font-size: 12px; }
+
+      /* ---- 4. Playbooks: the name and why it never runs, then its mode in a column of its own. ---- */
+      .playbooks { --cc-settings-cols: minmax(0, 1fr) auto; }
+      .pb { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .pb code { align-self: start; font-size: 12px; }
+      .warn { color: var(--cc-status-needs-permission); }
+
       /* ---- Narrow (a pane, a phone's browser view): rows stack ---- */
       @container (max-width: 560px) {
         .hero { grid-template-columns: minmax(0, 1fr); padding-inline: var(--cc-space-4); }
@@ -108,6 +124,11 @@
         .cc-settings-row { flex-wrap: wrap; gap: var(--cc-space-2); }
         .cc-settings-control, .cc-settings-control.wide { flex: 1 1 100%; flex-wrap: wrap; }
         .cc-settings-row.footer .cc-settings-control { flex: 0 0 auto; }
+        .sources { --cc-settings-cols: minmax(0, 1fr); }
+        .sources .grid-head { display: none; }
+        .sources .cc-settings-item { row-gap: 6px; }
+        .sources .cell { justify-self: start; }
+        .cell .cell-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
       }
     </style>
   </head>
@@ -252,22 +273,32 @@
         </div>
       </section>
 
-      <section class="cc-settings-group">
-        <h2>What Secretary may do</h2>
-        <div class="cc-settings-card plain">
-          <div class="cc-error-line" id="policyError"></div>
-          <div class="cc-error-line" id="policyResult" role="alert"></div>
-          <div id="sources"></div>
-          <h3>Playbooks</h3>
-          <div class="note" id="pbNote"></div>
-          <div id="playbooks"></div>
-          <div class="note">Daily safety limits: 100 items acted on and 20 Autopilot sessions. At 100, automatic actions pause for the day; at 20, no more sessions start that day.</div>
-          <h3>Recent decisions</h3>
-          <ul id="recent" class="list"></ul>
-          <h3>Recently done</h3>
-          <ul id="done" class="list"></ul>
+      <section class="cc-settings-group" aria-labelledby="hMay">
+        <div class="cc-settings-head">
+          <h3 id="hMay">What Secretary may do</h3>
+          <p class="cc-settings-desc">Secretary only does what your instructions ask, and only where you allow it here. Every plugin that feeds your Inbox has a row; install one and it appears.</p>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-error-line in-card" id="policyError"></div>
+          <div class="cc-error-line in-card" id="policyResult" role="alert"></div>
+          <ul class="cc-settings-grid sources" id="sources" aria-label="Sources"></ul>
+          <p class="card-foot" id="limits"></p>
         </div>
       </section>
+
+      <section class="cc-settings-group" aria-labelledby="hPb">
+        <div class="cc-settings-head">
+          <h3 id="hPb">Playbooks</h3>
+          <p class="cc-settings-desc" id="pbDesc"></p>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-error-line in-card" id="pbResult" role="alert"></div>
+          <div class="notice-row" id="pbNotice" hidden></div>
+          <ul class="cc-settings-grid playbooks" id="playbooks" aria-label="Playbooks"></ul>
+          <p class="card-foot">Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".</p>
+        </div>
+      </section>
+
 
 
       <section class="cc-settings-group">
@@ -281,6 +312,14 @@
             <span id="corrResult" class="note" role="status"></span>
           </div>
           <ul id="corrWrong" class="list"></ul>
+        </div>
+      </section>
+      <section class="cc-settings-group">
+        <h2>Recent decisions</h2>
+        <div class="cc-settings-card plain">
+          <ul id="recent" class="list"></ul>
+          <h3>Recently done</h3>
+          <ul id="done" class="list"></ul>
         </div>
       </section>
     </main>
