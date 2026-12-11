@@ -472,8 +472,15 @@ function createSessions(deps) {
     if (blocked) return skip(`${blocked}; nothing sent`)
     if (runs.support() === 'no') return skip(`${where}: nothing sent (this app does not report typing in a tab)`)
     const last = await answeredLast(source, item)
-    if (last === true) return skip('your reply: not delivered')
-    if (last === null) return skip(`${where}: nothing sent (the item's full text could not be read to see who answered last)`)
+    if (last !== false) {
+      // An older update still pending is staler than this one: the person answered after it (or that cannot be read),
+      // so it goes too, never pasted later as "the item changed".
+      const had = runs.pendingOf(source, item.id)
+      if (had) runs.dropPending(source, item.id)
+      const also = had ? `; the pending update (rev ${revText(had.item.rev)}) dropped too` : ''
+      if (last === true) return skip(`your reply: not delivered${also}`)
+      return skip(`${where}: nothing sent (the item's full text could not be read to see who answered last)${also}`)
+    }
     const replaced = runs.setPending(source, item.id, item)
     await writeLog({ ...base, step: 'update', note: `updated (rev ${revText(item.rev)}): pending for ${rec ? `tab ${rec.tabId}` : 'its tab (opening)'}, sent when Claude waits for input${replaced !== null ? `; replaces rev ${revText(replaced)}` : ''}` })
   }
@@ -543,6 +550,13 @@ function createSessions(deps) {
       // Unknown support, the tab not listed yet, busy, or waiting for a permission answer (a keystroke could answer
       // it): kept for a later change. `typed` strictly false: true is the takeover, anything else cannot tell.
       if (support !== 'yes' || !tab || tab.typed !== false || tab.status !== 'waiting') continue
+      // The own-reply check again, at the paste: the person may have answered since the update was made pending (their
+      // reply can show in the content before the feed's next rev), and a rev the source moved past reads as null.
+      const last = await answeredLast(pd.source, it)
+      if (last !== false) {
+        await drop(`update rev ${revText(it.rev)} dropped: ${last === true ? 'you answered after it' : "the item's full text could not be read to see who answered last"}`)
+        continue
+      }
       let body
       try {
         body = deliveryText(it, it.rev, rec.runId, { randomBytes, pluginId: pd.source, mode: rec.mode })
