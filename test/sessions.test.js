@@ -803,6 +803,46 @@ test('the own-reply check runs again at the paste: a reply seen in the full text
   await u.done()
 })
 
+test('the paste check re-reads the pending entry after its await: a newer rev is never dropped, an old one never pasted', OPTS, async () => {
+  // The person's reply and a newer rev land while the content is read for rev b.
+  const t = await running()
+  t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }]
+  await t.push([down('b')])
+  assert.equal(rec(t).pending, 'b')
+  t.feed.onContent = () => {
+    t.feed.onContent = null
+    t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }, { from: 'Ann', time: NOW, text: 'fixed', self: true }]
+    t.s.runs.setPending(SRC, 'A', down('c'))
+  }
+  await t.set('tab-1', { status: 'waiting' })
+  assert.equal(t.sess.sent.length, 0, 'rev b is not pasted')
+  assert.equal(rec(t).pending, 'c', 'the newer rev is not dropped by the older one\'s refusal')
+  // Not the person's this time: rev b's check passes, but rev c replaced it meanwhile, so b is not pasted.
+  const u = await running()
+  u.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }]
+  await u.push([down('b')])
+  u.feed.onContent = () => {
+    u.feed.onContent = null
+    u.s.runs.setPending(SRC, 'A', down('c'))
+  }
+  await u.set('tab-1', { status: 'waiting' })
+  assert.ok(!u.log().some((e) => /^update rev b delivered/.test(e.note || '')), 'rev b is not pasted')
+  assert.equal(u.sess.sent.length, 0)
+  assert.equal(rec(u).pending, 'c', 'rev c waits for its own turn')
+  // The tab was typed in while the read was awaited: nothing is pasted.
+  const v = await running()
+  await v.push([down('b')])
+  v.feed.onContent = () => {
+    v.feed.onContent = null
+    v.sess.list.find((x) => x.tabId === 'tab-1').typed = true
+  }
+  await v.set('tab-1', { status: 'waiting' })
+  assert.equal(v.sess.sent.length, 0)
+  await t.done()
+  await u.done()
+  await v.done()
+})
+
 test('own reply at the start: the newest part is the person\'s, so no session and no claim', OPTS, async () => {
   const t = await setup()
   t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }, { from: 'Ann', time: NOW, text: 'looking', self: true }]

@@ -531,7 +531,11 @@ function createSessions(deps) {
       }
       const rec = run.record
       const base = entryOf(pd.source, pd.itemId, rec.rule, it.title)
+      // Only this entry: after an await a newer rev may be the pending one (never dropped here), and then this one
+      // was replaced already, so there is nothing to drop or say.
+      const current = () => runs.pendingOf(pd.source, pd.itemId) === pd
       const drop = (text) => {
+        if (!current()) return undefined
         runs.dropPending(pd.source, pd.itemId)
         return writeLog({ ...base, step: 'update', skip: text })
       }
@@ -566,6 +570,12 @@ function createSessions(deps) {
         await drop(`update rev ${revText(it.rev)} dropped: ${last === true ? 'you answered after it' : unreadText(last)}`)
         continue
       }
+      // The read took time: the entry may have been replaced by a newer rev (that one goes on its own turn), and the
+      // tab may have changed (typed in, busy, closed). Paste only what was checked, into a tab still waiting.
+      if (!current() || disposed) continue
+      const now2 = runs.runOf(pd.source, pd.itemId)
+      const tab2 = now2 && now2.kind !== 'opening' ? now2.tab : null
+      if (!now2 || now2.record !== rec || !tab2 || tab2.typed !== false || tab2.status !== 'waiting') continue
       let body
       try {
         body = deliveryText(it, it.rev, rec.runId, { randomBytes, pluginId: pd.source, mode: rec.mode })
