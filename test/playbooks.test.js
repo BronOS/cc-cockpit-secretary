@@ -52,7 +52,7 @@ test('a playbook: body, front matter model, effort and limits; mode and unknown 
 test('a bad front matter value makes the playbook unusable, never a wider default', T, async () => {
   const dir = folder()
   try {
-    for (const [fm, why] of [['perDay: 0', /perDay must be a whole number from 1 to 100/], ['perDay: 500', /perDay/], ['perDay: 2.5', /perDay/], ['cooldownMinutes: -1', /cooldownMinutes/], ['model: gpt', /model must be one of/], ['effort: extreme', /effort must be one of/], ['perDay: 3\nperDay: 50', /perDay is set twice/]]) {
+    for (const [fm, why] of [['perDay: 0', /perDay must be a whole number from 1 to 100/], ['perDay: 500', /perDay/], ['perDay: 2.5', /perDay/], ['cooldownMinutes: -1', /cooldownMinutes/], ['model: gpt', /model must be one of/], ['model: fable', /model must be one of haiku, sonnet, opus /], ['effort: extreme', /effort must be one of/], ['perDay: 3\nperDay: 50', /perDay is set twice/]]) {
       fs.writeFileSync(path.join(dir, 'playbooks/p.md'), `---\n${fm}\n---\nbody`)
       const r = await PB.readPlaybook(fsp, dir, 'p')
       assert.equal(r.ok, false, fm)

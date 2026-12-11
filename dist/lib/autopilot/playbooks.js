@@ -38,9 +38,10 @@ const MAX_LIST = 200
 // A playbook name becomes `playbooks/<name>.md`: no dot, no slash, no backslash, so no `..` and no path outside the
 // folder can be named.
 const PLAYBOOK_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-// The session's model and effort: Claude Code's aliases, the same lists as core's session options (the app checks
-// them again). Absent: the person's default.
-const MODEL_LIST = Object.freeze(['haiku', 'sonnet', 'opus', 'fable'])
+// The session's model and effort: Claude Code's aliases from core's session options (the app checks them again).
+// Absent: the person's default. Not fable: the costliest model runs only with the person's approval, never in a
+// session nobody watches, so a playbook naming it is refused (not run on a cheaper one: the file says otherwise).
+const MODEL_LIST = Object.freeze(['haiku', 'sonnet', 'opus'])
 const EFFORT_LIST = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max'])
 // A session playbook's limits (Autopilot's session-rule ranges and defaults): `cooldownMinutes: 0` is no cooldown.
 const LIMITS = Object.freeze({
