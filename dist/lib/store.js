@@ -61,6 +61,10 @@ function verdictOf(raw) {
     due: str(own(raw, 'due'), 80),
     actions: Array.isArray(own(raw, 'actions')) ? own(raw, 'actions').filter((a) => typeof a === 'string').slice(0, 4) : [],
     by: own(raw, 'by') === 'person' ? 'person' : 'model',
+    // The person's Wrong?: what they said must not be done (action ids); history says it to the next judge.
+    ...(own(raw, 'by') === 'person' && Array.isArray(own(raw, 'not'))
+      ? { not: own(raw, 'not').filter((a) => typeof a === 'string' && /^[A-Za-z][A-Za-z0-9:-]{0,63}$/.test(a)).slice(0, 4) }
+      : {}),
     // Judged from title and preview because the source's full item kept failing (only for a content source).
     ...(own(raw, 'fallback') === true ? { fallback: true } : {}),
     ...(typeof own(raw, 'ms') === 'number' ? { ms: own(raw, 'ms') } : {}),

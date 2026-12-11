@@ -15,13 +15,20 @@ const { isObj } = require('./util')
 
 const MAX_LINES = 6
 
+/** An action id in words, for "not …": `markRead` → "mark read", `autopilot:deploy` → "start deploy", `file` → "file". */
+const actionWords = (id) => {
+  const s = String(id)
+  if (s.startsWith('autopilot:')) return `start ${s.slice(10)}`
+  return s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+}
+
 /** `deps`: `store`, `ledger`, `memory(source, id)` → `{ rev, kind, at }` or null, `app` (ctx.appStorage). */
 function createHistory(deps) {
   return async function lines(it, rec) {
     const out = []
     const verdicts = rec ? rec.verdicts : []
     const corrected = verdicts.find((v) => v.by === 'person' && v.rev !== it.rev)
-    if (corrected) out.push(`you corrected an earlier version: group ${corrected.group}`)
+    if (corrected) out.push(`you corrected an earlier version: group ${corrected.group}${(corrected.not || []).map((a) => `, not ${actionWords(a)}`).join('')}`)
     const m = deps.memory ? deps.memory(it.source, it.id) : null
     if (m && m.rev !== it.rev && (m.kind === 'done' || m.kind === 'snooze')) out.push(`you marked an earlier version ${m.kind === 'done' ? 'done' : 'snoozed'} in Inbox`)
     // Whose flip: Secretary's when its own mark read ran for that rev (a live undo record, not just a taken ledger

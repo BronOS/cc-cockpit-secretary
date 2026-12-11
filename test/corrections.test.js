@@ -99,3 +99,10 @@ test('after Wrong? the row says nothing the person ruled out: no "would mark rea
   assert.equal(p.notes, undefined)
   assert.equal(x.src.acts.length, 0)
 })
+
+test('the correction\'s history line says what the person ruled out', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: ['markRead'] })
+  await x.svc.rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'today', actions: ['not:markRead'] })
+  await newRev(x, 'r2')
+  assert.match(x.server.chats[1].messages[1].content, /you corrected an earlier version: group today, not mark read\n/)
+})

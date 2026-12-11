@@ -17,12 +17,12 @@ function createCorrections(deps) {
   const cases = deps.cases || { add: async () => {} }
 
   /** Write and show the person's verdict for the entry's rev: `group`, and `keep` when it is the special group. */
-  async function person(entry, group) {
+  async function person(entry, group, not = []) {
     const e = deps.engine.effective()
     const old = entry.verdict || {}
     const special = e ? e.special : null
     const keep = group === special ? (old.keep && old.keep !== special ? old.keep : e.groups.find((g) => g.id !== special).id) : group
-    const v = { rev: entry.it.rev, basis: 'person', at: clock.now(), group, keep, score: old.score || 0, summary: old.summary || '', why: PERSON_WHY, due: old.due || '', actions: [], by: 'person' }
+    const v = { rev: entry.it.rev, basis: 'person', at: clock.now(), group, keep, score: old.score || 0, summary: old.summary || '', why: PERSON_WHY, due: old.due || '', actions: [], by: 'person', ...(not.length ? { not } : {}) }
     await deps.store.putVerdict(entry.it.source, entry.it.id, v)
     deps.engine.showPerson(entry.it.source, entry.it.id, v)
     return v
@@ -78,7 +78,7 @@ function createCorrections(deps) {
       const r = await deps.actor.undo(entry, async () => {}, rejects)
       if (!r.ok && r.message && !/Nothing to undo/.test(r.message)) log.warn('wrong: an undo did not complete')
     }
-    const v = await person(entry, group)
+    const v = await person(entry, group, rejects)
     // "Should be filed" files it now: the person's own filing, with its undo record (no gate: the person asked).
     if (group === e.special && !deps.ledger.live(entry.it.source, entry.it.id, entry.it.rev, 'file')) {
       await deps.ledger.record({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, action: 'file', group: e.special, why: PERSON_WHY, title: entry.it.item.title, basis: 'person' })
