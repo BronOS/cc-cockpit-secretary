@@ -261,3 +261,32 @@ test('a read item that offers Mark unread: the model is never offered it, and th
   assert.doesNotMatch(server.chats[0].messages[1].content, /markUnread/)
   assert.equal(w.placement('mail', 'a').notes, undefined)
 })
+
+test('the item and the policy are read again just before the act: a new rev or Trial on meanwhile stops it', T, async () => {
+  for (const change of ['rev', 'trial']) {
+    const clock = fakeClock()
+    const appStorage = fakeAppStorage()
+    goLive(appStorage, clock)
+    const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+    const server = fakeServer()
+    // Only the first rev's verdict picks Mark read: the new rev's own verdict (which may act on it) picks nothing.
+    server.chat = (body, n) => chatAnswer(verdict({ group: 'fyi', keep: 'fyi', actions: n === 0 ? ['markRead'] : [] }))
+    let w = null
+    // The daily cap's count runs after gate 5 and before the act: the change lands there.
+    const inc = appStorage.increment
+    appStorage.increment = async (k, by) => {
+      if (/^d:\d+:act$/.test(k) && w) {
+        if (change === 'rev') {
+          src.items[0] = item('a', 'r2', clock.now())
+          w.set.emit('mail', 'item', src.items[0])
+          for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+        } else appStorage.map.set('policy', { ...appStorage.map.get('policy'), trial: true })
+      }
+      return inc(k, by)
+    }
+    w = makeWindow({ clock, appStorage, sources: [src], server })
+    await w.collect()
+    await clock.advance(3000)
+    assert.deepEqual(src.acts, [], change)
+  }
+})
