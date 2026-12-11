@@ -307,3 +307,14 @@ test('a claim the daily limit refuses is listed on the item, so its key goes wit
   assert.equal(appStorage.map.get(`ax:${hash}`), 1)
   assert.ok(appStorage.map.get(itemKey('mail', 'a')).ax.some((x) => x.startsWith(`${hash}:`)))
 })
+
+test('after a Save of this project\'s text, its own earlier mark read still reads as its own', T, async () => {
+  const { w, src, clock } = await live({ group: 'fyi', keep: 'fyi', actions: ['markRead'] })
+  assert.equal(src.acts.length, 1)
+  assert.deepEqual(w.placement('mail', 'a').notes, ['marked read'])
+  const { DEFAULT_TEXT } = require('../dist/lib/instructions')
+  assert.equal((await w.run(['instructions', 'set', '-'], { stdin: DEFAULT_TEXT + '\n# Notes\nmore\n' })).code, 0)
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.notEqual(w.sec.engine.basis(), null)
+  assert.deepEqual(w.placement('mail', 'a').notes, ['marked read'])
+})

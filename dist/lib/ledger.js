@@ -66,6 +66,7 @@ function createLedger(app, opts = {}) {
       title: s('title', 120),
       at: typeof own(raw, 'at') === 'number' ? own(raw, 'at') : 0,
       basis: s('basis', 8),
+      project: s('project', 8),
       ...(typeof own(raw, 'undone') === 'number' ? { undone: own(raw, 'undone') } : {}),
     }
   }
@@ -74,7 +75,7 @@ function createLedger(app, opts = {}) {
   async function record(r) {
     const hash = actionHash(r.source, r.id, r.rev, r.action)
     const key = `u:${dayOf(clock.now())}:${hash}`
-    const value = { source: r.source, id: r.id, rev: r.rev, action: r.action, group: r.group || '', why: String(r.why || '').slice(0, 160), title: String(r.title || '').slice(0, 120), at: clock.now(), basis: String(r.basis || '').slice(0, 8) }
+    const value = { source: r.source, id: r.id, rev: r.rev, action: r.action, group: r.group || '', why: String(r.why || '').slice(0, 160), title: String(r.title || '').slice(0, 120), at: clock.now(), basis: String(r.basis || '').slice(0, 8), ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 8) } : {}) }
     await app.set(key, value)
     index.set(hash, { key, value })
     return { key, hash }
