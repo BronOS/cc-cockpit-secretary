@@ -35,7 +35,7 @@ test('a policy change in another window stops acting at once, not after the minu
   await x.clock.advance(3000)
   assert.equal(x.src.acts.length, 1)
   assert.deepEqual(x.w.placement('mail', 'b').notes, ['would mark read'])
-  assert.equal(x.w.placement('mail', 'a').notes, undefined, 'done already: no would-note')
+  assert.deepEqual(x.w.placement('mail', 'a').notes, ['marked read'], 'done already: says so, no would-note')
 })
 
 test('another project places by its own verdict, with a note when the first marked it read', T, async () => {
@@ -84,7 +84,7 @@ test('each project acts by its own first verdict, whichever project judged the r
   for (let i = 0; i < 3; i++) await clock.advance(3000)
   assert.equal(server.chats.length, 2)
   assert.deepEqual(s1.acts, [{ id: 'a', action: 'markRead' }], 'its own first verdict of the rev acts')
-  assert.equal(w1.placement('mail', 'a').notes, undefined)
+  assert.deepEqual(w1.placement('mail', 'a').notes, ['marked read'], 'its own act, not "by another project"')
 })
 
 test('wrongChoices keep their label after a mark read; gone rows are cleared; memory is capped', T, async () => {
