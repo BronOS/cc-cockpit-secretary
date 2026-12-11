@@ -247,8 +247,11 @@ function createEngine(deps) {
   function needsWork(key, it) {
     if (!it.eligible || !basisCore) return false
     const rj = rejudges.get(key)
-    if (rj && rj.rev === it.rev) return true
-    if (fits(results.get(key), it)) return false
+    const r = results.get(key)
+    // The person's verdict for the rev ends any re-judge (a Wrong? whose save failed is held only here: a re-judge's
+    // answers would all be dropped behind it and asked again, for good).
+    if (rj && rj.rev === it.rev && !(r && r.by === 'person' && r.rev === it.rev)) return true
+    if (fits(r, it)) return false
     const f = failed.get(key)
     if (f && f.rev === it.rev && (f.basis === basisOf('content') || f.basis === basisOf('preview'))) return false
     return true
@@ -591,6 +594,12 @@ function createEngine(deps) {
       // leaves the counter at 0; prune may drop the key of an item other windows stopped showing).
       unsighted.set(key, q.rev)
       await deps.store.touch(q.source, q.id, rec)
+      // A Wrong? pressed while the sight and touch were written stands: the model's verdict would replace it on screen.
+      const r = results.get(key)
+      if (v.by !== 'person' && r && r.by === 'person' && r.rev === q.rev) {
+        drop(q)
+        return true
+      }
       // A verdict from the cache only places: acting is for the window that judged the rev first.
       apply(key, v, deps.preview ? safePreview(it, v) : null)
       return true
@@ -633,6 +642,10 @@ function createEngine(deps) {
     if (rj && (rj.rev !== v.rev || v.by === 'person' || v.at > rj.newerThan)) rejudges.delete(key)
     show(key, 'judged', v)
     if (v.by === 'person') return
+    // A read re-judge counts only once it ran on the read item: one that judged it unread (read and unread again before
+    // it started, another window's verdict made unread) leaves one more for the next read. No loop: each needs the item
+    // unread when a judge reads it, then read again.
+    if (v.read === false && readRejudged.get(key) === v.rev) readRejudged.delete(key)
     judgeReadAgain(key, false)
     const lk = `${key}\u0000${v.rev}\u0000${v.basis}`
     if (!logged.has(lk)) {
@@ -770,7 +783,10 @@ function createEngine(deps) {
       return // looked now: picked again once the model may be asked
     }
     const rjc = rejudges.get(key)
-    const claimBasis = rjc && rjc.rev === q.rev ? `${basisCore}#${rjc.tag}` : basisCore
+    // Whether this job is a re-judge is decided here, before any await: the item going and coming back at the same rev
+    // meanwhile clears the map, and the job's verdict must still never count as news.
+    const again = rjc && rjc.rev === q.rev ? rjc : null
+    const claimBasis = again ? `${basisCore}#${again.tag}` : basisCore
     if (!(await deps.store.claim(q.source, q.id, q.rev, claimBasis))) {
       counters.claimsLost++
       q.looked = false
@@ -813,9 +829,7 @@ function createEngine(deps) {
       const groups = eff.groups.map((g) => g.id)
       const tags = freshTags(deps.rand)
       // A re-judge's verdict must be newer than the one it replaces, even within one clock tick.
-      const rjw = rejudges.get(key)
-      const again = !!rjw && rjw.rev === q.rev
-      const judgedAt = Math.max(clock.now(), again ? rjw.newerThan + 1 : 0)
+      const judgedAt = Math.max(clock.now(), again ? again.newerThan + 1 : 0)
       const history = deps.history ? await safeHistory(it, q.rec) : []
       if (!live(q)) return
       // Lookups: the keys the item names, pre-fetched (a first-run item gets the structured fields only); the rest
@@ -873,7 +887,8 @@ function createEngine(deps) {
       inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups, item: it.item })
       const a = checked.answer
       // `read`: the read state the prompt showed (a verdict made while unread is judged again once the item is read).
-      let v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(typeof it.read === 'boolean' ? { read: it.read } : {}), ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      // `again`: a re-judge's, stored with it, so no window that takes it from the cache acts on it either (actor.js).
+      let v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(typeof it.read === 'boolean' ? { read: it.read } : {}), ...(again ? { again: true } : {}), ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
       msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
@@ -894,6 +909,9 @@ function createEngine(deps) {
       }
       if (!still() || (put && put.person)) {
         counters.dropped++
+        // Behind the person's verdict held here (its save may have failed: then no cache look would ever end the entry).
+        const r = results.get(key)
+        if (r && r.by === 'person' && r.rev === q.rev) drop(q)
         return
       }
       // The person said, in another project, what must not be done to this rev: not here either (shown and acted).
@@ -954,6 +972,8 @@ function createEngine(deps) {
       results.set(key, v)
       const q = queue.get(key)
       if (q && q.rev === v.rev) queue.delete(key)
+      const rj = rejudges.get(key)
+      if (rj && rj.rev === v.rev) rejudges.delete(key)
       show(key, 'judged', v)
       return true
     },

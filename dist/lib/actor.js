@@ -130,7 +130,7 @@ function createActor(deps) {
     const passing = []
     for (const a of picksOf(verdict, offer, special)) {
       const r = await check(
-        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn(), first, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
+        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn(), first: first && !verdict.again, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
         { current: async () => current(it.source, it.id), take: (aid) => takeListed(it, aid, ourBasis) }
       )
       if (r.run) passing.push(a)
@@ -238,6 +238,9 @@ function createActor(deps) {
    * the rev to one session whichever window starts it. Not awaited: a row draw never waits on it.
    */
   function startCached(it, verdict, a, at) {
+    // A re-judge's verdict (the person read the item, a Jira issue changed) only places, in every window: the rev's
+    // first verdict's time would let it through gate 4 here.
+    if (verdict.again) return
     const k = keyOf(it.source, it.id)
     if (triedCached.get(k) === it.rev) return
     if (triedCached.size > 5000) triedCached.clear()

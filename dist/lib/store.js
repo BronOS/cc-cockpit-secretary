@@ -4,7 +4,7 @@
 //
 // App-wide:
 // - `i:<h(source,id)>`: one item's verdicts `{ source, id, verdicts[≤5], firstAt {rev: ms}[≤5], failed?, self?, read,
-//   jira[≤3], ax[≤20], seen }`. A verdict is `{ rev, basis, at, group, keep, score, summary, why, due, actions, by, read? }`;
+//   jira[≤3], ax[≤20], seen }`. A verdict is `{ rev, basis, at, group, keep, score, summary, why, due, actions, by, read?, again? }`;
 //   only the newest keeps its text (summary, why, due): five full verdicts of 5,000 items would pass the 16 MiB a
 //   plugin may hold. Written get-then-set: two windows racing cost a re-judge, never a wrong verdict (both write an
 //   answer for the same rev and basis). Checked on read against the (source, id) it was read for.
@@ -81,6 +81,8 @@ function verdictOf(raw) {
     ...(own(raw, 'fallback') === true ? { fallback: true } : {}),
     // The item's read state the model judged under (absent: a source with no read state, or written before 0.1.2).
     ...(typeof own(raw, 'read') === 'boolean' ? { read: own(raw, 'read') } : {}),
+    // A re-judge's (the person read it, a Jira issue changed): never news, in any window (actor.js).
+    ...(own(raw, 'again') === true ? { again: true } : {}),
     ...(typeof own(raw, 'ms') === 'number' ? { ms: own(raw, 'ms') } : {}),
   }
 }

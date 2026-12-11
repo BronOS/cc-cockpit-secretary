@@ -638,7 +638,7 @@ test('read, unread, read again at the same rev: judged again once', T, async () 
   assert.equal(w.placement('mail', 'a').group, 'rest')
 })
 
-test('unread again before its re-judge started: judged unread then, and the next read of the rev is not judged again', T, async () => {
+test('unread again before its re-judge started: judged unread then, so the next read is judged once more, and no further', T, async () => {
   const clock = fakeClock()
   const appStorage = fakeAppStorage()
   // The re-judge's claim waits until released, so the item is unread again when the judge reads it.
@@ -671,7 +671,14 @@ test('unread again before its re-judge started: judged unread then, and the next
   assert.match(server.chats[1].messages[1].content, /read: no/)
   readIn(w, src, 'a')
   await settleAll(clock)
-  assert.equal(chats('a'), 2, 'once per rev')
+  assert.equal(chats('a'), 3, 'the re-judge that ran unread did not count')
+  assert.match(server.chats[2].messages[1].content, /read: yes/)
+  assert.equal(w.placement('mail', 'a').group, 'rest')
+  for (const read of [false, true, false, true]) {
+    readIn(w, src, 'a', read)
+    await settleAll(clock)
+  }
+  assert.equal(chats('a'), 3, 'once it ran read, once per rev')
 })
 
 test('read while its first judge was on the way: judged again once that verdict lands', T, async () => {
@@ -762,4 +769,105 @@ test('a read re-judge never acts even when the first verdict was never stored', 
   assert.equal(chats('a'), 2)
   assert.equal(src.acts.length, 0)
   assert.equal(w.placement('mail', 'a').group, 'rest', 'placed in its keep group, not filed')
+})
+
+test('a re-judge whose item goes and comes back at the same rev while it runs still never acts', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }, { group: 'filed', keep: 'rest', actions: ['markRead'] }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  // The first verdict is never stored (the record cannot be read), so only the re-judge mark keeps its write from news.
+  appStorage.fail = (op, k) => op === 'get' && k.startsWith('i:')
+  const w = makeWindow({ clock, appStorage, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  appStorage.fail = null
+  let release
+  const hold = new Promise((r) => (release = r))
+  const content = src.content
+  let held = 0
+  src.content = (id) => {
+    held++
+    return hold.then(() => content(id))
+  }
+  readIn(w, src, 'a')
+  await until(() => held === 1, 'the re-judge reads the content')
+  const it = { ...src.items[0] }
+  w.set.emit('mail', 'sync', { items: [], state: 'ok' })
+  await turns(20)
+  w.set.emit('mail', 'sync', { items: [it], state: 'ok' })
+  await turns(20)
+  release()
+  await settleAll(clock)
+  assert.equal(chats('a'), 2)
+  assert.equal(src.acts.length, 0)
+  assert.equal(w.placement('mail', 'a').group, 'rest', 'placed in its keep group, not filed')
+})
+
+test('Wrong? whose save failed while a read re-judge waited: the re-judge ends, nothing asks again', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  let hold = null
+  let waiting = 0
+  const inc = appStorage.increment.bind(appStorage)
+  appStorage.increment = async (k, by) => {
+    if (hold && k.startsWith('cl:')) {
+      waiting++
+      await hold
+    }
+    return inc(k, by)
+  }
+  const server = fakeServer()
+  const chats = perItem(server, { a: [{ group: 'today' }, { group: 'rest', keep: 'rest' }] })
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, appStorage, server, sources: [src] })
+  await w.collect()
+  await settleAll(clock)
+  let release
+  hold = new Promise((r) => (release = r))
+  readIn(w, src, 'a')
+  await until(() => waiting === 1, 'the re-judge waits on its claim')
+  // The store cannot read the item's record: the person's verdict is shown, not saved.
+  appStorage.fail = (op, k) => op === 'get' && k.startsWith('i:')
+  await w.ctx.provided['inbox-placement'].rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'now' })
+  hold = null
+  release()
+  await settleAll(clock)
+  w.set.emit('mail', 'item', { ...src.items[0] })
+  for (let i = 0; i < 4; i++) await settleAll(clock)
+  assert.ok(chats('a') <= 2, `asked ${chats('a')} times`)
+  assert.equal(w.placement('mail', 'a').group, 'now')
+})
+
+test("Wrong? pressed while a cache take writes its sight: the person's verdict stays", T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  await a.collect()
+  await settleAll(clock)
+  a.dispose()
+  let release
+  const hold = new Promise((r) => (release = r))
+  let waiting = 0
+  const inc = appStorage.increment.bind(appStorage)
+  appStorage.increment = async (k, by) => {
+    if (k.startsWith('fb:')) {
+      waiting++
+      await hold
+    }
+    return inc(k, by)
+  }
+  const b = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  const collecting = b.collect()
+  await until(() => waiting === 1, 'the cache take writes its sight')
+  const person = { rev: 'r1', basis: 'person', at: clock.now(), group: 'fyi', keep: 'fyi', score: 0, summary: '', why: 'corrected by you', due: '', actions: [], by: 'person' }
+  assert.equal(b.sec.engine.showPerson('mail', 'a', person), true)
+  release()
+  await collecting
+  await settleAll(clock)
+  assert.equal(server.chats.length, 1)
+  assert.equal(b.placement('mail', 'a').group, 'fyi')
 })

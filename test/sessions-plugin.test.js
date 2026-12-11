@@ -340,3 +340,26 @@ test('the status says how many sessions run, and the page lists the playbooks wi
   assert.equal(page.posted[1].state.playbooks.list[0].mode, 'act')
   assert.deepEqual(w.appStorage.map.get('policy').playbooks, { 'night-incident': { mode: 'act' } })
 })
+
+test('a re-judge after a read that picks the playbook starts nothing, in its window or another taking it from the cache', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'] })
+  // First judged unread with no playbook; judged again once read, now with the playbook.
+  const src = H.fakeSource('chat', [night(clock)])
+  const a = sessionsWindow({ clock, appStorage, sources: [src], chat: (body, n) => (n === 0 ? nightVerdict({ actions: [] }) : nightVerdict()) })
+  await a.collect()
+  src.items[0] = { ...src.items[0], read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }] }
+  src.onChange({ ...src.items[0] })
+  for (let i = 0; i < 3; i++) await clock.advance(2000)
+  await a.idle()
+  assert.equal(a.server.chats.length, 2, 'judged again once read')
+  assert.equal(a.sess.opened.length, 0)
+  const b = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [{ ...src.items[0] }])], projectDir: '/projects/other' })
+  await b.collect()
+  await clock.advance(3000)
+  await b.idle()
+  assert.equal(b.server.chats.length, 0, 'b took the re-judge from the cache')
+  assert.equal(b.sess.opened.length, 0)
+  assert.deepEqual(await b.sessionLog(), [])
+})
