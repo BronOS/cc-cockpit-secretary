@@ -171,6 +171,42 @@ test('a verdict that picks the playbook and Mark read: the queued item still ope
   assert.match(w.sess.opened[1].prompt, /staging is down/)
 })
 
+test('a second window judging the same rev: "running in another window" in its log and its row, no second tab', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'] })
+  const a = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])] })
+  await a.collect()
+  assert.equal(a.sess.opened.length, 1)
+  // The other project's window sees the same rev; both judge it (each project its own verdict).
+  const b = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], projectDir: '/projects/other' })
+  await b.collect()
+  assert.equal(b.sess.opened.length, 0)
+  const [e] = await b.sessionLog()
+  assert.ok(e, 'the second window logs the session it did not open')
+  assert.equal(e.step, 'claim')
+  assert.match(e.skip, /^running in another window \(\/projects\/demo, night-incident, since .+\): not opened here, not queued$/)
+  assert.deepEqual(b.placement('chat', 'night').notes, ['running in another window'])
+  // Drawn again, and looked at again after the throttle: still one line for the rev.
+  await clock.advance(31000)
+  await b.collect()
+  assert.equal((await b.sessionLog()).filter((x) => /^running in another window/.test(x.skip || '')).length, 1)
+  assert.equal(b.sess.opened.length, 0)
+})
+
+test('a cached verdict in Trial: the second window\'s row says would start too', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'], trial: true })
+  const a = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])] })
+  await a.collect()
+  const b = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], projectDir: '/projects/other' })
+  await b.collect()
+  for (const w of [a, b]) assert.deepEqual(w.placement('chat', 'night').notes, ['would start night-incident'])
+  assert.equal(a.sess.opened.length + b.sess.opened.length, 0)
+  assert.deepEqual(await b.sessionLog(), [])
+})
+
 test("deactivate resolves once the window's claims are released", T, async () => {
   const { w } = await liveWindow()
   assert.ok([...w.appStorage.map.keys()].some((k) => k.startsWith('po:')))

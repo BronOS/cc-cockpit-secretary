@@ -298,6 +298,18 @@ function createClaims({ store, project, now = Date.now }) {
     release,
     tick,
     sweep,
+    /**
+     * Another window's live claim on the item, read now: its owner record, or null (none, this window's own, this
+     * project's leftover, or one not refreshed for STALE_MS). Read only: a window that got the item's verdict from the
+     * shared cache uses it to say where the session runs, never to take anything.
+     */
+    async holder(source, itemId) {
+      const h = hashOf(source, itemId)
+      if (mine.has(h)) return null
+      const o = await readOwner(h)
+      if (!o || o.project === proj || !(now() - o.seen < STALE_MS)) return null
+      return o
+    },
     /** Does this window hold the item's claim (as of its last refresh)? */
     owns: (source, itemId) => mine.has(hashOf(source, itemId)),
     /** This window's claims: `[{ source, itemId, runId, rule }]`. */
