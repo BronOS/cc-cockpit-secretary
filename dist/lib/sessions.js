@@ -76,7 +76,7 @@ function createSessions(deps) {
 
   if (!available) {
     const off = async () => ({ ok: false, note: null })
-    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
+    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, noteRow() {}, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
   }
 
   // Each claim call has the call limit, so a main that stops answering fails the claim (closed: no tab) and never
@@ -651,9 +651,10 @@ function createSessions(deps) {
         warn('start')(e)
         return { ok: false, note: 'not run' }
       })
-      // A cached verdict's row has no decision record here: its note lives in rowNotes, drawn by the next redraw.
-      if (cached && r.note && !disposed) {
-        rowNotes.set(keyOf(source, item.id), { rev: item.rev, note: r.note, at: now() })
+      // A cached verdict's row has no decision record here: its note lives in rowNotes. Drawn again either way (its
+      // notes were made before this try, from a policy copy that may be old).
+      if (cached && !disposed) {
+        if (r.note) rowNotes.set(keyOf(source, item.id), { rev: item.rev, note: r.note, at: now() })
         row(source, item.id)
       }
       return r
@@ -672,6 +673,12 @@ function createSessions(deps) {
         .catch(warn('feed'))
     },
     onSessions,
+    /** A cached verdict's try that stopped at the actor's own gates (Trial, the switch): its note on the row. */
+    noteRow(source, itemId, rev, note) {
+      if (disposed) return
+      rowNotes.set(keyOf(source, itemId), { rev, note, at: now() })
+      row(source, itemId)
+    },
     /** The row's note of a start tried from a cached verdict at this rev, or null. */
     noteOf(source, itemId, rev) {
       const e = rowNotes.get(keyOf(source, itemId))
