@@ -29,6 +29,17 @@ test('a write is skipped when the item moved on meanwhile', T, async () => {
   assert.equal(await s.getItem('mail', 'a'), null)
 })
 
+test('first: only the rev\'s first verdict, whatever the times; a person verdict is never replaced by the model', T, async () => {
+  const s = createStore(fakeAppStorage(), null, { clock: fakeClock() })
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b1'))).first, true)
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b2'))).first, false, 'a re-judge under another basis')
+  assert.equal((await s.putVerdict('mail', 'a', v('r2', 'b1'))).first, true)
+  await s.putVerdict('mail', 'a', v('r2', 'p', { by: 'person', group: 'fyi' }))
+  assert.equal(await s.putVerdict('mail', 'a', v('r2', 'b3')), null)
+  const rec = await s.getItem('mail', 'a')
+  assert.ok(rec.verdicts.some((x) => x.by === 'person' && x.rev === 'r2'))
+})
+
 test('failed marks hold for their (rev, basis) and a verdict for it clears them', T, async () => {
   const s = createStore(fakeAppStorage(), null, { clock: fakeClock() })
   await s.markFailed('mail', 'a', 'r1', 'b')
@@ -101,9 +112,15 @@ test('prune: old claims, items past 30 days and past 5,000 go', T, async () => {
   app.map.set(`cl:abc:${minute}`, 1)
   app.map.set('i:old', { source: 'm', id: 'o', seen: clock.now() - 31 * 86400000 })
   app.map.set('i:new', { source: 'm', id: 'n', seen: clock.now() })
+  app.map.set('i:old2', { source: 'm', id: 'o2', seen: clock.now() - 40 * 86400000, ax: ['abc123:b1'] })
+  app.map.set('ax:abc123', 1)
+  app.map.set('d:20261205:act', 5)
+  app.map.set('d:20261209:act', 5)
+  app.map.set('u:20261120:xyz', { action: 'file' })
+  app.map.set('u:20261201:xyz', { action: 'file' })
   app.map.set('model', { provider: 'other' })
   await s.prune()
-  assert.deepEqual([...app.map.keys()].sort(), [`cl:abc:${minute}`, 'i:new', 'model'])
+  assert.deepEqual([...app.map.keys()].sort(), [`cl:abc:${minute}`, 'd:20261209:act', 'i:new', 'model', 'u:20261201:xyz'])
 })
 
 test('the log keeps the last 200', T, async () => {
