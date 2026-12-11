@@ -272,7 +272,7 @@ function tempDir() {
   return r
 }
 
-function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir }) {
+function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir, used }) {
   const ctx = {
     api: 1,
     pluginId: 'bronos.secretary',
@@ -305,6 +305,26 @@ function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir 
     },
     provide(name, impl) {
       ctx.provided[name] = impl
+    },
+    // As the app's registry: `provider` names the plugin a call would reach (null: none), `use` throws for a name
+    // not in uses, and a call with no provider rejects. `used`: { jira: fakeJira(), ... }, read on every call.
+    provider(name) {
+      if (name !== 'jira' && name !== 'calendar') throw new Error(`services.provider: "${name}" is not in services.uses`)
+      const u = used && used[name]
+      return u ? u.pluginId : null
+    },
+    use(name) {
+      if (name !== 'jira' && name !== 'calendar') throw new Error(`plugin bronos.secretary does not declare service "${name}" in services.uses`)
+      return new Proxy(Object.create(null), {
+        get: (_t, prop) => {
+          if (typeof prop === 'symbol' || prop === 'then') return undefined
+          return async (...args) => {
+            const u = used && used[name]
+            if (!u) throw new Error(`no provider for "${name}"`)
+            return u.handle[prop](...args)
+          }
+        },
+      })
     },
     emit(name, event, data) {
       if (name === 'inbox-placement') return void ctx.placed.push({ event, data: structuredClone(data) })
@@ -357,7 +377,8 @@ function makeWindow(opts = {}) {
   const appStorage = opts.appStorage || fakeAppStorage()
   if (!appStorage.map.has('model') || opts.model) appStorage.map.set('model', { ...OTHER, ...(opts.model || {}) })
   if (opts.instructions) appStorage.map.set('ins', { text: opts.instructions, at: 0, v: 1 })
-  const ctx = fakeCtx({ appStorage, storage: opts.storage || fakeAppStorage(), set, exec: claude.exec, dataDir: tempDir(), projectDir: opts.projectDir || '/projects/demo' })
+  const ctx = fakeCtx({ appStorage, storage: opts.storage || fakeAppStorage(), set, exec: claude.exec, dataDir: tempDir(), projectDir: opts.projectDir || '/projects/demo', used: opts.used })
+  if (opts.sessions) ctx.sessions = opts.sessions
   let n = 0
   const sec = start(ctx, { clock, fetch: server.fetch, rand: () => `${String(++n).padStart(12, '0')}` })
   const w = {

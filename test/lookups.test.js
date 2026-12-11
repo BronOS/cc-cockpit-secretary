@@ -1,5 +1,5 @@
 'use strict'
-const { engineDeps, fakeJira, fakeCalendar } = require('./c-helpers')
+const { fakeJira, fakeCalendar } = require('./c-helpers')
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
 const { makeWindow, fakeSource, fakeClock, fakeServer, item, chatAnswer, verdict, cleanup } = require('./helpers')
@@ -99,14 +99,12 @@ test('calendar days (behind their flag) only within 7 days; earlier parts only w
 test('through the engine: a chat naming CP-123 is judged with the issue, fenced; one extra round at most', T, async () => {
   const clock = fakeClock()
   const jira = fakeJira({ 'CP-123': { status: 'In Review', assignee: 'Ann Lee' }, 'CP-9': { status: 'Done', done: true } })
-  const lk = () => createLookups({ jira: () => jira, sources: () => null, related: () => [], clock })
-  engineDeps(() => ({ lookups: lk() }))
   // Newer than the source's first sight: not a first-run item, so the description is fetched too.
   const src = fakeSource('chat', [item('c1', 'r1', clock.now() + 1000, { title: 'CP-123 question', preview: 'is CP-9 related?' })])
   const server = fakeServer()
   // n counts from 0. The model asks for an offered key and one the item never names; round 2 asks again (no field).
   server.chat = (body, n) => chatAnswer(verdict(n === 0 ? { lookup: ['CP-9', 'CP-404'] } : { lookup: ['CP-9'] }))
-  const w = makeWindow({ clock, sources: [src], server })
+  const w = makeWindow({ clock, sources: [src], server, used: { jira } })
   await w.collect()
   await clock.advance(3000)
   assert.equal(server.chats.length, 2, 'one extra round, no third')
@@ -122,4 +120,25 @@ test('through the engine: a chat naming CP-123 is judged with the issue, fenced;
   assert.ok(!jira.calls.some((c) => c.endsWith('CP-404')), 'a key absent from the item is never looked up')
   assert.equal(w.placement('chat', 'c1').state, 'judged')
   assert.deepEqual(w.sec.engine.inputsOf('chat', 'c1').lookups.map((l) => l.title), ['Jira issue CP-123', 'Jira issue CP-9'])
+})
+
+test('through the plugin: no Jira provider is "unavailable", never an error; another item naming the key is listed', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('chat', [
+    item('c1', 'r1', clock.now() + 1000, { title: 'CP-123 question', preview: '' }),
+    item('c2', 'r1', clock.now() + 2000, { title: 'Also about CP-123', preview: '' }),
+  ])
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ lookup: [] }))
+  const w = makeWindow({ clock, sources: [src], server })
+  await w.collect()
+  await clock.advance(3000)
+  const u = server.chats.map((c) => c.messages[1].content).find((t) => t.includes('Title: CP-123 question'))
+  assert.match(u, /## Jira issue CP-123\nJira: unavailable/)
+  const jira = fakeJira({ 'CP-123': {} })
+  const w2 = makeWindow({ clock, sources: [src], server, used: { jira } })
+  await w2.collect()
+  await clock.advance(3000)
+  const lk = w2.sec.engine.inputsOf('chat', 'c1').lookups[0]
+  assert.match(lk.text, /Other items naming it:[\s\S]*Also about CP-123/)
 })

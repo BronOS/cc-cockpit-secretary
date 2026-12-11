@@ -38,9 +38,9 @@ function createEval(deps) {
 
   const sleep = (ms) => new Promise((r) => clock.setTimeout(r, ms))
 
-  async function judgeOnce(c, eff) {
+  /** The user message a replay sends for case `c` under `eff` (also what `ccc secretary case` shows). */
+  function userFor(c, eff) {
     const offer = offerOf(c.item, eff)
-    const sent = { groups: eff.groups.map((g) => g.id), special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
     const checkedParts = c.parts ? contentOf({ rev: c.rev, parts: c.parts }, c.rev) : null
     const parts = checkedParts && checkedParts.ok ? checkedParts : null
     const user = userOf({
@@ -57,6 +57,12 @@ function createEval(deps) {
       lookups: c.lookups,
       budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
     })
+    return { user, offer }
+  }
+
+  async function judgeOnce(c, eff) {
+    const { user, offer } = userFor(c, eff)
+    const sent = { groups: eff.groups.map((g) => g.id), special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
     const res = await deps.model.judge({ system: systemOf(eff.text), user: user.text, schema: schemaOf(sent) })
     if (!res.ok) return { error: res.kind }
     const checked = checkAnswer(res.json, sent)
@@ -168,7 +174,13 @@ function createEval(deps) {
   /** Model calls a re-check would make (the Claude line beside Save says how many turns). */
   const cost = (runs = 1) => deps.cases.count() * runs
 
-  return { start, status, cost, wait: () => latest || Promise.resolve(null), cancel: () => current && (current.cancelled = true) }
+  /** The case's replay message under today's instructions, or null when they cannot be read. */
+  const userText = (c) => {
+    const eff = deps.effective()
+    return eff && eff.ok ? userFor(c, eff).user.text : null
+  }
+
+  return { start, status, cost, userText, wait: () => latest || Promise.resolve(null), cancel: () => current && (current.cancelled = true) }
 }
 
 module.exports = { createEval, LAST_KEY, DRAFT_KEY }

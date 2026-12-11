@@ -1,15 +1,5 @@
 'use strict'
-// Fakes for task C's dependencies (the jira and calendar services) and a seam that hands the engine extra deps
-// (lookups, ...) before the plugin's own wiring carries them. Load this file before ./helpers in a test file.
-
-const engineMod = require('../dist/lib/engine')
-const orig = engineMod.createEngine
-let extra = () => ({})
-engineMod.createEngine = (deps) => orig({ ...deps, ...extra(deps) })
-/** `fn(deps)` returns deps to add to the next engines created (each test sets its own). */
-const engineDeps = (fn) => {
-  extra = fn
-}
+// Fakes for task C's dependencies: the jira and calendar services (makeWindow's `used`).
 
 /**
  * The jira service as cc-cockpit-jira provides it (dist/lib/service.js): `issue(key, { maxAgeMs })` → facts,
@@ -51,4 +41,4 @@ function fakeCalendar(byDate = {}) {
   return c
 }
 
-module.exports = { engineDeps, fakeJira, fakeCalendar }
+module.exports = { fakeJira, fakeCalendar }
