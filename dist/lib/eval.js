@@ -81,7 +81,7 @@ function createEval(deps) {
 
   async function run(job) {
     const eff = job.effective || deps.effective()
-    const tag = deps.tag ? deps.tag() : null
+    const tag = job.tag
     const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, passed: [], wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
     // Calls that failed for want of the model (down, timed out, refused), not for an answer that did not validate.
     let outages = 0
@@ -180,7 +180,7 @@ function createEval(deps) {
       if (reason !== 'save') return { started: false, why: 'a re-check is running' }
       current.cancelled = true
     }
-    const job = { token: ++seq, runs, reason, done: 0, total: 0, startedAt: clock.now(), cancelled: false, effective: draft }
+    const job = { token: ++seq, runs, reason, done: 0, total: 0, startedAt: clock.now(), cancelled: false, effective: draft, tag: deps.tag ? deps.tag() : null }
     current = job
     latest = job.promise = run(job)
       .catch((e) => {
@@ -222,8 +222,8 @@ function createEval(deps) {
     userText,
     wait: () => latest || Promise.resolve(null),
     cancel: () => current && (current.cancelled = true),
-    /** Cancel a run of the saved text (not a draft's): what it rests on changed. */
-    cancelSaved: () => current && !current.effective && (current.cancelled = true),
+    /** Cancel a run of the saved text (not a draft's): what it rests on changed. One under today's tag is kept. */
+    cancelSaved: () => current && !current.effective && !(deps.tag && current.tag === deps.tag()) && (current.cancelled = true),
   }
 }
 
