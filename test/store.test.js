@@ -182,3 +182,15 @@ test('claims across a minute boundary: both may win (accepted: one duplicate req
   release()
   assert.equal(await pa, true)
 })
+
+test('first counts per project; a record from before projects were told apart keeps counting app-wide', T, async () => {
+  const app = fakeAppStorage()
+  const s = createStore(app, null, { clock: fakeClock() })
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b1'), null, { project: '0000000a' })).first, true)
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b2'), null, { project: '0000000b' })).first, true, 'the other project\'s own first verdict')
+  assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b3'), null, { project: '0000000b' })).first, false, 'its re-judge')
+  assert.equal((await s.putVerdict('mail', 'b', v('r1', 'b1'))).first, true)
+  assert.equal((await s.putVerdict('mail', 'b', v('r1', 'b2'), null, { project: '0000000b' })).first, false, 'a record with no projects: nothing old acts')
+  const rec = await s.getItem('mail', 'a')
+  assert.deepEqual(Object.keys(rec.firstBy).sort(), ['0000000a', '0000000b'])
+})

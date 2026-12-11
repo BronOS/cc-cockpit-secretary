@@ -29,6 +29,7 @@ function daysBetween(a, b) {
 }
 
 const KEEP = Object.freeze({ items: 5000, senders: 2000, keys: 2000, verdicts: 5, revs: 5, versions: 20, log: 200, jira: 3, keyItems: 10 })
+const KEEP_PROJECTS = 8
 const DAY = 86400000
 const LIFETIME = 30 * DAY
 const PRUNE_EVERY = 200
@@ -73,7 +74,20 @@ function recordOf(raw, source, id) {
   const fa = own(raw, 'firstAt')
   if (isObj(fa)) for (const [rev, at] of Object.entries(fa).slice(0, KEEP.revs)) if (typeof at === 'number') firstAt[rev] = at
   const failed = own(raw, 'failed')
+  // Per project (the hash of its folder): when each rev got that project's first verdict. The news gate counts per
+  // project: each project places and acts by its own instructions (the ledger still runs an action once).
+  const firstBy = {}
+  const fb = own(raw, 'firstBy')
+  if (isObj(fb)) {
+    for (const [p, revs] of Object.entries(fb).slice(0, KEEP_PROJECTS)) {
+      if (!/^[0-9a-f]{8}$/.test(p) || !isObj(revs)) continue
+      const m = {}
+      for (const [rev, at] of Object.entries(revs).slice(0, KEEP.revs)) if (typeof at === 'number') m[rev] = at
+      firstBy[p] = m
+    }
+  }
   return {
+    firstBy,
     source,
     id,
     verdicts: Array.isArray(own(raw, 'verdicts')) ? own(raw, 'verdicts').map(verdictOf).filter(Boolean).slice(0, KEEP.verdicts) : [],
@@ -115,9 +129,11 @@ function createStore(app, project, opts = {}) {
 
   /**
    * Write `v` for (source, id). `still()`, when given, is asked right before the write: false skips it (the item
-   * moved on meanwhile). `extra`: `{ read, jira }` to keep on the record. Returns `{ record, first }` (`first`: the rev
-   * had no verdict before this write, the one fact the news gate needs: comparing times fails when two verdicts share
-   * a millisecond), or null when skipped. A model verdict never replaces the person's for the same rev: Wrong? holds
+   * moved on meanwhile). `extra`: `{ read, jira, project }` (`project`: 8 hex digits of the project folder's hash).
+   * Returns `{ record, first, firstAt }`: `first`, the rev had no verdict of this project before this write (the one
+   * fact the news gate needs: comparing times fails when two verdicts share a millisecond); `firstAt`, when this
+   * project first judged the rev. Null when skipped. A record written before projects were told apart has no
+   * `firstBy`: there any verdict of the rev counts, so nothing old acts. A model verdict never replaces the person's for the same rev: Wrong? holds
    * for its rev whatever the instructions say later.
    */
   async function putVerdict(source, id, v, still, extra = {}) {
@@ -128,7 +144,19 @@ function createStore(app, project, opts = {}) {
     const clean = verdictOf(v)
     if (!clean) return null
     if (clean.by === 'model' && rec.verdicts.some((x) => x.rev === clean.rev && x.by === 'person')) return null
-    const first = rec.firstAt[clean.rev] === undefined
+    const project = typeof extra.project === 'string' && /^[0-9a-f]{8}$/.test(extra.project) ? extra.project : null
+    const firstBy = { ...(rec.firstBy || {}) }
+    const legacy = Object.keys(firstBy).length === 0 && Object.keys(rec.firstAt).length > 0
+    const mine = project ? firstBy[project] || {} : null
+    const first = project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined
+    if (project) {
+      const m = { ...mine }
+      if (m[clean.rev] === undefined) m[clean.rev] = clean.at || clock.now()
+      firstBy[project] = Object.fromEntries(Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, KEEP.revs))
+    }
+    const projects = Object.entries(firstBy)
+      .sort((a, b) => Math.max(0, ...Object.values(b[1])) - Math.max(0, ...Object.values(a[1])))
+      .slice(0, KEEP_PROJECTS)
     const others = rec.verdicts.filter((x) => !(x.rev === clean.rev && x.basis === clean.basis))
     const verdicts = [clean, ...others].slice(0, KEEP.verdicts).map((x, i) => (i === 0 ? x : stripText(x)))
     const firstAt = { ...rec.firstAt }
@@ -143,13 +171,16 @@ function createStore(app, project, opts = {}) {
       read: extra.read === undefined ? rec.read : extra.read === true,
       jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
       ax: rec.ax,
+      ...(projects.length ? { firstBy: Object.fromEntries(projects) } : {}),
       // The read flip is history for the next verdict of another rev; that verdict's write ends it.
       ...(rec.readAt && rec.readAt.rev === clean.rev ? { readAt: rec.readAt } : {}),
       seen: now,
     }
     await app.set(key, out)
     counted()
-    return { record: recordOf(out, source, id), first }
+    const record = recordOf(out, source, id)
+    const firstOfRev = project && firstBy[project] ? firstBy[project][clean.rev] : record.firstAt[clean.rev]
+    return { record, first, firstAt: firstOfRev }
   }
 
   /** The item went from unread to read at `rev` after a verdict judged it unread (history's "handled"). */

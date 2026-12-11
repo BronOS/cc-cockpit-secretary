@@ -71,6 +71,8 @@ function createEngine(deps) {
   const failed = new Map()
   /** key -> what the last judge of this window had: `{ rev, now, tz, history, lookups }` (for a saved correction). */
   const inputs = new Map()
+  /** This project, for the news gate's "first verdict of the rev" (each project acts by its own instructions). */
+  const projectTag = h(deps.projectDir || '').slice(0, 8)
   /**
    * key -> a re-judge asked for by the watch (a Jira issue the item names became done or changed assignee): `{ rev,
    * newerThan, tag }`. Only a verdict newer than the one shown answers it; the claim carries the change's tag, so one
@@ -713,7 +715,7 @@ function createEngine(deps) {
       }
       let put = null
       try {
-        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true })
+        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true, project: projectTag })
       } catch (e) {
         noteError('cache')
         log.warn(`store: put: ${why(e)}`)
@@ -726,7 +728,7 @@ function createEngine(deps) {
       let outcome = null
       if (deps.decide) {
         try {
-          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first), firstAt: put && put.record ? put.record.firstAt[q.rev] : undefined, offer, ourBasis: basis })
+          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first), firstAt: put ? put.firstAt : undefined, offer, ourBasis: basis })
         } catch (e) {
           log.warn(`act: ${why(e)}`)
         }
