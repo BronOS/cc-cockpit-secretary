@@ -16,7 +16,7 @@
 // - "Your reply" was a list of names in Autopilot; here it is the source's own `self` mark on the newest part, read
 //   with `content(id)` just before an open or a delivery. An answer that cannot be read is no session and no delivery.
 // - The 20 a day is counted only at a real open (an increment right before `sessions.open`), never at queue time.
-//   The increment that passes 20 tells the person once, across windows.
+//   The 20th start tells the person, once across windows.
 // - Updates come from the feed (the source's change), not from a verdict: another window may judge the new rev,
 //   and the tab in this window must hear of it all the same.
 // - Every step runs in one queue (Autopilot's judging queue): the cap check and the opening entry have no other
@@ -40,7 +40,7 @@ const { dayOf, keyOf, oneLine, realClock, why, withTimeout } = require('./util')
 const DAILY_SESSIONS = 20
 const CALL_MS = 10000
 const CONTENT_MS = 20000
-const LIMIT_TEXT = 'Secretary starts no more Autopilot sessions today: the daily limit of 20 is reached. Sorting and the other actions go on.'
+const LIMIT_TEXT = 'Secretary started its 20th Autopilot session today, the daily limit: no more start until tomorrow. Sorting and the other actions go on.'
 
 const utc = (t) => `${new Date(t).toISOString().slice(0, 16).replace('T', ' ')} UTC`
 const revText = (rev) => oneLine(rev, 60)
@@ -85,7 +85,10 @@ function createSessions(deps) {
   const claims = createClaims({ store: claimStore, project: deps.projectDir, now })
   const runs = RUNS.createRuns({ storage: deps.storage, now })
   const limits = createLimits(deps.storage)
-  /** key → { name, rev } for a queued item: which playbook it waits for, and the rev its verdict picked it at. */
+  /**
+   * key → { name, rev, read } for a queued item: which playbook it waits for, the rev its verdict picked it at, and
+   * whether it was read then (read meanwhile, the person is on it: not opened).
+   */
   const waiting = new Map()
   /** key → the rev an update was last decided for (one log line per new rev, not one per feed change). */
   const decided = new Map()
@@ -142,9 +145,10 @@ function createSessions(deps) {
 
   /**
    * The belt to every release point: a claim this window holds must be backed by a run (opening, or a tab that has
-   * not ended) or a queue entry, and its source must still allow sessions. Sessions turned off (Trial on, the
-   * source's switch, `sessionsHere`) release it, a live tab's too (nothing more is delivered there); a policy that
-   * cannot be read releases nothing: the cautious side is to keep a claim, never to let a second tab open.
+   * not ended) or a queue entry. A live tab keeps its claim whatever the switches say (Autopilot released it when its
+   * rule was switched off; here `sessionsHere` is per project, so another project could then open a second tab for
+   * the same item while this one still works on it). Sessions turned off (Trial on, the source's switch,
+   * `sessionsHere`) take a queued item out with its claim; a policy that cannot be read releases nothing.
    */
   async function settleClaims() {
     const p = await deps.readPolicy()
@@ -153,7 +157,8 @@ function createSessions(deps) {
       const ended = run && run.kind === 'tab' && run.tab && run.tab.status === 'ended'
       const off = offReason(p, c.source)
       const isOff = !!off && !off.locked
-      if ((run && !ended) || runs.isQueued(c.source, c.itemId)) {
+      if (run && !ended) continue
+      if (runs.isQueued(c.source, c.itemId)) {
         if (!isOff) continue
         runs.unqueue(c.source, c.itemId)
         waiting.delete(keyOf(c.source, c.itemId))
@@ -294,7 +299,7 @@ function createSessions(deps) {
     if (busy >= max) {
       const isNew = !queued
       const out = runs.enqueue(source, item.id, runId)
-      waiting.set(keyOf(source, item.id), { name, rev: item.rev })
+      waiting.set(keyOf(source, item.id), { name, rev: item.rev, read: item.read === true })
       if (out) {
         waiting.delete(keyOf(out.source, out.itemId))
         await releaseClaim(out.source, out.itemId)
@@ -305,7 +310,8 @@ function createSessions(deps) {
     }
     runs.unqueue(source, item.id)
     waiting.delete(keyOf(source, item.id))
-    // Counted at the open only, app-wide: the increment that passes the limit is the one that tells the person.
+    // Counted at the open only, app-wide. The window whose increment answers 20 opens the day's last session and tells
+    // the person, once across windows; one that answers more lost a race past the check above and opens nothing.
     let n
     try {
       n = await claimStore.increment(`d:${dayOf(t)}:sess`)
@@ -313,7 +319,6 @@ function createSessions(deps) {
       return refuse('limit', `today's session count could not be written (${why(e)}): not opened`, 'not run', { release: true })
     }
     if (n > DAILY_SESSIONS) {
-      if (n === DAILY_SESSIONS + 1) Promise.resolve(deps.notify(LIMIT_TEXT)).catch(warn('notify'))
       return refuse('limit', `the daily limit of ${DAILY_SESSIONS} Autopilot sessions is reached`, 'session limit reached', { release: true })
     }
     let prompt
@@ -340,6 +345,7 @@ function createSessions(deps) {
     await limits.recordOpen(name, t).catch(warn('limits'))
     await writeLog({ ...base, step: 'start', note: `started in tab ${tabId} (run ${runId}, ${mode})`, runId, tabId })
     // Every start is told (no working-hours notice: this one is enough). Not awaited: notify resolves when shown.
+    if (n === DAILY_SESSIONS) Promise.resolve(deps.notify(LIMIT_TEXT)).catch(warn('notify'))
     Promise.resolve(deps.notify(`Secretary started ${name} for ${oneLine(item.title, 200) || 'an item'}`)).catch(warn('notify'))
     return { ok: true, note: null }
   }
@@ -507,6 +513,11 @@ function createSessions(deps) {
       if (!item || !w) {
         await dequeue(q.source, q.itemId)
         await writeLog({ ...entryOf(q.source, q.itemId, w ? w.name : ''), step: 'cap', skip: 'left its feed while queued: not opened' })
+        continue
+      }
+      if (item.read === true && !w.read) {
+        await dequeue(q.source, q.itemId)
+        await writeLog({ ...entryOf(q.source, q.itemId, w.name, item.title), step: 'cap', skip: 'read while queued: not opened' })
         continue
       }
       if (item.rev !== w.rev) {

@@ -19,11 +19,37 @@ Settings › Secretary, "What Secretary may do":
 - Every action is checked again just before it runs (same version of the item, still offered), runs once across all
   windows, and has **Undo** in Inbox for 14 days (Undo of a filing puts the row back where it belongs and remembers
   that as your correction).
-- Daily safety limits: 100 automatic actions and 20 Autopilot sessions; when one is reached, automatic actions pause for
-  the day, with one notice.
+- Daily safety limits: 100 items acted on and 20 Autopilot sessions. At 100, automatic actions pause for the day; at 20,
+  no more sessions start that day. Each limit gives one notice.
 - If those settings cannot be read, nothing is acted on.
 
 `ccc secretary policy` prints them (read only), `ccc secretary log` lists every decision.
+
+## Autopilot sessions
+
+When your instructions' `# Autopilot` list names a playbook and the model picks it for an item, Secretary can open a
+Claude tab (a session) for that item, as the Autopilot plugin did and with the same fixed frame. The item is fenced as
+untrusted data, the playbook follows as your own words, and `ccc secretary stop <run>` ends the run.
+
+- **Playbooks**: `playbooks/<name>.md` and an optional `base.md` in the **Playbooks folder** (plugin settings; default
+  `~/.config/cc-cockpit-autopilot`, so Autopilot's folder works as it is).
+  - Front matter: `model` (haiku, sonnet or opus; fable is never started unattended), `effort`, `perDay` (default
+    10) and `cooldownMinutes` (default 30).
+  - A playbook that is too big or a link starts nothing, and neither does a `base.md` that cannot be used.
+- **A session starts only when all of these hold**:
+  - Trial mode is off.
+  - The source's **Start Autopilot sessions** is on.
+  - **Start Autopilot sessions here** is on in this project (This Project › Secretary).
+  - The playbook has a mode on the page's Playbooks card. **Investigate** reads and reports; **Act** may also do what
+    the playbook lists under `## Allowed actions`. A playbook with no mode starts nothing.
+  - The item is news, and you did not answer it last.
+  - The limits allow it: 20 sessions a day across all projects, the playbook's perDay and cooldown, and 10 an hour.
+- **One tab per item across all windows.** A second window logs "running in another window". Each window runs at most
+  **Sessions running at once** (default 3); more wait in a queue of 50.
+- **Every start is told with a notice.**
+- **When the item changes**, the tab gets the new version once Claude waits for input, at most 5 times. Typing in the
+  tab stops that for good, and so does the session's `ccc secretary stop <run>`, which works only from its own tab.
+- **A session tab cannot change the instructions**: `instructions set` and `revert` are refused there.
 
 ## The model
 
@@ -63,6 +89,7 @@ instructions get|set -|versions|revert   [--global|--project]
 why <source:id>                          how one item was judged, what ran, what the gates say
 log [n]                                  the last decisions
 policy [--json]                          what Secretary may do (read only)
+stop <run>                               from an Autopilot session's own tab: send it nothing more
 ```
 
 ## Development

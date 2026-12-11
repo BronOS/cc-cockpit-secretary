@@ -174,7 +174,7 @@ function policyText(p) {
   lines.push(`Trial mode: ${p.trial ? 'on (nothing is acted on)' : 'off'}`)
   if (!p.sources.length) lines.push('Sources: none in this window yet.')
   for (const s of p.sources) lines.push(`${oneLine(s.label, 40)} (${s.pluginId}): act on its items ${s.act ? 'on' : 'off'}, start Autopilot sessions ${s.sessions ? 'on' : 'off'}`)
-  lines.push(`Daily safety limits: ${p.dailyItems} automatic actions and 20 Autopilot sessions; when one is reached, automatic actions pause for the day.`)
+  lines.push(`Daily safety limits: ${p.dailyItems} automatic actions and 20 Autopilot sessions; at the first, automatic actions pause for the day, at the second no more sessions start that day.`)
   return lines.join('\n')
 }
 
