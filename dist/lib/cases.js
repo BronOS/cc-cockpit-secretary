@@ -47,7 +47,12 @@ function caseOf(raw) {
     pictures: Number.isInteger(own(raw, 'pictures')) ? raw.pictures : 0,
     dropped: Number.isInteger(own(raw, 'dropped')) ? raw.dropped : 0,
     history: strList(own(raw, 'history'), 6, 400),
-    lookups: Array.isArray(own(raw, 'lookups')) ? raw.lookups.filter((l) => isObj(l) && typeof l.title === 'string' && typeof l.text === 'string').slice(0, 6) : [],
+    lookups: Array.isArray(own(raw, 'lookups'))
+      ? raw.lookups
+          .filter((l) => isObj(l) && typeof l.title === 'string' && typeof l.text === 'string')
+          .slice(0, 6)
+          .map((l) => ({ title: l.title, text: l.text, ...(Array.isArray(l.facts) ? { facts: l.facts.filter((f) => typeof f === 'string').slice(0, 8) } : {}) }))
+      : [],
     kept: isObj(own(raw, 'kept')) ? { history: raw.kept.history === true, lookups: raw.kept.lookups === true } : { history: false, lookups: false },
     partial: typeof own(raw, 'partial') === 'string' ? raw.partial.slice(0, 80) : null,
     expected: { group: exp.group.slice(0, 32), file: own(exp, 'file') === true ? true : own(exp, 'file') === false ? false : null, not: strList(own(exp, 'not'), 8, 60) },

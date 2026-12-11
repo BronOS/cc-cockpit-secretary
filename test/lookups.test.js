@@ -45,7 +45,9 @@ test('content(id) for a key in the Jira feed, document(key) otherwise; structure
   const { lk, jira } = unit({ jiraFeed: feedSrc })
   const [a] = await lk.prefetch(row(), lk.plan(row(), []))
   assert.equal(a.title, 'Jira issue CP-1')
-  assert.match(a.text, /Status: In Progress\nAssignee: Ann Lee\nPriority: Medium/)
+  // The issue's fields are facts, outside the fence; the text is people's words.
+  assert.match(a.facts.join('; '), /status In Progress; assignee Ann Lee; priority Medium/)
+  assert.doesNotMatch(a.text, /Status:|Assignee:/)
   assert.match(a.text, /Description and latest comments:/)
   assert.deepEqual(jira.calls, ['issue:CP-1'], 'no document for an in-feed key')
   assert.equal(feedSrc.contentCalls.length, 1)
@@ -61,7 +63,10 @@ test('the 5-minute cache and the 6-a-minute document limit; unavailable is never
   const issues = {}
   for (let i = 1; i <= 8; i++) issues[`CP-${i}`] = {}
   const { lk, jira, clock } = unit({ jira: fakeJira(issues) })
-  const one = async (k) => (await lk.issue(k, row(), false)).text
+  const one = async (k) => {
+    const r = await lk.issue(k, row(), false)
+    return [...(r.facts || []), r.text].join('\n')
+  }
   for (let i = 1; i <= 6; i++) assert.match(await one(`CP-${i}`), /The description of/)
   assert.match(await one('CP-7'), new RegExp(UNAVAILABLE))
   assert.equal(jira.calls.filter((c) => c.startsWith('document')).length, 6, 'the 7th was never asked')
@@ -111,11 +116,12 @@ test('through the engine: a chat naming CP-123 is judged with the issue, fenced;
   const u1 = server.chats[0].messages[1].content
   const tag = /lookup results between <(lookup-[0-9a-f]+)>/.exec(u1)[1]
   const fence = u1.slice(u1.indexOf(`\n<${tag}>`), u1.lastIndexOf(`</${tag}>`))
-  assert.match(fence, /## Jira issue CP-123\nStatus: In Review\nAssignee: Ann Lee/)
+  assert.match(u1, /Lookup facts from the app \(trusted\):\n- Jira issue CP-123: status In Review; assignee Ann Lee/)
+  assert.doesNotMatch(fence, /Status:|Assignee:/)
   assert.match(fence, /The description of CP-123\./)
   assert.deepEqual(server.chats[0].response_format.json_schema.schema.properties.lookup.items.enum, ['CP-9'])
   const u2 = server.chats[1].messages[1].content
-  assert.match(u2, /## Jira issue CP-9\nStatus: Done \(done\)/)
+  assert.match(u2, /- Jira issue CP-9: status Done \(done\)/)
   assert.equal(server.chats[1].response_format.json_schema.schema.properties.lookup, undefined)
   assert.ok(!jira.calls.some((c) => c.endsWith('CP-404')), 'a key absent from the item is never looked up')
   assert.equal(w.placement('chat', 'c1').state, 'judged')
@@ -134,7 +140,7 @@ test('through the plugin: no Jira provider is "unavailable", never an error; ano
   await w.collect()
   await clock.advance(3000)
   const u = server.chats.map((c) => c.messages[1].content).find((t) => t.includes('Title: CP-123 question'))
-  assert.match(u, /## Jira issue CP-123\nJira: unavailable/)
+  assert.match(u, /- Jira issue CP-123: Jira: unavailable/)
   const jira = fakeJira({ 'CP-123': {} })
   const w2 = makeWindow({ clock, sources: [src], server, used: { jira } })
   await w2.collect()
