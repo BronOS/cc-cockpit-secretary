@@ -42,6 +42,10 @@ const itemKey = (source, id) => `i:${h(source, id)}`
  * A project's sight of one rev of an item: an atomic counter (`increment`), so two windows or a lost record write can
  * never both read "not seen". `fb:<item hash>:<rev hash>:<project>`; it goes with the item's `i:` record at prune.
  */
+/** Give-up marks kept per item (one per basis of its current rev). */
+const KEEP_FAILS = 4
+/** The record's `failed` field to write: absent when there is none. */
+const failedField = (list) => (Array.isArray(list) && list.length ? { failed: list } : {})
 const sightKey = (source, id, rev, project) => `fb:${h(source, id)}:${h(rev).slice(0, 16)}:${project}`
 const senderKey = (address) => `s:${h(String(address).toLowerCase())}`
 const jiraKey = (key) => `k:${h(String(key).toUpperCase())}`
@@ -101,7 +105,12 @@ function recordOf(raw, source, id) {
     id,
     verdicts: Array.isArray(own(raw, 'verdicts')) ? own(raw, 'verdicts').map(verdictOf).filter(Boolean).slice(0, KEEP.verdicts) : [],
     firstAt,
-    failed: isObj(failed) && typeof failed.rev === 'string' && typeof failed.basis === 'string' ? { rev: failed.rev, basis: failed.basis, at: num(failed.at) } : null,
+    // Give-up marks, one per basis (two projects or models give up on the same rev apart): a list now, one object
+    // in records written before.
+    failed: (Array.isArray(failed) ? failed : isObj(failed) ? [failed] : [])
+      .filter((f) => isObj(f) && typeof f.rev === 'string' && typeof f.basis === 'string')
+      .slice(0, KEEP_FAILS)
+      .map((f) => ({ rev: f.rev, basis: f.basis, at: num(f.at) })),
     read: own(raw, 'read') === true,
     jira: Array.isArray(own(raw, 'jira')) ? own(raw, 'jira').filter((k) => typeof k === 'string').slice(0, KEEP.jira) : [],
     ax: Array.isArray(own(raw, 'ax')) ? own(raw, 'ax').filter((k) => typeof k === 'string').slice(0, 20) : [],
@@ -175,7 +184,7 @@ function createStore(app, project, opts = {}) {
       log.warn(`store: get: ${why(e)}`)
       return null
     }
-    const rec = stored || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: now }
+    const rec = stored || { source, id, verdicts: [], firstAt: {}, failed: [], read: false, jira: [], ax: [], seen: now }
     if (still && !still()) return null
     const clean = verdictOf(v)
     if (!clean) return null
@@ -215,7 +224,7 @@ function createStore(app, project, opts = {}) {
       id,
       verdicts,
       firstAt: Object.fromEntries(revs),
-      ...(rec.failed && !(rec.failed.rev === clean.rev && rec.failed.basis === clean.basis) ? { failed: rec.failed } : {}),
+      ...failedField(rec.failed.filter((f) => !(f.rev === clean.rev && f.basis === clean.basis))),
       read: extra.read === undefined ? rec.read : extra.read === true,
       jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
       ax: rec.ax,
@@ -248,7 +257,7 @@ function createStore(app, project, opts = {}) {
   async function noteRead(source, id, rev) {
     const rec = await getItem(source, id)
     if (!rec || rec.read !== false || rec.readAt || !rec.verdicts.some((v) => v.rev === rev)) return
-    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, readAt: { rev, at: clock.now() } })
+    await app.set(itemKey(source, id), { ...rec, ...failedField(rec.failed), readAt: { rev, at: clock.now() } })
   }
 
   /** Note an action taken on the item (`entry`: the ledger's hash and the deciding basis), at most 20 kept. */
@@ -256,13 +265,15 @@ function createStore(app, project, opts = {}) {
     const rec = await getItem(source, id)
     if (!rec) return
     const ax = [entry, ...rec.ax.filter((x) => x !== entry)].slice(0, 20)
-    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, ax })
+    await app.set(itemKey(source, id), { ...rec, ...failedField(rec.failed), ax })
   }
 
   /** Mark (rev, basis) as given up on (answers never validated): other windows skip it until a new rev or basis. */
   async function markFailed(source, id, rev, basis) {
-    const rec = (await getItem(source, id)) || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: clock.now() }
-    await app.set(itemKey(source, id), { ...rec, failed: { rev, basis, at: clock.now() }, seen: clock.now() })
+    const rec = (await getItem(source, id)) || { source, id, verdicts: [], firstAt: {}, failed: [], read: false, jira: [], ax: [], seen: clock.now() }
+    // This rev's marks of other bases stay; an older rev's go.
+    const keep = rec.failed.filter((f) => f.rev === rev && f.basis !== basis)
+    await app.set(itemKey(source, id), { ...rec, failed: [{ rev, basis, at: clock.now() }, ...keep].slice(0, KEEP_FAILS), seen: clock.now() })
     counted()
   }
 
@@ -270,7 +281,7 @@ function createStore(app, project, opts = {}) {
   async function touch(source, id, rec) {
     const now = clock.now()
     if (!rec || now - rec.seen < DAY) return
-    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, seen: now }).catch(() => {})
+    await app.set(itemKey(source, id), { ...rec, ...failedField(rec.failed), seen: now }).catch(() => {})
   }
 
   async function noteSender(address, group) {

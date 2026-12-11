@@ -167,3 +167,15 @@ test('a re-check does not wait for an item waiting out its retry', T, async () =
   assert.ok(x.w.sec.engine.status().queue >= 1, 'c still queued for its retry')
   assert.match((await x.w.run(['eval', 'status'])).stdout, /one run: 1 of 1 still right/)
 })
+
+test('a global Save made in another window re-checks this window\'s saved corrections too', T, async () => {
+  const x = await setup()
+  await wrong(x, 'a', { group: 'today' })
+  await until(() => x.w.sec.cases.count() === 1, 'saved')
+  x.server.chat = byTitle
+  // Another window saved the global text: this one reads it at its refresh.
+  x.w.appStorage.map.set('ins', { text: DEFAULT_TEXT + '\n# Notes\nfrom another window\n', at: x.clock.now() })
+  await x.w.sec.refresh()
+  await settle(x)
+  assert.match((await x.w.run(['eval', 'status'])).stdout, /one run: 1 of 1 still right/)
+})

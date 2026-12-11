@@ -78,7 +78,13 @@ function start(ctx, opts = {}) {
     changed: () => void refresh(),
   })
 
-  const modelKey = () => (cfg.provider === 'claude' ? `claude:${cfg.claudeModel}:${cfg.claudeEffort}` : `other:${cfg.model}`)
+  // The server is part of an Other model's key: two servers that both call their model "default" are two judges, and
+  // must not share verdicts or failed marks.
+  const modelKey = () => {
+    if (cfg.provider === 'claude') return `claude:${cfg.claudeModel}:${cfg.claudeEffort}`
+    const base = baseUrl(cfg.url)
+    return `other:${base ? new URL(base).origin : '-'}:${cfg.model}`
+  }
 
   let sources = null
   const ledger = createLedger(ctx.appStorage, { clock, log })
@@ -247,6 +253,7 @@ function start(ctx, opts = {}) {
     provider.refreshAll()
   }
 
+  let refreshedOnce = false
   /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
   async function refresh() {
     const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
@@ -268,6 +275,10 @@ function start(ctx, opts = {}) {
     }
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     if (after !== before) await engine.rebasis()
+    // The saved corrections are re-checked once at each change of what a verdict rests on: this window's Save, or one
+    // another window made (a global text is every project's), or a model change. Never at the first read.
+    if (after !== before && refreshedOnce && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
+    refreshedOnce = true
     await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
     if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
@@ -387,10 +398,9 @@ function start(ctx, opts = {}) {
       const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
       if (!v.ok) return { ok: false, errors: v.errors }
       const version = await store.setIns(level, empty ? '' : text, by)
+      // refresh() starts the re-check of the saved corrections (lowest priority, after the live re-judge; a newer
+      // Save replaces the run; never awaited: the answer is the save's).
       await refresh()
-      // The saved corrections are re-checked once, at the lowest priority (after the live re-judge this Save starts);
-      // a newer Save replaces the run. Never awaited: the answer is the save's.
-      if (cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
@@ -666,13 +676,12 @@ function start(ctx, opts = {}) {
         // The fields as shown, tried without saving them: Test must not switch every window's provider. The key stays
         // tied to the saved server, so a typed new server is tried without it.
         return void reply('test', async () => {
-          let tried = model
-          if (isObj(own(m, 'config'))) {
-            const next = configOf({ ...configOf(await store.getModel()), ...m.config })
-            const bad = next.provider === 'other' ? urlProblem(next.url) : null
-            if (bad) return { error: bad }
-            tried = createModel(() => next, { ...modelDeps, fresh: () => next, changed: () => {} })
-          }
+          // Always a model of its own: the window's carries its backoff, and Test answered "down" for up to 5 minutes
+          // after the server was started.
+          const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
+          const bad = next.provider === 'other' ? urlProblem(next.url) : null
+          if (bad) return { error: bad }
+          const tried = createModel(() => next, { ...modelDeps, fresh: () => next, changed: () => {} })
           return { ...(await test(tried)), ...(await state()) }
         })
       }

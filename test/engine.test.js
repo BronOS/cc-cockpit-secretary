@@ -179,7 +179,7 @@ test('an answer that never validates: retried at 1, 5 and 30 minutes, then faile
   assert.deepEqual(last.labels, ['sec:pending'])
   assert.equal(last.line, 'model answer unusable')
   const rec = await w.sec.store.getItem('mail', 'a')
-  assert.equal(rec.failed.rev, 'r1')
+  assert.equal(rec.failed[0].rev, 'r1')
   assert.equal(rec.verdicts.length, 0, 'nothing cached as a verdict')
   // Another window skips it from the mark.
   const w2 = makeWindow({ clock, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 100 * MIN)])], appStorage: w.appStorage, server })
@@ -295,7 +295,7 @@ test('a refused key: items stay pending, never marked failed, and are judged onc
   assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
   assert.equal(w.last('mail', 'a').line, undefined)
   const rec = await w.sec.store.getItem('mail', 'a')
-  assert.ok(!rec || !rec.failed)
+  assert.ok(!rec || !rec.failed.length)
   assert.equal((await w.sec.status()).engine.model.state, 'misconfigured')
   ok = true
   await clock.advance(2 * MIN)
@@ -454,6 +454,26 @@ test('unreadable instructions: nothing is asked; a Save that fixes them judges w
   assert.equal(w.sec.engine.status().due, 0, 'waiting, not due')
   const { DEFAULT_TEXT } = require('../dist/lib/instructions')
   assert.equal((await w.run(['instructions', 'set', '-'], { stdin: DEFAULT_TEXT })).code, 0)
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.equal(w.server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
+})
+
+test('a throw while judging ends the pass but not the work: the queue is picked up again shortly', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, appStorage, sources: [src] })
+  await w.sec.ready
+  let fails = 1
+  const claim = w.sec.store.claim
+  w.sec.store.claim = async (...a) => {
+    if (fails-- > 0) throw new Error('storage down')
+    return claim(...a)
+  }
+  await w.collect()
+  await clock.advance(3000)
+  assert.equal(w.server.chats.length, 0)
   for (let i = 0; i < 4; i++) await clock.advance(2000)
   assert.equal(w.server.chats.length, 1)
   assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])

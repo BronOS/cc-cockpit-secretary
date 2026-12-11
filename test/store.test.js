@@ -43,9 +43,22 @@ test('first: only the rev\'s first verdict, whatever the times; a person verdict
 test('failed marks hold for their (rev, basis) and a verdict for it clears them', T, async () => {
   const s = createStore(fakeAppStorage(), null, { clock: fakeClock() })
   await s.markFailed('mail', 'a', 'r1', 'b')
-  assert.deepEqual((await s.getItem('mail', 'a')).failed.rev, 'r1')
+  assert.deepEqual((await s.getItem('mail', 'a')).failed[0].rev, 'r1')
   await s.putVerdict('mail', 'a', v('r1', 'b'))
-  assert.equal((await s.getItem('mail', 'a')).failed, null)
+  assert.deepEqual((await s.getItem('mail', 'a')).failed, [])
+})
+
+test('failed marks are kept per basis: another basis\'s mark does not replace one; a new rev\'s replaces the old rev\'s', T, async () => {
+  const app = fakeAppStorage()
+  const s = createStore(app, null, { clock: fakeClock() })
+  await s.markFailed('mail', 'a', 'r1', 'b1')
+  await s.markFailed('mail', 'a', 'r1', 'b2')
+  assert.deepEqual((await s.getItem('mail', 'a')).failed.map((f) => f.basis).sort(), ['b1', 'b2'])
+  await s.markFailed('mail', 'a', 'r2', 'b1')
+  assert.deepEqual((await s.getItem('mail', 'a')).failed.map((f) => [f.rev, f.basis]), [['r2', 'b1']])
+  // A record written before: one object.
+  app.map.set(itemKey('mail', 'z'), { source: 'mail', id: 'z', verdicts: [], firstAt: {}, failed: { rev: 'r1', basis: 'b1', at: 1 }, read: false, jira: [], ax: [], seen: 1 })
+  assert.deepEqual((await s.getItem('mail', 'z')).failed, [{ rev: 'r1', basis: 'b1', at: 1 }])
 })
 
 test('claims: one window wins a minute; a lost race leaves nothing behind; a release frees it', T, async () => {

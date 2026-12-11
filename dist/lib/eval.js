@@ -21,6 +21,8 @@ const { meets } = require('./cases')
 const { realClock, why } = require('./util')
 
 const LAST_KEY = 'evalLast'
+// The newest result of 3 runs: what "changed" compares with. A Save's 1-run result replaces evalLast, never this.
+const LAST3_KEY = 'evalLast3'
 const DRAFT_KEY = 'evalDraft' // a run against a draft text (Improve with Claude): never the instructions' own result
 const IDLE_POLL_MS = 2000
 const RUNS = new Set([1, 3])
@@ -72,7 +74,7 @@ function createEval(deps) {
 
   async function run(job) {
     const eff = job.effective || deps.effective()
-    const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
+    const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, passed: [], wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
     const groups = new Set(eff && eff.ok ? eff.groups.map((g) => g.id) : [])
     const ids = deps.cases.ids()
     job.total = ids.length
@@ -106,28 +108,42 @@ function createEval(deps) {
         continue
       }
       result.counted++
-      if (pass === job.runs - err && err === 0) result.right++
-      else if (pass === 0) result.wrong.push(id)
+      if (pass === job.runs - err && err === 0) {
+        result.right++
+        result.passed.push(id)
+      } else if (pass === 0) result.wrong.push(id)
       else result.flaky.push(id)
     }
+    // Cancelled (a Save started over) after its last answer: nothing of it is written.
+    if (job.cancelled) return null
     result.at = clock.now()
     if (job.effective) {
       result.draft = true
       await deps.storage.set(DRAFT_KEY, result)
       return result
     }
-    const last = await deps.storage.get(LAST_KEY).catch(() => undefined)
-    if (last && last.runs === 3 && job.runs === 3 && Array.isArray(last.wrong) && Array.isArray(last.flaky)) {
-      const was = (id) => (last.wrong.includes(id) ? 'wrong' : last.flaky.includes(id) ? 'flaky' : 'right')
-      const now = (id) => (result.wrong.includes(id) ? 'wrong' : result.flaky.includes(id) ? 'flaky' : 'right')
+    // The instructions changed while it ran (a Save here or in another window, which starts its own run): this is
+    // a result for a text no longer in force, and must not be shown as the new one's.
+    const nowEff = deps.effective()
+    if (!nowEff || nowEff.text !== eff.text) return null
+    // Every counted case failed with an error (the model went away): the last good result stays.
+    if (result.counted === 0 && result.errors.length > 0) {
+      log.warn(`eval: ${result.errors.length} errors, nothing counted; the last result is kept`)
+      return result
+    }
+    const last = job.runs === 3 ? await deps.storage.get(LAST3_KEY).catch(() => undefined) : undefined
+    if (last && last.runs === 3 && Array.isArray(last.passed) && Array.isArray(last.wrong) && Array.isArray(last.flaky)) {
+      // Only cases counted in both runs: a new, skipped or errored case is no change (it read as a regression).
+      const was = (id) => (last.wrong.includes(id) ? 'wrong' : last.flaky.includes(id) ? 'flaky' : last.passed.includes(id) ? 'right' : null)
+      const now = (id) => (result.wrong.includes(id) ? 'wrong' : result.flaky.includes(id) ? 'flaky' : result.passed.includes(id) ? 'right' : null)
       for (const id of ids) {
-        if (result.skipped.includes(id) || result.errors.includes(id)) continue
         const a = was(id)
         const b = now(id)
-        if (a !== b && a !== 'flaky' && b !== 'flaky') result.changed.push(id)
+        if (a && b && a !== b && a !== 'flaky' && b !== 'flaky') result.changed.push(id)
       }
     }
     await deps.storage.set(LAST_KEY, result)
+    if (job.runs === 3) await deps.storage.set(LAST3_KEY, result)
     log.info(`eval: ${result.right} of ${result.counted} right (${job.runs} run${job.runs === 1 ? '' : 's'})`)
     return result
   }
@@ -144,7 +160,8 @@ function createEval(deps) {
     const draft = o && o.effective ? o.effective : null
     if (draft && (!draft.ok || reason === 'save')) return { started: false, why: 'the draft cannot be read' }
     if (current) {
-      if (reason !== 'save' || current.reason !== 'save') return { started: false, why: 'a re-check is running' }
+      // A Save cancels whatever runs (a Re-check, a `ccc` or a draft run): its result would be for the old text.
+      if (reason !== 'save') return { started: false, why: 'a re-check is running' }
       current.cancelled = true
     }
     const job = { token: ++seq, runs, reason, done: 0, total: 0, startedAt: clock.now(), cancelled: false, effective: draft }
@@ -183,4 +200,4 @@ function createEval(deps) {
   return { start, status, cost, userText, wait: () => latest || Promise.resolve(null), cancel: () => current && (current.cancelled = true) }
 }
 
-module.exports = { createEval, LAST_KEY, DRAFT_KEY }
+module.exports = { createEval, LAST_KEY, LAST3_KEY, DRAFT_KEY }

@@ -75,7 +75,7 @@ test('a re-check replays with the case\'s own now and time zone, and returns at 
   const st = await x.ev.status()
   assert.equal(st.running, null)
   assert.equal(st.last.right, 1)
-  assert.deepEqual(Object.keys(st.last).sort(), ['at', 'changed', 'counted', 'errors', 'flaky', 'partial', 'reason', 'right', 'runs', 'skipped', 'total', 'wrong'])
+  assert.deepEqual(Object.keys(st.last).sort(), ['at', 'changed', 'counted', 'errors', 'flaky', 'partial', 'passed', 'reason', 'right', 'runs', 'skipped', 'total', 'wrong'])
 })
 
 test('the lowest priority: nothing is asked while the live queue waits; a Save cancels a Save\'s run', T, async () => {
@@ -141,4 +141,65 @@ test('a draft is checked like the saved text and kept apart from its result', T,
   assert.equal(st.last, null, 'the saved text\'s result is untouched')
   assert.equal(st.draft.right, 1)
   assert.match(x.model.systems[0], /- later: Later\./, 'the draft is the instructions the model gets')
+})
+
+test('a result for a text no longer in force, a cancelled run, or one with nothing counted is not written', T, async () => {
+  const { merge: m2 } = require('../dist/lib/instructions')
+  let eff = merge(DEFAULT_TEXT, null)
+  const clock = fakeClock()
+  const cases = createCases({ dir: tempDir(), content: contentFor('r1'), clock })
+  await cases.add(seed())
+  const storage = fakeAppStorage()
+  let answer = () => verdict({ group: 'today' })
+  const model = fakeModel((u, n) => answer(u, n))
+  const ev = createEval({ cases, model, effective: () => eff, idle: () => true, storage, clock })
+  ev.start({ runs: 1, reason: 'cli' })
+  assert.equal((await ev.wait()).right, 1)
+  const good = storage.map.get(LAST_KEY)
+  // The text changes while a run waits for its answer: its result is not the new text's.
+  let release
+  answer = () => new Promise((r) => (release = () => r(verdict({ group: 'fyi' }))))
+  model.judge = async () => ({ ok: true, json: await answer(), ms: 5 })
+  ev.start({ runs: 1, reason: 'cli' })
+  await new Promise((r) => setImmediate(r))
+  eff = m2(DEFAULT_TEXT + '\n# Notes\nchanged\n', null)
+  release()
+  assert.equal(await ev.wait(), null)
+  assert.deepEqual(storage.map.get(LAST_KEY), good)
+  // A model gone for the whole run: errors only, the last good result stays.
+  model.judge = async () => ({ ok: false, kind: 'down' })
+  ev.start({ runs: 1, reason: 'cli' })
+  assert.equal((await ev.wait()).errors.length, 1)
+  assert.deepEqual(storage.map.get(LAST_KEY), good)
+})
+
+test('"changed" compares with the last 3-run result only, and only cases counted in both', T, async () => {
+  let group = 'today'
+  const x = await setup(() => verdict({ group }), { seeds: [seed(), seed({ note: 'second' })] })
+  x.ev.start({ runs: 3, reason: 'recheck' })
+  assert.deepEqual((await x.ev.wait()).changed, [])
+  // A new case, never counted before (and wrong now), is no change.
+  await x.cases.add(seed({ note: 'third', expected: { group: 'fyi', file: false, not: [] } }))
+  x.ev.start({ runs: 3, reason: 'recheck' })
+  const r1 = await x.ev.wait()
+  assert.equal(r1.wrong.length, 1)
+  assert.deepEqual(r1.changed, [])
+  // Now every case answers fyi; a Save's 1-run result in between does not replace the 3-run baseline.
+  group = 'fyi'
+  x.ev.start({ runs: 1, reason: 'save' })
+  await x.ev.wait()
+  x.ev.start({ runs: 3, reason: 'recheck' })
+  const r2 = await x.ev.wait()
+  assert.equal(r2.changed.length, 3, 'two right ones went wrong, the third went right')
+})
+
+test('a Save cancels a Re-check that runs', T, async () => {
+  const x = await setup(() => verdict({ group: 'today' }), { idle: false })
+  assert.equal(x.ev.start({ runs: 3, reason: 'recheck' }).started, true)
+  assert.equal(x.ev.start({ runs: 1, reason: 'save' }).started, true)
+  x.st.idle = true
+  await x.clock.advance(5000)
+  const r = await x.ev.wait()
+  assert.equal(r.runs, 1)
+  assert.equal((await x.ev.status()).last.runs, 1)
 })
