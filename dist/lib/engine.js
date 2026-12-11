@@ -95,6 +95,8 @@ function createEngine(deps) {
   const baselineRetry = new Set()
   /** key -> the rev this window took from the cache: never news in this window (its re-judge only re-places). */
   const unsighted = new Map()
+  /** pluginId -> the newest reconcile pass's promise (passes of one source run one after another). */
+  const reconcileChains = new Map()
   /** key -> the first rev this window saw for the item (a later rev is a change: judged whatever its time) */
   const firstSeen = new Map()
   const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
@@ -248,8 +250,22 @@ function createEngine(deps) {
     return true
   }
 
-  /** Bring this window in line with one source's items now (any change of the source). */
-  async function reconcile(pluginId) {
+  /**
+   * Bring this window in line with one source's items now (any change of the source), one pass at a time per source: a pass awaits (the first-sight time,
+   * first-sight lookups) holding the snapshot it read, and a later pass that finished first was overwritten by it
+   * (older revs back, items it added deleted as gone). A pass queued behind another reads the view afresh.
+   */
+  function reconcile(pluginId) {
+    const prev = reconcileChains.get(pluginId) || Promise.resolve()
+    const p = prev.catch(() => {}).then(() => reconcileNow(pluginId))
+    reconcileChains.set(pluginId, p)
+    p.catch(() => {}).finally(() => {
+      if (reconcileChains.get(pluginId) === p) reconcileChains.delete(pluginId)
+    })
+    return p
+  }
+
+  async function reconcileNow(pluginId) {
     if (disposed) return
     const view = sources() ? sources().get(pluginId) : null
     if (view && view.loaded && !baselines.has(pluginId)) {
