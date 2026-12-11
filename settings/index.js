@@ -111,6 +111,9 @@
     const ins = state.instructions
     const projectRadio = document.querySelector('input[name="level"][value="project"]')
     projectRadio.disabled = !ins.hasProject
+    $('scopeHelp').textContent = level === 'project'
+      ? 'Added to the text for all projects, in this project only; its # Groups list, when it has one, replaces the global one.'
+      : ins.hasProject ? 'Used in every project.' : 'Used in every project. This window has no project of its own.'
     const saved = level === 'project' ? ins.project : ins.global
     if (drafts[level] !== null) $('text').value = drafts[level]
     else {
@@ -131,7 +134,8 @@
     for (const v of vs) {
       const o = document.createElement('option')
       o.value = String(v.n)
-      o.textContent = `Version ${v.n}, ${new Date(v.at).toLocaleString()}`
+      o.textContent = `Version ${v.n}, ${P.shortTime(v.at, Date.now())}`
+      o.title = P.fullTime(v.at)
       sel.appendChild(o)
     }
     sel.disabled = $('revert').disabled = vs.length === 0
@@ -365,7 +369,8 @@
       if (m.result.ok) {
         drafts[level] = null
         stale[level] = false
-        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`)
+        const names = (m.state || state).instructions.groupNames
+        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.map((g) => P.groupName(g, names)).join(', ')}.`)
         renderIns()
       } else {
         const list = $('insErrors')

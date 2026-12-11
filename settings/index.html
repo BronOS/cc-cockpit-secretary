@@ -81,6 +81,26 @@
       .card-foot { margin: 0; padding: 10px var(--cc-space-4); color: var(--cc-fg-muted); font-size: 12px; line-height: 1.5; }
       .empty { padding: var(--cc-space-3) var(--cc-space-4); color: var(--cc-fg-muted); font-size: 12px; }
 
+      /* ---- A two-way control (the instructions' scope, a playbook's mode): native radios drawn as segments. ---- */
+      .seg { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--cc-border-strong); border-radius: var(--cc-radius-m); }
+      .seg label { position: relative; display: inline-flex; align-items: center; height: 24px; padding: 0 10px; color: var(--cc-fg-muted); font-size: 12px; white-space: nowrap; cursor: pointer; }
+      .seg label + label { border-left: 1px solid var(--cc-border-strong); }
+      .seg input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+      /* The pick is marked by weight and fill, not colour alone, and a border in forced colours. */
+      .seg label:has(input:checked) { background: var(--cc-accent-soft); color: var(--cc-fg); font-weight: 600; }
+      .seg label:has(input:focus-visible) { outline: 2px solid var(--cc-focus); outline-offset: -2px; }
+      .seg label:has(input:disabled) { opacity: 0.5; cursor: default; }
+      @media (forced-colors: active) { .seg label:has(input:checked) { outline: 2px solid Highlight; outline-offset: -2px; } }
+
+      /* ---- 2. Instructions ---- */
+      .cc-settings-card-head { flex-wrap: wrap; align-items: center; }
+      .scope-help { color: var(--cc-fg-muted); font-size: 12px; }
+      .ins-body { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3) var(--cc-space-4); }
+      .ins-body textarea { display: block; box-sizing: border-box; width: 100%; min-height: 18rem; resize: vertical; font-family: var(--cc-font-mono, monospace); font-size: 12px; line-height: 1.55; }
+      .ins-body .result { margin: 0; }
+      .errors { margin: 0; padding-left: calc(var(--cc-space-3) + 1em); }
+      .stale { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: center; padding: 6px var(--cc-space-3); border-radius: var(--cc-radius-m); background: color-mix(in srgb, var(--cc-status-needs-permission) 12%, transparent); color: var(--cc-fg); font-size: 12px; }
+
       /* ---- Narrow (a pane, a phone's browser view): rows stack ---- */
       @container (max-width: 560px) {
         .hero { grid-template-columns: minmax(0, 1fr); padding-inline: var(--cc-space-4); }
@@ -197,6 +217,41 @@
         </div>
       </section>
 
+      <section class="cc-settings-group" aria-labelledby="hIns">
+        <div class="cc-settings-head">
+          <h3 id="hIns">Instructions</h3>
+          <p class="cc-settings-desc">Plain words that tell Secretary what each group means and what it may do. The <code># Groups</code> list (<code>- Name: what belongs there</code>; one may be <code>(special)</code>: filed) becomes your Inbox's groups, as written; <code># Autopilot</code> names the playbooks.</p>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-settings-card-head">
+            <!-- Native radios drawn as a two-way control: arrow keys move between them with no script. -->
+            <div class="seg" role="radiogroup" aria-label="Which instructions">
+              <label><input type="radio" name="level" value="global" checked />All projects</label>
+              <label><input type="radio" name="level" value="project" />This project</label>
+            </div>
+            <span class="scope-help" id="scopeHelp"></span>
+          </div>
+          <div class="ins-body">
+            <div class="stale" id="insStale" role="status" hidden>
+              <span>Changed elsewhere since you opened it; Save replaces that version.</span>
+              <button type="button" id="loadSaved">Load the saved text</button>
+            </div>
+            <label class="visually-hidden" for="text">Instructions text</label>
+            <textarea id="text" spellcheck="false" aria-describedby="scopeHelp"></textarea>
+            <ul class="cc-error-line errors" id="insErrors" role="alert" aria-label="Why it was not saved"></ul>
+            <p class="result" id="insResult" role="status"></p>
+          </div>
+          <div class="cc-settings-row footer">
+            <div class="cc-settings-control">
+              <label class="visually-hidden" for="versions">Earlier version</label>
+              <select id="versions"></select>
+              <button type="button" id="revert">Revert</button>
+            </div>
+            <button type="button" class="cc-primary" id="saveIns">Save instructions</button>
+          </div>
+        </div>
+      </section>
+
       <section class="cc-settings-group">
         <h2>What Secretary may do</h2>
         <div class="cc-settings-card plain">
@@ -214,29 +269,12 @@
         </div>
       </section>
 
+
       <section class="cc-settings-group">
-        <h2>Instructions</h2>
+        <h2>Saved corrections</h2>
         <div class="cc-settings-card plain">
-          <div class="note">Plain words for the model. Code reads two lists: "# Groups" (`- Name: what belongs there`, shown in Inbox as written; one group may be `(special)`: filed) and "# Autopilot". This project's text is added to the one for all projects; its "# Groups" list, when it has one, replaces the global one.</div>
-          <div class="line">
-            <label class="line"><input type="radio" name="level" value="global" checked /> All projects</label>
-            <label class="line"><input type="radio" name="level" value="project" /> This project</label>
-          </div>
-          <div class="note stale line" id="insStale" role="status" hidden>
-            <span>Changed elsewhere since you opened it; Save replaces that version.</span>
-            <button id="loadSaved">Load the saved text</button>
-          </div>
-          <textarea id="text" spellcheck="false"></textarea>
-          <ul class="errors cc-error-line" id="insErrors"></ul>
-          <div class="line">
-            <button id="saveIns">Save</button>
-            <select id="versions"></select>
-            <button id="revert">Revert to this version</button>
-            <span id="insResult" class="note" role="status"></span>
-          </div>
-          <div class="note" id="turns" hidden></div>
-          <h3>Saved corrections</h3>
           <div class="note">Each Wrong? on a row is saved here. After a Save of the instructions they are re-checked once, while nothing else waits; Re-check runs each three times, so a real change shows apart from a noisy answer.</div>
+          <div class="note" id="turns" hidden></div>
           <div class="line">
             <span id="corrLast"></span>
             <button id="recheck">Re-check</button>
@@ -245,7 +283,6 @@
           <ul id="corrWrong" class="list"></ul>
         </div>
       </section>
-
     </main>
   </body>
 </html>
