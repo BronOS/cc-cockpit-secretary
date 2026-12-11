@@ -88,3 +88,10 @@ test('the budget cuts lookups, history, middle messages, the opening, then the n
   assert.match(r.text, /OPEN/)
   assert.match(r.text, /Deploy on Friday/)
 })
+
+test('the frame is pinned to its prompt version', T, () => {
+  const { FRAME } = require('../dist/lib/prompt')
+  const hash = require('node:crypto').createHash('sha256').update(FRAME).digest('hex').slice(0, 16)
+  // A change of the frame changes every verdict's meaning: bump PROMPT_VERSION, then update this pair.
+  assert.deepEqual([PROMPT_VERSION, hash], ['s2', '828ebb4f530d9579'])
+})
