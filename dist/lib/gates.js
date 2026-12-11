@@ -11,7 +11,11 @@
 //   7. The daily limit (items, not actions), checked once per item by the caller (`capGate`).
 // Nothing protects mentions or direct messages in code: the instructions do. A gate that throws, or a key it cannot
 // read, is no action with the note "not run".
-// Autopilot sessions have their own gates in their own part; here a playbook pick is only ever "would start".
+// A playbook pick (`autopilot:<name>`) meets gates 1, 2, 4, 5 and 6 too, with two differences: gate 2 reads the
+// source's Start Autopilot sessions switch instead of Act, and gate 3 does not apply (a session changes nothing at the
+// source, and the item it is for, a night incident, is the very kind placed in the first group). Gate 7 counts items
+// acted on, not sessions: those have their own gates and their own 20 a day in sessions.js, which a pick that passes
+// here goes to. With no sessions part in the window (an app without `ctx.sessions`) a pick only ever says "would start".
 
 const { isPlaybookAction, AUTOPILOT } = require('./offer')
 const { sourceRule } = require('./policy')
@@ -27,21 +31,24 @@ function wouldNote(action) {
   if (isPlaybookAction(action.id)) return fit(`would start ${action.id.slice(AUTOPILOT.length)}`)
   return fit(`would ${lower(action.label || action.id)}`)
 }
-const notAllowed = (action) => fit(`not allowed: ${lower(action.label || action.id)}`)
+const notAllowed = (action) => fit(isPlaybookAction(action.id) ? `not allowed: start ${action.id.slice(AUTOPILOT.length)}` : `not allowed: ${lower(action.label || action.id)}`)
 
 /**
  * Gates 1-3 for one action: pure, the same at show time (a row's notes) and at act time. `c`: `{ action: { id,
- * label }, offered: Set<id>, verdict, special, firstGroup, placed, source, policy }`. Returns null (passes) or
+ * label }, offered: Set<id>, verdict, special, firstGroup, placed, source, policy, sessions }` (`sessions`: the window
+ * has a sessions part that can start a playbook's tab). Returns null (passes) or
  * `{ gate, note }`.
  */
 function staticGates(c) {
   const a = c.action
-  if (isPlaybookAction(a.id)) return { gate: 0, note: wouldNote(a) }
+  const playbook = isPlaybookAction(a.id)
+  if (playbook && !c.sessions) return { gate: 0, note: wouldNote(a) }
   const inOffer = a.id === 'file' ? !!c.special && c.verdict.group === c.special : c.offered.has(a.id)
   if (!inOffer) return { gate: 1, note: null }
   const rule = sourceRule(c.policy, c.source)
   if (!c.policy || !c.policy.ok) return { gate: 2, note: notAllowed(a) }
   if (c.policy.trial) return { gate: 2, note: wouldNote(a) }
+  if (playbook) return rule.sessions ? null : { gate: 2, note: notAllowed(a) }
   if (!rule.act) return { gate: 2, note: notAllowed(a) }
   if (a.id !== 'file' && c.placed === c.firstGroup) return { gate: 3, note: notAllowed(a) }
   return null
@@ -60,12 +67,15 @@ async function check(c, deps) {
     if (s) return { run: false, ...s }
     gate = 4
     const rule = sourceRule(c.policy, c.source)
-    const since = Math.max(c.policy.trialOffAt || 0, rule.actAt || 0)
+    const playbook = isPlaybookAction(c.action.id)
+    const since = Math.max(c.policy.trialOffAt || 0, (playbook ? rule.sessionsAt : rule.actAt) || 0)
     if (!c.first || typeof c.baseline !== 'number' || !(c.time > c.baseline) || !(c.firstAt > since)) return { run: false, gate, note: null }
     gate = 5
     const now = await deps.current()
     if (!now || now.rev !== c.rev) return { run: false, gate, note: null }
-    if (c.action.id !== 'file') {
+    // A playbook is not one of the item's own actions: the rev is what gate 5 checks for it (sessions.js reads the
+    // playbook and the policy again just before the open).
+    if (c.action.id !== 'file' && !playbook) {
       if (!(now.actions || []).some((x) => x.id === c.action.id)) return { run: false, gate, note: null }
       if (c.action.id === 'markRead' && now.read === true) return { run: false, gate, note: null }
     }

@@ -11,8 +11,8 @@
     "cli": [
       {
         "name": "secretary",
-        "summary": "Secretary: the model's state, what it may do, the instructions it sorts by, why an item was placed, the decision log",
-        "usage": "secretary [status] [--json] | policy | instructions get|set -|versions|revert <n> [--global|--project] | why <source:id> | log [n] | help",
+        "summary": "Secretary: the model's state, what it may do, the instructions it sorts by, why an item was placed, the decision log, an Autopilot session's stop",
+        "usage": "secretary [status] [--json] | policy | instructions get|set -|versions|revert <n> [--global|--project] | why <source:id> | log [n] | stop <run> | help",
         "stdin": true,
         "stdinDash": true
       }
@@ -24,6 +24,37 @@
       }
     ],
     "settings": {
+      "app": {
+        "type": "object",
+        "properties": {
+          "playbooksFolder": {
+            "type": "string",
+            "title": "Playbooks folder",
+            "description": "The folder with playbooks/<name>.md (and an optional base.md) that the \"# Autopilot\" list of the instructions names. ~ is your home folder; the path must be absolute or start with ~. Autopilot's own folder works as it is. Empty: no playbooks, so no sessions.",
+            "default": "~/.config/cc-cockpit-autopilot",
+            "maxLength": 1000
+          }
+        }
+      },
+      "project": {
+        "type": "object",
+        "properties": {
+          "sessionsHere": {
+            "type": "boolean",
+            "title": "Start Autopilot sessions here",
+            "description": "Secretary may open an Autopilot session (a Claude tab) in this project when a verdict picks a playbook, Trial mode is off and the source's Start Autopilot sessions switch is on. Off: no session starts in this project.",
+            "default": false
+          },
+          "maxRunning": {
+            "type": "integer",
+            "title": "Sessions running at once",
+            "description": "At most this many Autopilot tabs starting or working in this window; more items wait in a queue. A finished tab (waiting for you to read it), one waiting for a permission answer and an ended one do not count.",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 3
+          }
+        }
+      },
       "page": {
         "entry": "settings/index.html",
         "scopes": [

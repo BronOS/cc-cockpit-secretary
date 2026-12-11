@@ -9,10 +9,14 @@
 //   action pauses for the day; the one window whose count passed the limit tells the person once.
 // - Notes per row, at most 3 of 40 characters: "would mark read", "would file", "not allowed: mark read",
 //   "cap reached", "not run", "marked read by another project". Nothing here logs an item's text.
+// - A playbook pick that passes gates 1-6 goes to the sessions part (`deps.sessions.start`), which has its own gates
+//   and its own daily limit; it is not counted against the 100 items and leaves no undo record (a session is not
+//   undone). Started, it is in `did`; refused, its few words are the row's note.
 // - Undo: marks unread when the item offers it (else says it cannot), takes a filing back to `keep` and records the
 //   person's verdict, and marks the undo records undone.
 
 const { check, capGate, staticGates, notesOf } = require('./gates')
+const { isPlaybookAction, AUTOPILOT } = require('./offer')
 const { actionHash } = require('./ledger')
 const { realClock, why, withTimeout, keyOf } = require('./util')
 
@@ -21,7 +25,8 @@ const PAUSED_TEXT = 'Secretary paused automatic actions for today: the daily lim
 
 /**
  * `deps`: `store`, `ledger`, `sources()` (the feed store), `effective()` (the instructions in force), `baselineOf(pluginId)`,
- * `readPolicy()` (never throws: an unreadable policy is the locked one), `notify(text)`, `clock`, `log`.
+ * `readPolicy()` (never throws: an unreadable policy is the locked one), `notify(text)`, `clock`, `log`, and
+ * `sessions` (sessions.js: `available`, `start({ source, item, name })` → `{ ok, note }`), absent in a window without one.
  */
 function createActor(deps) {
   const clock = deps.clock || realClock
@@ -30,6 +35,8 @@ function createActor(deps) {
   /** key -> { rev, notes } from the last decision */
   const decided = new Map()
   let pausedDay = null
+
+  const sessionsOn = () => !!(deps.sessions && deps.sessions.available)
 
   const setPolicy = (p) => {
     policy = p
@@ -89,7 +96,7 @@ function createActor(deps) {
     const passing = []
     for (const a of picksOf(verdict, offer, special)) {
       const r = await check(
-        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, first, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
+        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn(), first, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
         { current: async () => current(it.source, it.id), take: (aid) => deps.ledger.take(it.source, it.id, it.rev, aid) }
       )
       if (r.run) passing.push(a)
@@ -100,7 +107,23 @@ function createActor(deps) {
       }
     }
     const did = []
-    if (passing.length) {
+    const actions = passing.filter((a) => !isPlaybookAction(a.id))
+    for (const a of passing.filter((x) => isPlaybookAction(x.id))) {
+      let r
+      try {
+        r = await deps.sessions.start({ source: it.source, item: it.item, name: a.id.slice(AUTOPILOT.length) })
+      } catch (err) {
+        log.warn(`sessions: ${why(err)}`)
+        r = { ok: false, note: 'not run' }
+      }
+      if (r.ok) did.push(a.id)
+      else if (r.note) {
+        notes.push(r.note)
+        if (r.note.startsWith('would ')) would.push(a.id)
+        else refused.push({ action: a.id, note: r.note })
+      }
+    }
+    if (actions.length) {
       const cap = await capGate(() => deps.ledger.countItem())
       if (cap.notify) {
         pausedDay = String(new Date(clock.now()).toDateString())
@@ -108,10 +131,10 @@ function createActor(deps) {
       }
       if (!cap.ok) {
         pausedDay = String(new Date(clock.now()).toDateString())
-        for (const a of passing) refused.push({ action: a.id, note: cap.note })
+        for (const a of actions) refused.push({ action: a.id, note: cap.note })
         notes.push(cap.note)
       } else {
-        for (const a of passing) {
+        for (const a of actions) {
           let ok = false
           try {
             ok = await runOne(it, a, verdict, ourBasis)
@@ -146,7 +169,7 @@ function createActor(deps) {
     for (const a of picksOf(verdict, off, e.special)) {
       // Already done for this rev (a restart, or Trial turned back on since): nothing to say it would do.
       if (deps.ledger.live(it.source, it.id, it.rev, a.id)) continue
-      const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p })
+      const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn() })
       if (!s || !s.note) continue
       notes.push(s.note)
       if (s.note.startsWith('would ')) would.push(a.id)

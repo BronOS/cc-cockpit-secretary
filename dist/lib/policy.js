@@ -2,19 +2,19 @@
 // Who may trigger what (the "What Secretary may do" card): one record in app storage, `policy`, written only by the
 // settings page's handler. `ccc` has no write path, so a prompt-injected Claude tab cannot widen it.
 //
-// `{ v: 1, trial, trialOffAt, sources: { [pluginId]: { act, sessions, actAt } }, playbooks: { [name]: { mode } } }`
+// `{ v: 1, trial, trialOffAt, sources: { [pluginId]: { act, sessions, actAt, sessionsAt } }, playbooks: { [name]: { mode } } }`
 // - Trial mode is on after install: nothing is acted on; each row says what it would have done.
 // - A source with no row gets the defaults: Act on its items on, Start Autopilot sessions off.
 // - A missing record is the defaults. An unreadable one (the store failed, or a shape this version cannot read) is
 //   Trial on with every switch off: fail closed, never "act on" by accident.
 // - Flip times, for the news gate: `trialOffAt` when Trial was last turned off, `actAt` when a source's Act was last
-//   turned on. Only revs first judged after the flip are acted on, so turning Trial off never acts on the backlog.
+//   turned on, `sessionsAt` when its Start Autopilot sessions was (for a playbook pick, as `actAt` is for an action). Only revs first judged after the flip are acted on, so turning Trial off never acts on the backlog.
 //   The page handler stamps them from its own clock; a payload never sets a time.
 
 const { isObj, own, why } = require('./util')
 
 const KEY = 'policy'
-const DEFAULT_SOURCE = Object.freeze({ act: true, sessions: false, actAt: 0 })
+const DEFAULT_SOURCE = Object.freeze({ act: true, sessions: false, actAt: 0, sessionsAt: 0 })
 const MODES = Object.freeze(['investigate', 'act'])
 const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,99}$/
 const PLAYBOOK = /^[a-z][a-z0-9-]{0,39}$/
@@ -35,7 +35,7 @@ function policyOf(raw) {
   if (rs !== undefined && !isObj(rs)) return locked()
   for (const [pid, s] of Object.entries(rs || {})) {
     if (!PLUGIN_ID.test(pid) || !isObj(s)) continue
-    sources[pid] = { act: own(s, 'act') !== false, sessions: own(s, 'sessions') === true, actAt: num(own(s, 'actAt')) }
+    sources[pid] = { act: own(s, 'act') !== false, sessions: own(s, 'sessions') === true, actAt: num(own(s, 'actAt')), sessionsAt: num(own(s, 'sessionsAt')) }
   }
   const playbooks = {}
   const rp = own(raw, 'playbooks')
@@ -47,7 +47,7 @@ function policyOf(raw) {
 
 /** The switches for one source under a policy (a locked policy allows nothing). */
 function sourceRule(p, pluginId) {
-  if (!p || !p.ok) return { act: false, sessions: false, actAt: Infinity }
+  if (!p || !p.ok) return { act: false, sessions: false, actAt: Infinity, sessionsAt: Infinity }
   return p.sources[pluginId] || { ...DEFAULT_SOURCE }
 }
 
@@ -84,7 +84,10 @@ function nextPolicy(current, patch, now) {
         if (!was.act && own(s, 'act')) next.actAt = now
         next.act = own(s, 'act')
       }
-      if (typeof own(s, 'sessions') === 'boolean') next.sessions = own(s, 'sessions')
+      if (typeof own(s, 'sessions') === 'boolean') {
+        if (!was.sessions && own(s, 'sessions')) next.sessionsAt = now
+        next.sessions = own(s, 'sessions')
+      }
       out.sources[pid] = next
     }
   }
@@ -102,4 +105,4 @@ async function writePolicy(app, patch, now) {
   return policyOf(next)
 }
 
-module.exports = { KEY, DEFAULT_SOURCE, MODES, policyOf, sourceRule, readPolicy, nextPolicy, writePolicy, defaults, locked, why }
+module.exports = { KEY, DEFAULT_SOURCE, MODES, PLAYBOOK, policyOf, sourceRule, readPolicy, nextPolicy, writePolicy, defaults, locked, why }

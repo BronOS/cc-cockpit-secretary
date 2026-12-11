@@ -16,7 +16,12 @@ test('the manifest: id, services, the cli, the app-scope page, the skill', T, ()
   assert.equal(cli.stdin, true)
   assert.equal(cli.stdinDash, true)
   assert.deepEqual(manifest.contributes.settings.page.scopes, ['app'])
-  assert.ok(!manifest.contributes.settings.app, 'no app schema fields: everything is on the page')
+  // The one app field is the playbooks folder; the sessions' two project fields are per project (core's form). The
+  // provider, the policy and the instructions stay on the page, written by its handler only.
+  assert.deepEqual(Object.keys(manifest.contributes.settings.app.properties), ['playbooksFolder'])
+  assert.deepEqual(Object.keys(manifest.contributes.settings.project.properties), ['sessionsHere', 'maxRunning'])
+  assert.equal(manifest.contributes.settings.project.properties.sessionsHere.default, false)
+  assert.ok(!JSON.stringify(manifest.contributes.settings).includes('"pattern"'), 'no regex in a schema')
   assert.ok(fs.existsSync(path.join(root, manifest.contributes.settings.page.entry)))
   for (const s of manifest.contributes.skills) assert.ok(fs.existsSync(path.join(root, s.dir, 'SKILL.md')), s.dir)
   assert.ok(fs.existsSync(path.join(root, manifest.main)))
