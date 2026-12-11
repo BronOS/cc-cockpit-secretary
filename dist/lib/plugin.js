@@ -30,7 +30,13 @@ const { DEFAULT_TEXT, MAX_BYTES, merge, validate } = require('./instructions')
 const { schemaOf, checkAnswer } = require('./answer')
 const { systemOf, userOf, freshTags, zone } = require('./prompt')
 const cli = require('./cli')
-const { isObj, own, realClock, why } = require('./util')
+const { createLookups } = require('./lookups')
+const { createWatch } = require('./watch')
+const { createCases } = require('./cases')
+const { createEval } = require('./eval')
+const { createImprove } = require('./improve')
+const { jiraKeysOf } = require('./engine')
+const { isObj, own, realClock, why, withTimeout } = require('./util')
 
 const fsp = require('node:fs/promises')
 const os = require('node:os')
@@ -41,6 +47,9 @@ const ARMED_KEY = 'armed'
 const ARMED_LIVES = 3
 const MAX_KEY = 4096
 const REFRESH_MS = 60000
+const JIRA = 'jira'
+const CASE_CONTENT_MS = 15000
+const RELATED_MAX = 5
 
 function start(ctx, opts = {}) {
   const clock = opts.clock || realClock
@@ -102,6 +111,42 @@ function start(ctx, opts = {}) {
     clock,
     log,
   })
+  /**
+   * A used service's provider and handle, resolved on every call (a pick or a reload changes them), or null: not
+   * declared in this app, nobody provides it, or the call threw. Lookups then say "unavailable".
+   */
+  const usedService = (name) => {
+    try {
+      if (typeof ctx.services.provider !== 'function' || typeof ctx.services.use !== 'function') return null
+      const pluginId = ctx.services.provider(name)
+      if (typeof pluginId !== 'string' || !pluginId) return null
+      return { pluginId, handle: ctx.services.use(name) }
+    } catch {
+      return null
+    }
+  }
+  /** Other items in this window's feeds naming `key` (not the item itself), for a lookup's "Other items naming it". */
+  const related = (key, source, id) => {
+    const out = []
+    for (const k of engine.keys()) {
+      if (out.length >= RELATED_MAX) break
+      const i = k.indexOf('\u0000')
+      const e = engine.entry(k.slice(0, i), k.slice(i + 1))
+      if (!e || (e.it.source === source && e.it.id === id) || !jiraKeysOf(e.it.item).includes(key)) continue
+      out.push({ label: e.it.label, title: e.it.item.title, time: e.it.time, group: e.verdict ? e.verdict.group : null })
+    }
+    return out
+  }
+  // Calendar days and earlier parts stay off in v1 (their trial did not pay): only Jira issues are looked up.
+  const lookups = createLookups({
+    jira: () => usedService(JIRA),
+    sources: () => sources,
+    related,
+    calendar: () => null,
+    flags: { calendar: false, earlier: false },
+    clock,
+    log,
+  })
   const history = createHistory({ store, ledger, memory: (source, id) => (provider ? provider.memoryOf(source, id) : null) })
   engine = createEngine({
     emit: (event, data) => ctx.services.emit(ANNOTATE, event, data),
@@ -118,10 +163,51 @@ function start(ctx, opts = {}) {
     modelKey,
     firstRun: () => cfg.firstRun,
     projectDir: ctx.projectDir || '',
+    lookups,
     clock,
     log,
     rand: opts.rand,
   })
+  // No Inbox, no work: the watch asks Jira nothing until Inbox collected this window's annotations.
+  const watch = createWatch({ engine, jira: () => (engine.status().collected ? usedService(JIRA) : null), clock, log })
+
+  // ---- saved corrections: Wrong? saves a case; a Save re-checks them (once, when nothing else waits) ----
+
+  const cases = createCases({
+    dir: ctx.dataDir,
+    content: async (pluginId, id) => {
+      const handle = sources ? sources.handle(pluginId) : null
+      if (!handle || typeof handle.content !== 'function') return null
+      return withTimeout(handle.content(id), CASE_CONTENT_MS, `${pluginId} content`, clock)
+    },
+    clock,
+    log,
+  })
+  const evalStorage = projectStorage || ctx.appStorage
+  const evals = createEval({
+    cases,
+    model,
+    effective: () => effective,
+    // Nothing waits to be judged and the model is not known to be down. After a Save its state reads "unknown"
+    // until the next request (the live queue may be empty: corrected rows are not re-judged), so "ready" would wait
+    // for ever.
+    idle: () => {
+      const s = engine.status()
+      return s.queue === 0 && s.model.state !== 'down' && s.model.state !== 'misconfigured'
+    },
+    storage: evalStorage,
+    clock,
+    log,
+  })
+  const improve = createImprove({ sessions: ctx.sessions, cases, storage: evalStorage, clock, log })
+  /** Wrong?'s case, saved in the background; with "Improve with Claude" ticked, a Claude tab opens on it (unselected). */
+  const savedCases = {
+    add: async (seed) => {
+      const id = await cases.add(seed)
+      if (id && seed.improve) await improve.open(id, { focus: false })
+      return id
+    },
+  }
 
   /** The header chip: the model's state first, then the day's limit, then what the actions are doing. */
   function statusText() {
@@ -135,7 +221,7 @@ function start(ctx, opts = {}) {
     return `on · ${s.today.did} acted today`
   }
 
-  corrections = createCorrections({ store, engine, actor, ledger, clock, log })
+  corrections = createCorrections({ store, engine, actor, ledger, cases: savedCases, clock, log })
   provider = createProvider({ engine, ledger, actor, corrections, emit: (event, data) => ctx.services.emit(PLACEMENT, event, data), status: () => ({ text: statusText() }), log })
 
   /** The policy and the undo records again (another window's change); re-place what moved. */
@@ -197,6 +283,7 @@ function start(ctx, opts = {}) {
       })
       await sources.start().catch(() => log.warn('feeds: start failed'))
     }
+    if (!stopped) watch.start()
   })()
 
   // Armed as in bronos.fm: a collector's snapshot() sets 3 lives in the project's storage, each start without one
@@ -277,6 +364,9 @@ function start(ctx, opts = {}) {
       if (!v.ok) return { ok: false, errors: v.errors }
       const version = await store.setIns(level, empty ? '' : text)
       await refresh()
+      // The saved corrections are re-checked once, at the lowest priority (after the live re-judge this Save starts);
+      // a newer Save replaces the run. Never awaited: the answer is the save's.
+      if (cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
@@ -320,9 +410,58 @@ function start(ctx, opts = {}) {
         policy: async () => policyView(),
         isRunTab,
         stop: (runId, tabId) => sessions.stop(runId, tabId),
+        evalStart,
+        evalStatus,
+        caseOf: (id) => {
+          const c = cases.read(id)
+          return c ? { c, user: evals.userText(c) } : null
+        },
       })
     )
   )
+
+  /**
+   * A re-check from `ccc secretary eval`: the saved text, or a draft of one level (`draft: { level, text }`) merged
+   * with the other level and checked as a Save checks it; nothing is saved.
+   */
+  function evalStart({ runs, draft }) {
+    if (!cases.count()) return { started: false, why: 'there are no saved corrections yet (Wrong? on a row saves one)' }
+    if (!draft) return evals.start({ runs, reason: 'cli' })
+    if (draft.level === 'project' && !projectStorage) return { started: false, why: 'this window has no project storage' }
+    const v = validate(draft.text, draft.level, draft.level === 'project' ? texts.global : texts.project)
+    if (!v.ok) return { started: false, why: `the draft cannot be read: ${v.errors.join('; ')}` }
+    const eff = draft.level === 'project' ? merge(texts.global, draft.text) : merge(draft.text, texts.project)
+    return evals.start({ runs, reason: 'cli', effective: eff })
+  }
+  const evalStatus = async () => ({ cases: cases.count(), ...(await evals.status()) })
+
+  /** The Saved corrections card: counts, the last result and the run in progress; never a case's text. */
+  async function correctionsView() {
+    const s = await evalStatus()
+    const last = s.last ? { at: s.last.at, runs: s.last.runs, right: s.last.right, counted: s.last.counted, flaky: s.last.flaky.length, wrong: s.last.wrong.length } : null
+    return {
+      count: s.cases,
+      last,
+      running: s.running ? { runs: s.running.runs, done: s.running.done, total: s.running.total } : null,
+      // Claude on the person's subscription: a re-check spends turns. One per case after a Save, three on Re-check.
+      turns: cfg.provider === 'claude' ? { save: evals.cost(1), recheck: evals.cost(3) } : null,
+      wrong: s.last ? s.last.wrong.slice(0, 20).map((id) => caseRow(id)).filter(Boolean) : [],
+    }
+  }
+  /** One case on the card: its title and where it came from, for Open. */
+  function caseRow(id) {
+    const c = cases.read(id)
+    return c ? { id, title: typeof c.item.title === 'string' ? c.item.title.slice(0, 200) : '', source: c.source.label, expected: c.expected.group } : null
+  }
+  /** Open: the case's item at its source (the feed's own Open), when the item is still in this window's feeds. */
+  async function openCase(id) {
+    const c = cases.read(id)
+    if (!c) return { error: 'no such saved correction' }
+    const handle = sources ? sources.handle(c.source.pluginId) : null
+    if (!handle || !engine.entry(c.source.pluginId, c.item.id)) return { error: 'that item is not in your feeds now' }
+    await withTimeout(handle.act(c.item.id, 'open'), CASE_CONTENT_MS, `${c.source.pluginId} act`, clock)
+    return {}
+  }
 
   /**
    * The Playbooks card: the files in the folder and each one's mode from the policy (Investigate when none was chosen).
@@ -379,6 +518,7 @@ function start(ctx, opts = {}) {
           versions,
           status: engine.status(),
           playbooks: await playbooksView(),
+          corrections: await correctionsView(),
         },
       }
     }
@@ -437,6 +577,17 @@ function start(ctx, opts = {}) {
           return { ...(await test()), ...(await state()) }
         })
       }
+      if (op === 'recheck') {
+        // Re-check: three runs of every saved correction, so a change reads as one only when the runs agree.
+        return void reply('recheck', async () => ({ result: evalStart({ runs: 3, draft: null }), ...(await state()) }))
+      }
+      if (op === 'openCase') {
+        return void reply('openCase', async () => {
+          const id = own(m, 'id')
+          if (typeof id !== 'string') return { error: 'bad request' }
+          return openCase(id)
+        })
+      }
       if (op === 'saveIns') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
@@ -493,6 +644,11 @@ function start(ctx, opts = {}) {
       return sources
     },
     sessions,
+    lookups,
+    watch,
+    cases,
+    evals,
+    improve,
     /** Resolves once this window's session claims are released (deactivate returns it: main gives it 5 s). */
     dispose() {
       for (const d of disposers.splice(0)) {
@@ -501,6 +657,8 @@ function start(ctx, opts = {}) {
         } catch {}
       }
       engine.dispose()
+      watch.dispose()
+      evals.cancel()
       if (sources) sources.dispose()
       return sessions.dispose()
     },
