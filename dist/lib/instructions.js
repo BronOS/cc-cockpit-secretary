@@ -203,13 +203,20 @@ function merge(global, project) {
 
 /**
  * The check before a save of one level: `{ ok, errors }`. The level's own lists must read, and the text in force
- * after the save (with the other level as stored) must have groups.
+ * after the save (with the other level as stored) must have groups; a global text must also read on its own.
  */
 function validate(text, level, other) {
   const own = parse(text)
   if (!own.ok) return { ok: false, errors: own.errors }
   const m = level === 'project' ? merge(other, text) : merge(text, other)
-  return { ok: m.ok, errors: m.errors }
+  if (!m.ok) return { ok: false, errors: m.errors }
+  // The global text is the whole text of every project with none of its own: it must read alone too (saved from a
+  // project with its own Groups, a global text with none passed, and every other project then judged nothing).
+  if (level === 'global' && other && other.trim()) {
+    const alone = merge(text, '')
+    if (!alone.ok) return { ok: false, errors: alone.errors.map((e) => `without this project's text (as other projects use it): ${e}`) }
+  }
+  return { ok: true, errors: [] }
 }
 
 /** A group's display name: its id with the first letter upper case and dashes as spaces ("needs-reply" → "Needs reply"). */

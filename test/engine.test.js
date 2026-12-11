@@ -438,3 +438,23 @@ test('a failed read of the first-sight time is tried again, not kept for the win
   assert.deepEqual(w.labels('mail', 'b'), ['sec:today'])
   assert.equal(w.last('mail', 'a'), undefined)
 })
+
+test('unreadable instructions: nothing is asked; a Save that fixes them judges what waited', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const w = makeWindow({ clock, appStorage, sources: [src] })
+  await w.sec.ready
+  // Stored by an older version, say: a global text with no groups.
+  appStorage.map.set('ins', { text: '# Notes\nonly notes\n', at: clock.now() })
+  await w.sec.refresh()
+  await w.collect()
+  for (let i = 0; i < 10; i++) await clock.advance(2000)
+  assert.equal(w.server.chats.length, 0)
+  assert.equal(w.sec.engine.status().due, 0, 'waiting, not due')
+  const { DEFAULT_TEXT } = require('../dist/lib/instructions')
+  assert.equal((await w.run(['instructions', 'set', '-'], { stdin: DEFAULT_TEXT })).code, 0)
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.equal(w.server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:today'])
+})

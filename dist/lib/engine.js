@@ -661,6 +661,14 @@ function createEngine(deps) {
   async function work(q) {
     const key = keyOf(q.source, q.id)
     if (!live(q)) return void drop(q)
+    if (!basisCore || !eff || !eff.ok) {
+      // Unreadable instructions: nothing is asked (it would go with no groups and end failed). The entry waits; the
+      // Save that makes them readable changes the basis, and rebasis re-arms it.
+      // `looked` so pick() takes it as a parked entry (one not looked at is picked first, whatever its notBefore).
+      q.notBefore = Number.POSITIVE_INFINITY
+      q.looked = true
+      return
+    }
     if (!q.looked) {
       if (await fromCache(q)) return
       return // looked now: picked again once the model may be asked
