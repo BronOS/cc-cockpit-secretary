@@ -335,3 +335,36 @@ test('the stale deadline holds from the first stale rev, however often the rev m
   // 75 s after the first stale rev: pending, though the last rev is only 25 s old.
   assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
 })
+
+test('a cached verdict judged under the old offer: its Mark unread pick is neither shown nor logged', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const readItem = () => item('a', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }] })
+  const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [readItem()])] })
+  await a.collect()
+  await clock.advance(3000)
+  // Put an old-style verdict in the cache, as an earlier version stored it.
+  const rec = await a.sec.store.getItem('mail', 'a')
+  rec.verdicts[0].actions = ['markUnread']
+  await a.sec.store.putVerdict('mail', 'a', rec.verdicts[0])
+  const b = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [readItem()])] })
+  await b.collect()
+  await clock.advance(3000)
+  assert.equal(server.chats.length, 1, 'b took it from the cache')
+  assert.ok(!b.labels('mail', 'a').some((l) => /markUnread/.test(l)))
+  assert.ok((await b.sec.store.readLog()).every((e) => !(e.would || []).includes('markUnread')))
+})
+
+test('a fresh answer that picks an action not offered: dropped, no label, nothing logged as would', T, async () => {
+  const clock = fakeClock()
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'fyi', keep: 'fyi', actions: ['markUnread', 'flag'] }))
+  const w = makeWindow({ clock, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'markUnread', label: 'Mark unread' }, { id: 'flag', label: 'Flag' }] })])] })
+  await w.collect()
+  await until(() => w.labels('mail', 'a').includes('sec:fyi'), 'a verdict')
+  assert.deepEqual(w.labels('mail', 'a'), ['sec:fyi'])
+  await clock.advance(3000)
+  assert.deepEqual((await w.sec.store.readLog())[0].would, [])
+})
+

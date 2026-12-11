@@ -479,6 +479,13 @@ function createEngine(deps) {
   function apply(key, v, outcome) {
     const it = items.get(key)
     if (!it || it.rev !== v.rev) return
+    // The model's picks are only what is offered now: the basis does not cover the offer, so a cached verdict judged
+    // under a wider one (Mark unread on a read item, before the offer became an allow-list) would still show and log
+    // "would mark unread". The person's own verdict is theirs and kept as it is.
+    if (v.by !== 'person' && eff && Array.isArray(v.actions) && v.actions.length) {
+      const offered = new Set(offerOf(it.item, eff).map((a) => a.id))
+      if (v.actions.some((a) => !offered.has(a))) v = { ...v, actions: v.actions.filter((a) => offered.has(a)) }
+    }
     results.set(key, v)
     const q = queue.get(key)
     if (q && q.rev === v.rev) queue.delete(key)
