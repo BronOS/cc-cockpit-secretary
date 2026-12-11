@@ -500,6 +500,18 @@ function createEngine(deps) {
   }
 
   /** The cache for the queued rev: a hit is shown; a failed mark for this basis ends the item's work for this rev. */
+  /**
+   * A model verdict without the actions a person's "Should not …" ruled out for its rev (`nots`), in any project: a
+   * "not file" also takes it out of the special group (to its keep group, else the first other group).
+   */
+  function withoutNot(v, nots) {
+    if (!nots.length) return v
+    const special = eff && eff.special
+    const unfile = nots.includes('file') && special && v.group === special
+    const keep = v.keep && v.keep !== special ? v.keep : ((eff.groups.find((g) => g.id !== special) || { id: v.group }).id)
+    return { ...v, actions: v.actions.filter((x) => !nots.includes(x)), ...(unfile ? { group: keep } : {}) }
+  }
+
   async function fromCache(q) {
     q.looked = true
     const key = keyOf(q.source, q.id)
@@ -513,7 +525,9 @@ function createEngine(deps) {
     // The person's verdict for the rev first, whatever basis it was written under.
     const rj = rejudges.get(key)
     const newer = (x) => !rj || rj.rev !== it.rev || (typeof x.at === 'number' && x.at > rj.newerThan)
-    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev && personFits(x)) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
+    let v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev && personFits(x)) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
+    // A model verdict from the cache leaves out what a person said must not be done to the rev, in any project.
+    if (v && v.by !== 'person') v = withoutNot(v, rec.verdicts.filter((x) => x.by === 'person' && x.rev === it.rev && Array.isArray(x.not)).flatMap((x) => x.not))
     if (v) {
       counters.cacheHits++
       // This project has now seen the rev with a verdict: a later re-judge here (an instructions edit, the Jira watch)
@@ -827,12 +841,8 @@ function createEngine(deps) {
         counters.dropped++
         return
       }
-      if (put && Array.isArray(put.not) && put.not.length) {
-        // The person said, in another project, what must not be done to this rev: not here either (shown and acted).
-        const nots = put.not
-        const unfile = nots.includes('file') && v.group === eff.special
-        v = { ...v, actions: v.actions.filter((x) => !nots.includes(x)), ...(unfile ? { group: v.keep && v.keep !== eff.special ? v.keep : (eff.groups.find((g) => g.id !== eff.special) || { id: v.group }).id } : {}) }
-      }
+      // The person said, in another project, what must not be done to this rev: not here either (shown and acted).
+      if (put && Array.isArray(put.not)) v = withoutNot(v, put.not)
       // Acting is decided only on a verdict this window wrote (a failed write is no news: no action).
       let outcome = null
       if (deps.decide) {

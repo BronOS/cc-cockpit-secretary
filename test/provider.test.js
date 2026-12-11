@@ -200,7 +200,8 @@ test('a person\'s "Should not mark read" in one project binds another whose Grou
   assert.deepEqual(await w1.ctx.provided['inbox-placement'].rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'today', actions: ['not:markRead'] }), { ok: true })
   w1.set.emit('mail', 'gone', { ids: ['a'] })
   goLive(appStorage, clock)
-  const w2 = makeWindow({ clock, appStorage, sources: [s2], server, projectDir: '/projects/other' })
+  const pB = fakeAppStorage()
+  const w2 = makeWindow({ clock, appStorage, storage: pB, sources: [s2], server, projectDir: '/projects/other' })
   await w2.sec.ready
   assert.equal((await w2.run(['instructions', 'set', '-', '--project'], { stdin: '# Groups\n- urgent: needs me now\n- mine: what is mine\n\n# What may be marked read\n- Everything in mine.\n' })).code, 0)
   await w2.collect()
@@ -209,4 +210,13 @@ test('a person\'s "Should not mark read" in one project binds another whose Grou
   assert.deepEqual(s2.acts, [], 'the other project does not mark it read')
   assert.equal(w2.placement('mail', 'a').notes, undefined)
   assert.deepEqual(s1.acts, [])
+  // A second window of that project takes the verdict from the cache: without the mark read either.
+  const chats = server.chats.length
+  const s3 = fakeSource('mail', [item('a', 'r1', clock.now() + MIN)])
+  const w3 = makeWindow({ clock, appStorage, storage: pB, sources: [s3], server, projectDir: '/projects/other' })
+  await w3.collect()
+  for (let i = 0; i < 4; i++) await clock.advance(3000)
+  assert.equal(server.chats.length, chats, 'from the cache')
+  assert.equal(w3.placement('mail', 'a').group, 'mine')
+  assert.deepEqual(w3.placement('mail', 'a').wrongChoices, [])
 })
