@@ -228,3 +228,19 @@ test('fail closed: a store that does not answer rejects the claim (the caller op
   p.store.failing = false
   assert.deepEqual(await p.a.claim(run('A', 'ra')), { ok: true })
 })
+
+
+test("holder: another window's live claim, read only; null for its own, none, or one not refreshed for 3 hours", T, async () => {
+  const p = pair()
+  assert.equal(await p.b.holder(SRC, 'SUP-1'), null, 'none')
+  await p.a.claim(run('SUP-1', 'r000000000001'))
+  assert.equal(await p.a.holder(SRC, 'SUP-1'), null, "the window's own")
+  const o = await p.b.holder(SRC, 'SUP-1')
+  assert.deepEqual([o.project, o.runId, o.rule], ['/work/a', 'r000000000001', 'site-down'])
+  assert.equal(p.b.owns(SRC, 'SUP-1'), false, 'nothing taken')
+  const before = JSON.stringify([...p.store.map])
+  await p.b.holder(SRC, 'SUP-1')
+  assert.equal(JSON.stringify([...p.store.map]), before, 'nothing written')
+  p.clock.t += 3 * HOUR
+  assert.equal(await p.b.holder(SRC, 'SUP-1'), null, 'not refreshed for 3 hours')
+})

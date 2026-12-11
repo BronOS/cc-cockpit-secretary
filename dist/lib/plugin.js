@@ -89,6 +89,8 @@ function start(ctx, opts = {}) {
     readPolicy: () => readPolicy(ctx.appStorage),
     sources: () => sources,
     appendLog: (entries) => store.appendLog(entries),
+    // A row whose notes changed in the sessions part (another window runs its item's session).
+    onRow: (key) => provider && provider.show(key),
     notify,
     clock,
     log,

@@ -16,7 +16,7 @@
 //   person's verdict, and marks the undo records undone.
 
 const { check, capGate, staticGates, notesOf } = require('./gates')
-const { isPlaybookAction, AUTOPILOT } = require('./offer')
+const { isPlaybookAction, AUTOPILOT, offerOf } = require('./offer')
 const { actionHash } = require('./ledger')
 const { realClock, why, withTimeout, keyOf } = require('./util')
 
@@ -158,7 +158,9 @@ function createActor(deps) {
     const e = deps.effective()
     if (!e) return { did: [], would: [], refused: [] }
     const p = policy || { ok: false }
-    const off = offer || it.item.actions || []
+    // The offer the verdict was judged with (the item's actions and the instructions' playbooks), as `decide` gets it
+    // from the engine: the item's own actions alone never hold a playbook, so a cached row's pick failed gate 1.
+    const off = offer || offerOf(it.item, e)
     const offered = new Set(off.map((a) => a.id))
     const placed = placedOf(verdict, e.special)
     const firstGroup = e.groups.length ? e.groups[0].id : null
@@ -170,6 +172,16 @@ function createActor(deps) {
       // Already done for this rev (a restart, or Trial turned back on since): nothing to say it would do.
       if (deps.ledger.live(it.source, it.id, it.rev, a.id)) continue
       const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn() })
+      // A playbook pick that passes here comes from a verdict this window did not act on (the shared cache, or a
+      // restart): another window may run its session. Say so once the sessions part has looked at the claim.
+      if (!s && isPlaybookAction(a.id) && deps.sessions && typeof deps.sessions.noteOf === 'function') {
+        const n = deps.sessions.noteOf(it.source, it.id, it.rev)
+        if (n) {
+          notes.push(n)
+          refused.push({ action: a.id, note: n })
+        } else deps.sessions.seen({ source: it.source, item: it.item, name: a.id.slice(AUTOPILOT.length) })
+        continue
+      }
       if (!s || !s.note) continue
       notes.push(s.note)
       if (s.note.startsWith('would ')) would.push(a.id)
