@@ -95,7 +95,7 @@ function createActor(deps) {
       if (!res || res.ok !== true) return false
     }
     try {
-      await deps.ledger.record({ source: it.source, id: it.id, rev: it.rev, action: a.id, group: a.id === 'file' ? e.special : placedOf(verdict, e.special), why: verdict.why, title: it.item.title, basis: String(ourBasis).slice(0, 8) })
+      await deps.ledger.record({ source: it.source, id: it.id, rev: it.rev, action: a.id, group: a.id === 'file' ? e.special : placedOf(verdict, e.special), why: verdict.why, title: it.item.title, basis: String(ourBasis).slice(0, 8), project: deps.projectTag })
     } catch (err) {
       // It ran: say so. Only its Undo is lost (and a filing with no record is not shown filed).
       log.warn(`ledger: record: ${why(err)}`)
@@ -270,7 +270,10 @@ function createActor(deps) {
     const d = decided.get(entry.key)
     const base = d && d.rev === entry.it.rev ? d.notes : entry.verdict ? preview(entry.it, entry.verdict).notes : []
     const recs = deps.ledger.liveFor(entry.it.source, entry.it.id, entry.it.rev)
-    const isOther = (r) => !!(r.basis && ourBasis && r.basis !== String(ourBasis).slice(0, 8))
+    // Another project's act: by the project tag it was recorded with (the basis changes with every Save of this
+    // project's own text, which made its own earlier acts read as another project's); a record from before tags, by
+    // its basis.
+    const isOther = (r) => (r.project && deps.projectTag ? r.project !== deps.projectTag : !!(r.basis && ourBasis && r.basis !== String(ourBasis).slice(0, 8)))
     const other = recs.some((r) => r.action === 'markRead' && isOther(r))
     // What Secretary did to this rev, said on the row beside its Undo (an acted row showed Undo with nothing saying
     // what it would undo). The person's own filing from Wrong? is not Secretary's (basis "person").

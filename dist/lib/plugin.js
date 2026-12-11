@@ -119,6 +119,8 @@ function start(ctx, opts = {}) {
   const actor = createActor({
     store,
     ledger,
+    // This project's tag (as the engine's): which project acted, beside the basis it decided under.
+    projectTag: require('./util').h(ctx.projectDir || '').slice(0, 8),
     sources: () => sources,
     effective: () => engine.effective(),
     baselineOf: (pid) => engine.baselineOf(pid),
