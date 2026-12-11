@@ -17,6 +17,8 @@
   // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
   let modelAsk = null
   const SAVED_TEXT = { save: 'Saved.', setKey: 'Key set.', clearKey: 'Key cleared.' }
+  // Which card sent the last savePolicy (the Trial switch, a source's switch, a playbook's mode): its error shows there.
+  let policyTarget = 'policyResult'
   const P = window.SecretaryPage
 
   const send = (m) => ccPanel.post(m)
@@ -40,8 +42,8 @@
 
   function showProvider() {
     const p = radio('provider')
-    $('claude').hidden = p !== 'claude'
-    $('other').hidden = p !== 'other'
+    $('claude').hidden = $('helpClaude').hidden = p !== 'claude'
+    $('other').hidden = $('helpOther').hidden = p !== 'other'
     showSendsTo()
   }
 
@@ -64,28 +66,24 @@
     showProvider()
   }
 
+  // The key's badge, the Trial card (the mode as stored, so a refused save snaps it back; the status and Today lines,
+  // logic.js heroStatus / heroToday) and where items go: every state.
   function renderStatus() {
     $('keyState').textContent = state.keySet ? 'Set' : 'Not set'
-    $('clearKey').disabled = !state.keySet
-    const d = state.describe
+    $('keyState').className = `cc-badge ${state.keySet ? 'green' : 'grey'}`
+    // Clear only when there is a key to clear (a disabled Clear read as broken).
+    $('clearKey').hidden = !state.keySet
     showSendsTo()
-    const s = state.status
-    const lines = [
-      `Model: ${d.label}, ${s.model.state}${s.model.reason ? `: ${s.model.reason}` : ''}`,
-      `Items placed today: ${s.today.placed}`,
-      `Acted on today: ${s.today.did || 0}`,
-      `Would have acted on today (Trial mode or not allowed): ${s.today.would}`,
-      `Time per item (median of the last 50): ${s.medianMs === null ? 'none yet' : `${(s.medianMs / 1000).toFixed(1)} s`}`,
-      `Not judged yet: ${s.pending}; no usable answer: ${s.failed}; queue: ${s.queue}`,
-    ]
-    if (!s.collected) lines.push('Waiting for Inbox in this project: nothing is read until Inbox asks.')
-    const box = $('counters')
-    box.textContent = ''
-    for (const l of lines) {
-      const div = document.createElement('div')
-      div.textContent = l
-      box.appendChild(div)
-    }
+    const trial = !!state.policy.trial
+    $('trial').checked = trial
+    $('hero').classList.toggle('live', !trial)
+    $('trialHelp').textContent = P.trialHelp(trial)
+    const h = P.heroStatus(state.status, state.describe)
+    $('heroStatus').textContent = h.text
+    $('heroDot').className = `state-dot ${h.dot}`
+    const t = P.heroToday(state.status)
+    $('heroToday').textContent = t.text
+    $('heroWaiting').hidden = !t.waiting
   }
 
   // The saved instructions changed elsewhere: an untouched level shows the new text, an edited one keeps the person's
@@ -113,6 +111,9 @@
     const ins = state.instructions
     const projectRadio = document.querySelector('input[name="level"][value="project"]')
     projectRadio.disabled = !ins.hasProject
+    $('scopeHelp').textContent = level === 'project'
+      ? 'Added to the text for all projects, in this project only; its # Groups list, when it has one, replaces the global one.'
+      : ins.hasProject ? 'Used in every project.' : 'Used in every project. This window has no project of its own.'
     const saved = level === 'project' ? ins.project : ins.global
     if (drafts[level] !== null) $('text').value = drafts[level]
     else {
@@ -133,7 +134,8 @@
     for (const v of vs) {
       const o = document.createElement('option')
       o.value = String(v.n)
-      o.textContent = `Version ${v.n}, ${new Date(v.at).toLocaleString()}`
+      o.textContent = `Version ${v.n}, ${P.shortTime(v.at, Date.now())}`
+      o.title = P.fullTime(v.at)
       sel.appendChild(o)
     }
     sel.disabled = $('revert').disabled = vs.length === 0
@@ -156,86 +158,119 @@
     }
   }
 
-  const li = (list, text) => {
-    const el = document.createElement('li')
-    el.textContent = text
-    list.appendChild(el)
+  // An element with a class and text (text only, never markup).
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag)
+    if (cls) n.className = cls
+    if (text !== undefined) n.textContent = text
+    return n
   }
+
 
   // Drawn from every state, each list built again only when its data changed (rebuild above).
   function renderPolicy() {
     const p = state.policy
     $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
-    $('trial').checked = p.trial
     rebuild('sources', p.sources, () => renderSources(p))
+    $('limits').textContent = `"Act on its items" lets Secretary press the item's own buttons (Mark read, Mark unread) when your instructions ask. Daily limits: ${p.dailyItems || 100} items acted on and 20 Autopilot sessions; at a limit, that kind of action pauses until tomorrow.`
     renderPlaybooks()
-    rebuild('log', [state.recent, state.done], renderLog)
+    // The day is in the key: at midnight "09:02" becomes "Yest 09:02" with no new data.
+    rebuild('log', [state.recent, state.done, P.dayOf(Date.now()), logAll], renderLog)
   }
 
+  // One row per source in columns: its name, then a switch for acting on its items and one for starting sessions.
+  // Each switch is a checkbox with role=switch and a name that says its source ("Act on Jira items").
   function renderSources(p) {
     const box = $('sources')
     box.textContent = ''
     if (!p.sources.length) {
-      const d = document.createElement('div')
-      d.className = 'note'
-      d.textContent = 'No sources in this window yet.'
-      box.appendChild(d)
+      box.appendChild(el('li', 'empty', 'No plugin feeds your Inbox in this window yet.'))
+      return
     }
+    const head = el('li', 'cc-settings-item grid-head')
+    head.setAttribute('aria-hidden', 'true')
+    head.append(el('span', '', 'Source'), el('span', '', 'Act on its items'), el('span', '', 'Start Autopilot sessions'))
+    box.appendChild(head)
     for (const s of p.sources) {
-      const row = document.createElement('div')
-      row.className = 'line'
-      const name = document.createElement('b')
-      name.textContent = s.label
-      row.appendChild(name)
-      const act = document.createElement('label')
-      act.className = 'line'
-      const cb = document.createElement('input')
-      cb.type = 'checkbox'
-      cb.checked = s.act
-      cb.dataset.focus = `act:${s.pluginId}`
-      cb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { act: cb.checked } } } }))
-      act.append(cb, ' Act on its items')
-      const ses = document.createElement('label')
-      ses.className = 'line'
-      const sb = document.createElement('input')
-      sb.type = 'checkbox'
-      sb.checked = s.sessions
-      sb.dataset.focus = `ses:${s.pluginId}`
-      sb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { sessions: sb.checked } } } }))
-      ses.append(sb, ' Start Autopilot sessions')
-      row.append(act, ses)
+      const row = el('li', 'cc-settings-item')
+      const cell = (key, on, label, patch) => {
+        const l = el('label', 'cell')
+        const cb = document.createElement('input')
+        cb.type = 'checkbox'
+        cb.setAttribute('role', 'switch')
+        cb.checked = on
+        cb.dataset.focus = `${key}:${s.pluginId}`
+        cb.addEventListener('change', () => policy('policyResult', { sources: { [s.pluginId]: patch(cb.checked) } }))
+        l.append(cb, el('span', 'cell-label', label))
+        return l
+      }
+      row.append(
+        el('span', 'src', s.label),
+        cell('act', s.act, `Act on ${s.label} items`, (v) => ({ act: v })),
+        cell('ses', s.sessions, `Start sessions from ${s.label}`, (v) => ({ sessions: v })),
+      )
       box.appendChild(row)
     }
   }
 
+  // Recent decisions, one list newest first (logic.js logRows): a short time with the whole date on hover, the title
+  // (cut, whole on hover) and the reason, the group as written, what it did or would do in a colour per kind. The
+  // first LOG_FIRST rows, then "Show N more" (the host sends at most 30 of each kind; it has no paging).
+  const LOG_FIRST = 12
+  let logAll = false
   function renderLog() {
-    const recent = $('recent')
-    recent.textContent = ''
-    if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
-    for (const r of state.recent) {
-      if (r.kind === 'session') {
-        li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → Autopilot session ${r.playbook}: ${r.note}`)
-        continue
+    const list = $('log')
+    list.textContent = ''
+    const rows = P.logRows(state.recent, state.done)
+    if (!rows.length) list.appendChild(el('li', 'empty', 'Nothing yet. Decisions show here as items arrive.'))
+    const now = Date.now()
+    const shown = logAll ? rows : rows.slice(0, LOG_FIRST)
+    shown.forEach((r, i) => {
+      const row = document.createElement('li')
+      if (i === LOG_FIRST) row.dataset.firstMore = ''
+      const time = el('time', '', P.shortTime(r.at, now))
+      time.dateTime = new Date(r.at).toISOString()
+      time.title = P.fullTime(r.at)
+      const two = el('span', 'two')
+      const t = el('span', 't', r.title)
+      t.title = r.title
+      two.appendChild(t)
+      if (r.why) {
+        const why = el('span', 'why', r.why)
+        why.title = r.why
+        two.appendChild(why)
       }
-      const what = [...(r.wouldLabels || r.would).map((a) => `would ${String(a).toLowerCase()}`), ...r.refused].join(', ')
-      li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → ${r.groupName || r.group}: ${what}`)
-    }
-    const done = $('done')
-    done.textContent = ''
-    if (!state.done.length) li(done, 'Nothing done yet.')
-    for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.actionLabel || r.action}${r.undone ? ' (undone)' : ''}`)
+      const acts = el('span', 'acts')
+      for (const a of r.acts) acts.appendChild(el('span', `act ${a.kind}`, a.text))
+      const tags = el('span', 'tags')
+      tags.append(el('span', 'grp', r.group), acts)
+      row.append(time, two, tags)
+      list.appendChild(row)
+    })
+    const rest = rows.length - shown.length
+    $('logMore').hidden = rest <= 0
+    $('showMore').textContent = `Show ${rest} more`
   }
 
   // A mode per playbook, into the policy through the same handler as the switches; Investigate until the person picks
   // Act. A link or a name the instructions cannot use is listed with why it never runs.
   function renderPlaybooks() {
     const pb = state.playbooks || { available: false, list: [], folder: '' }
-    const notes = [`Folder: ${pb.folder || '(none)'}, its playbooks/<name>.md (the folder is set above).`]
+    const desc = $('pbDesc')
+    desc.textContent = ''
+    if (pb.folder) {
+      const code = document.createElement('code')
+      code.textContent = pb.folder
+      desc.append('What an Autopilot session may do: each is playbooks/<name>.md in the Playbooks folder at the top of this page, ', code, '.')
+    } else desc.textContent = 'What an Autopilot session may do. Set the Playbooks folder at the top of this page to use them.'
+    const notes = []
     if (pb.problem) notes.push(pb.problem)
     if (!pb.available) notes.push('This cc-cockpit cannot open sessions for Secretary: a playbook pick only says "would start".')
-    else if (!pb.sessionsHere) notes.push('Sessions are off in this project: turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
-    notes.push('Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".')
-    $('pbNote').textContent = notes.join(' ')
+    else if (!pb.sessionsHere) notes.push('Sessions are off in this project. Turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
+    const box = $('pbNotice')
+    box.textContent = ''
+    for (const n of notes) box.appendChild(el('div', '', n))
+    box.hidden = !notes.length
     rebuild('playbooks', pb.list, () => renderPlaybookList(pb))
   }
 
@@ -243,72 +278,81 @@
     const box = $('playbooks')
     box.textContent = ''
     if (!pb.list.length) {
-      const d = document.createElement('div')
-      d.className = 'note'
-      d.textContent = 'No playbooks in the folder.'
-      box.appendChild(d)
+      box.appendChild(el('li', 'empty', 'No playbooks in the folder. Add playbooks/<name>.md files there, then name them under # Autopilot.'))
+      return
     }
     for (const r of pb.list) {
-      const row = document.createElement('div')
-      row.className = 'line'
-      const name = document.createElement('b')
-      name.textContent = r.name
-      row.appendChild(name)
+      const row = el('li', 'cc-settings-item')
+      const name = el('span', 'pb')
+      const code = document.createElement('code')
+      code.textContent = r.name
+      name.appendChild(code)
       if (r.link || r.invalid) {
-        const why = document.createElement('span')
-        why.className = 'note'
-        why.textContent = r.link ? ' a link: never read' : ' this name cannot be used in "# Autopilot" (a-z, 0-9 and -, starting with a letter, at most 40)'
-        row.appendChild(why)
+        name.appendChild(el('span', 'cc-settings-help warn', r.link ? 'Never read: it is a link.' : 'Never runs: a name may use only a-z, 0-9 and -, start with a letter and be at most 40 long.'))
+        row.append(name, el('span', '', ''))
         box.appendChild(row)
         continue
       }
-      const sel = document.createElement('select')
+      // Investigate | Act as native radios (arrow keys move the pick), saved on change.
+      const seg = el('span', 'seg')
+      seg.setAttribute('role', 'radiogroup')
+      seg.setAttribute('aria-label', `${r.name} mode`)
       for (const [value, label] of [['investigate', 'Investigate'], ['act', 'Act']]) {
-        const o = document.createElement('option')
-        o.value = value
-        o.textContent = label
-        sel.appendChild(o)
+        const l = document.createElement('label')
+        const input = document.createElement('input')
+        input.type = 'radio'
+        input.name = `pb:${r.name}`
+        input.value = value
+        input.checked = (r.mode || 'investigate') === value
+        // The value is in the focus key: a rebuild puts the focus back on this radio, not the group's first.
+        input.dataset.focus = `pb:${r.name}:${value}`
+        input.addEventListener('change', () => { if (input.checked) policy('pbResult', { playbooks: { [r.name]: { mode: value } } }) })
+        l.append(input, label)
+        seg.appendChild(l)
       }
-      sel.value = r.mode || 'investigate'
-      sel.dataset.focus = `pb:${r.name}`
-      sel.addEventListener('change', () => send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } }))
-      row.appendChild(sel)
+      row.append(name, seg)
       box.appendChild(row)
     }
   }
 
-  // The Saved corrections card: counts and the last result from the backend; Open and Re-check send a case id or
-  // nothing. A title is set as text, like the recent decisions above.
+  // The Saved corrections card: the head line (logic.js corrSummary), what a Save and a Re-check spend with Claude, and
+  // each case the last re-check got wrong with Open. Open and Re-check send a case id or nothing. A title is text.
   function renderCorrections() {
     const c = state.corrections
+    $('corrSection').hidden = !c
     if (!c) return
-    const parts = [`${c.count} saved`]
-    if (c.running) parts.push(`re-checking: ${c.running.done} of ${c.running.total}`)
-    else if (c.last) parts.push(`last re-check ${new Date(c.last.at).toLocaleString()}: ${c.last.right} of ${c.last.counted} still right${c.last.flaky ? `, ${c.last.flaky} flaky` : ''}`)
-    else if (c.count) parts.push('not re-checked yet')
-    $('corrLast').textContent = parts.join(' · ')
+    $('corrLast').textContent = P.corrSummary(c, (at) => P.shortTime(at, Date.now()))
     $('recheck').disabled = !c.count || !!c.running
     // With Claude every replay is a turn on the person's subscription: say what a Save and a Re-check spend.
     $('turns').hidden = !c.turns || !c.count
-    if (c.turns) $('turns').textContent = `With Claude, a Save re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
+    if (c.turns) $('turns').textContent = `With Claude, a Save of the instructions re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
     rebuild('corrections', c.wrong, () => renderWrongCases(c.wrong))
   }
 
   function renderWrongCases(wrong) {
     const list = $('corrWrong')
     list.textContent = ''
+    const special = state.instructions && state.instructions.special
     for (const r of wrong) {
-      const el = document.createElement('li')
-      el.className = 'line'
-      const t = document.createElement('span')
-      t.textContent = `${r.source} · ${r.title} → expected ${r.expected}`
-      const open = document.createElement('button')
-      open.textContent = 'Open'
+      const row = el('li', 'cc-settings-item')
+      const two = el('span', 'two')
+      const t = el('span', 't', r.title)
+      t.title = r.title
+      two.append(t, el('span', 'cc-settings-help', P.caseHelp(r, special)))
+      const open = el('button', '', 'Open')
+      open.type = 'button'
       open.dataset.focus = `open:${r.id}`
+      open.setAttribute('aria-label', `Open: ${r.title}`)
       open.addEventListener('click', () => send({ op: 'openCase', id: r.id }))
-      el.append(t, open)
-      list.appendChild(el)
+      row.append(two, open)
+      list.appendChild(row)
     }
+  }
+
+  // A policy change: the same savePolicy message as before; `target` is where its error will show.
+  function policy(target, patch) {
+    policyTarget = target
+    send({ op: 'savePolicy', patch })
   }
 
   function config() {
@@ -319,11 +363,15 @@
     if (!m || typeof m !== 'object') return
     // An error goes beside the control that asked (logic.js errorTarget) and stays until that control's next answer;
     // the 10 s poll clears only the top box, which holds the poll's own failures.
-    const target = P.errorTarget(m.op)
-    if (m.error && target !== 'testResult') say(target, target === 'error' || target === 'policyResult' ? String(m.error) : `Failed: ${String(m.error)}`, true)
-    else if (!m.error && (target === 'error' || target === 'policyResult' || target === 'modelResult')) say(target, '')
+    const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
+    const box = ['error', 'trialResult', 'policyResult', 'pbResult'].includes(target)
+    if (m.error && target !== 'testResult') say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    else if (!m.error && (box || target === 'modelResult')) say(target, '')
     // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
-    if (m.op === 'savedPolicy' && m.error) built.sources = built.playbooks = null
+    if (m.op === 'savedPolicy' && m.error) {
+      built.sources = built.playbooks = null
+      if (state) renderStatus()
+    }
     if (m.op === 'saved' && m.error) {
       ownSave = false
       modelAsk = null
@@ -351,14 +399,15 @@
     if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
     if (m.op === 'openCase' && !m.error) say('corrResult', '')
     if (m.op === 'test') {
-      say('testResult', P.testText(m), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
+      say('testResult', P.testText(m, state && state.instructions && state.instructions.groupNames), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
       $('test').disabled = false
     }
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
         drafts[level] = null
         stale[level] = false
-        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`)
+        const names = (m.state || state).instructions.groupNames
+        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.map((g) => P.groupName(g, names)).join(', ')}.`)
         renderIns()
       } else {
         const list = $('insErrors')
@@ -386,7 +435,7 @@
       renderIns()
     })
   }
-  $('trial').addEventListener('change', () => send({ op: 'savePolicy', patch: { trial: $('trial').checked } }))
+  $('trial').addEventListener('change', () => policy('trialResult', { trial: $('trial').checked }))
   $('save').addEventListener('click', () => {
     ownSave = true
     modelAsk = 'save'
@@ -410,6 +459,16 @@
     send({ op: 'clearKey' })
   })
   $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
+  // Show the rest of the log, and put the keyboard on the first row it adds (the button is gone then).
+  $('showMore').addEventListener('click', () => {
+    logAll = true
+    renderPolicy()
+    const first = $('log').querySelector('[data-first-more]')
+    if (first) {
+      first.tabIndex = -1
+      first.focus()
+    }
+  })
   $('loadSaved').addEventListener('click', () => {
     drafts[level] = null
     stale[level] = false
