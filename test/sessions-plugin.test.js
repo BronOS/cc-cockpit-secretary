@@ -155,6 +155,22 @@ test('a second window: the next rev judged there logs "running in another window
   assert.ok((await a.sessionLog()).some((x) => /taken over: you typed in tab tab-1/.test(x.note || '')))
 })
 
+test('a verdict that picks the playbook and Mark read: the queued item still opens once a slot frees', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock)
+  const src = H.fakeSource('chat', [night(clock), H.item('day', 'r1', clock.now() - MIN, { title: 'staging is down', from: { name: 'Lee Example' } })])
+  const w = sessionsWindow({ clock, appStorage, sources: [src], maxRunning: 1, chat: () => nightVerdict({ group: 'fyi', keep: 'fyi', actions: [PICK, 'markRead'] }) })
+  await w.collect()
+  // Two items judged in turn, each with a playbook read from disk: wait on the state, not on a count of turns.
+  await H.until(() => w.sess.opened.length === 1 && w.sec.sessions.runs.queued().length === 1 && src.items.every((i) => i.read), 'one open, one queued, both read')
+  // Secretary marked both items read in the same verdict (a lower group: no source action in the badge group).
+  assert.deepEqual(src.items.map((i) => i.read), [true, true])
+  w.sess.set('tab-1', { status: 'waiting' })
+  await H.until(() => w.sess.opened.length === 2, 'the queued item opens: its own read does not unqueue it')
+  assert.match(w.sess.opened[1].prompt, /staging is down/)
+})
+
 test("deactivate resolves once the window's claims are released", T, async () => {
   const { w } = await liveWindow()
   assert.ok([...w.appStorage.map.keys()].some((k) => k.startsWith('po:')))

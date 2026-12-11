@@ -17,8 +17,8 @@
 // - "own reply": myNames and RUNS.isOwn (names are replaced by the source's own self mark, see the own-reply cases).
 // - "no onChange, a rule switched off or gone": the onChange part (every session gets updates, there is no flag) and
 //   the rules file; kept: switched off by the policy and by sessionsHere.
-// - "the queue": the rule's when conditions (the actor's gates run before start); a queued item read meanwhile is
-//   checked by sessions.js itself (its own case below).
+// - "the queue": the rule's when conditions (the actor's gates run before start). A read does not unqueue an item here
+//   (Secretary's own markRead reads it; the own-reply check at the open is the person's signal): its own case below.
 // - "released when the tab ends …": Autopilot released a working tab's claim when its rule was switched off; here
 //   a working tab keeps it (another project's sessionsHere may be on, and one tab per item must hold), so that part
 //   asserts the claim kept until the tab ends.
@@ -423,7 +423,7 @@ test('the queue: one entry per key, re-checked with the latest copy (gone, new r
   await t.done()
 })
 
-test('the queue: a queued item read meanwhile is not opened', OPTS, async () => {
+test('the queue: a queued item read meanwhile still opens (a read is not an answer)', OPTS, async () => {
   const t = await setup({ settings: { maxRunning: 1 } })
   await t.push(downs(2, { rev: 'r1' }))
   assert.deepEqual(t.s.runs.queued().map((q) => q.itemId), ['D2'])
@@ -431,7 +431,8 @@ test('the queue: a queued item read meanwhile is not opened', OPTS, async () => 
   t.s.onFeed(SRC)
   await t.idle()
   await t.set('tab-1', { status: 'waiting' })
-  assert.equal(t.sess.opened.length, 1, 'D2 was read: it does not open')
+  assert.equal(t.sess.opened.length, 2, 'D2 was read: it opens all the same')
+  assert.match(t.sess.opened[1].prompt, /id: D2/)
   await t.done()
 })
 

@@ -195,6 +195,14 @@ function createRuns({ storage, now = Date.now }) {
       return sessions.some((s) => typeof s.typed === 'boolean') ? 'yes' : 'no'
     },
 
+    /** Whether any item of the source has a run (opening or a record): a feed event of a source with none is skipped. */
+    hasRunOf(source) {
+      const p = keyOf(source, '')
+      for (const k of opening.keys()) if (k.startsWith(p)) return true
+      for (const k of records.keys()) if (k.startsWith(p)) return true
+      return false
+    },
+
     /** The item's run: its record (`kind: 'tab'`, with the tab's current SessionInfo) or opening entry, or null. */
     runOf(source, itemId) {
       const k = keyOf(source, itemId)

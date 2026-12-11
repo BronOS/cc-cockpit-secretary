@@ -16,7 +16,8 @@
 //   `maxRunning` (a queue of 50). Every refusal fails closed: no tab.
 // - "Your reply" was a list of names in Autopilot; here it is the source's own `self` mark on the newest part, read
 //   with `content(id)` just before an open or a delivery. An answer that cannot be read is no session and no delivery.
-// - The 20 a day is counted only at a real open (an increment right before `sessions.open`), never at queue time.
+// - The 20 a day is counted at the open (an increment right before `sessions.open`), never at queue time; an open main
+//   refuses still counts (the cautious side: a refusal loop cannot get past 20).
 //   The 20th start tells the person, once across windows.
 // - Updates come from the feed (the source's change), not from a verdict: another window may judge the new rev,
 //   and the tab in this window must hear of it all the same.
@@ -36,7 +37,7 @@ const { buildPrompt, deliveryText, newMarker, newRunId } = require('./autopilot/
 const { folderOf, loadForSession } = require('./autopilot/playbooks')
 const { sourceRule } = require('./policy')
 const { contentOf } = require('./content')
-const { dayOf, keyOf, oneLine, realClock, why, withTimeout } = require('./util')
+const { dayOf, keyOf, oneLine, own, realClock, why, withTimeout } = require('./util')
 
 const DAILY_SESSIONS = 20
 const CALL_MS = 10000
@@ -87,8 +88,9 @@ function createSessions(deps) {
   const runs = RUNS.createRuns({ storage: deps.storage, now })
   const limits = createLimits(deps.storage)
   /**
-   * key → { name, rev, read } for a queued item: which playbook it waits for, the rev its verdict picked it at, and
-   * whether it was read then (read meanwhile, the person is on it: not opened).
+   * key → { name, rev } for a queued item: which playbook it waits for and the rev its verdict picked it at. A read
+   * meanwhile does not unqueue it: Secretary's own markRead in the same verdict reads it (and Chat reads a whole space
+   * at once); whether the person is on it is the own-reply check at the open.
    */
   const waiting = new Map()
   /** key → the rev an update was last decided for (one log line per new rev, not one per feed change). */
@@ -245,7 +247,8 @@ function createSessions(deps) {
       if (off.trial) return { ok: false, note: `would start ${name}` }
       return refuse('gate', `${off.why}: not opened`, off.note)
     }
-    const pick = p.playbooks[name]
+    // own(): a name such as "constructor" passes the name check and must not read Object.prototype.
+    const pick = own(p.playbooks, name)
     const mode = pick ? pick.mode : 'investigate'
     const loaded = await loadForSession(fs, folder().folder, name, mode).catch((e) => ({ ok: false, problem: `reading the playbook failed: ${why(e)}` }))
     if (!loaded.ok) {
@@ -300,7 +303,7 @@ function createSessions(deps) {
     if (busy >= max) {
       const isNew = !queued
       const out = runs.enqueue(source, item.id, runId)
-      waiting.set(keyOf(source, item.id), { name, rev: item.rev, read: item.read === true })
+      waiting.set(keyOf(source, item.id), { name, rev: item.rev })
       if (out) {
         waiting.delete(keyOf(out.source, out.itemId))
         await releaseClaim(out.source, out.itemId)
@@ -386,6 +389,9 @@ function createSessions(deps) {
 
   /** The source's items changed: each item with a run in this window and a new rev. */
   async function updatesOf(pluginId) {
+    // Every feed event lands here; with no run of this source there is nothing to update (`get` copies and sorts the
+    // whole feed). A run's end clears its `decided` entry, so nothing is left to clean.
+    if (!runs.hasRunOf(pluginId)) return
     const s = deps.sources()
     const view = s ? s.get(pluginId) : null
     if (!view) return
@@ -514,11 +520,6 @@ function createSessions(deps) {
       if (!item || !w) {
         await dequeue(q.source, q.itemId)
         await writeLog({ ...entryOf(q.source, q.itemId, w ? w.name : ''), step: 'cap', skip: 'left its feed while queued: not opened' })
-        continue
-      }
-      if (item.read === true && !w.read) {
-        await dequeue(q.source, q.itemId)
-        await writeLog({ ...entryOf(q.source, q.itemId, w.name, item.title), step: 'cap', skip: 'read while queued: not opened' })
         continue
       }
       if (item.rev !== w.rev) {
