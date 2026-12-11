@@ -51,6 +51,9 @@ test('the night chat: one tab with the fixed frame and the fenced item, a notice
   const row = w.placement('chat', 'night')
   assert.equal(row.group, 'now')
   assert.equal(row.notes, undefined)
+  // The engine's decision lines are flushed on a timer of the window's clock; the session line is written at once.
+  await clock.advance(10000)
+  await w.idle()
   const log = await w.run(['log', '5'])
   assert.match(log.stdout, /session night-incident: started in tab tab-1 \(run r[0-9a-f]{12}, investigate\)/)
   assert.match(log.stdout, /did: autopilot:night-incident/)
