@@ -117,6 +117,14 @@
       .pb code { align-self: start; font-size: 12px; }
       .warn { color: var(--cc-status-needs-permission); }
 
+      /* ---- 5. Saved corrections: the head line, then each failing case (its title, where it came from and what it
+         should be) with Open. ---- */
+      .cc-settings-grid:empty { display: none; }
+      .corr-head { flex-direction: column; align-items: stretch; gap: 2px; }
+      .corrections { --cc-settings-cols: minmax(0, 1fr) auto; }
+      .two { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .two .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
       /* ---- Narrow (a pane, a phone's browser view): rows stack ---- */
       @container (max-width: 560px) {
         .hero { grid-template-columns: minmax(0, 1fr); padding-inline: var(--cc-space-4); }
@@ -301,17 +309,19 @@
 
 
 
-      <section class="cc-settings-group">
-        <h2>Saved corrections</h2>
-        <div class="cc-settings-card plain">
-          <div class="note">Each Wrong? on a row is saved here. After a Save of the instructions they are re-checked once, while nothing else waits; Re-check runs each three times, so a real change shows apart from a noisy answer.</div>
-          <div class="note" id="turns" hidden></div>
-          <div class="line">
+      <section class="cc-settings-group" id="corrSection" aria-labelledby="hCorr">
+        <div class="cc-settings-head">
+          <h3 id="hCorr">Saved corrections</h3>
+          <p class="cc-settings-desc">Each time you press Wrong? the item is saved here. After you or Claude change the instructions, Secretary re-checks them all once, so a fix doesn't break an earlier one; Re-check runs each three times, so a real change shows apart from a noisy answer.</p>
+          <div class="cc-settings-actions"><button type="button" id="recheck">Re-check</button></div>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-settings-card-head corr-head">
             <span id="corrLast"></span>
-            <button id="recheck">Re-check</button>
-            <span id="corrResult" class="note" role="status"></span>
+            <span id="corrResult" class="result" role="status"></span>
           </div>
-          <ul id="corrWrong" class="list"></ul>
+          <p class="card-foot" id="turns" hidden></p>
+          <ul class="cc-settings-grid corrections" id="corrWrong" aria-label="Corrections that fail"></ul>
         </div>
       </section>
       <section class="cc-settings-group">

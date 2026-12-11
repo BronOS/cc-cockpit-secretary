@@ -298,37 +298,37 @@
     }
   }
 
-  // The Saved corrections card: counts and the last result from the backend; Open and Re-check send a case id or
-  // nothing. A title is set as text, like the recent decisions above.
+  // The Saved corrections card: the head line (logic.js corrSummary), what a Save and a Re-check spend with Claude, and
+  // each case the last re-check got wrong with Open. Open and Re-check send a case id or nothing. A title is text.
   function renderCorrections() {
     const c = state.corrections
+    $('corrSection').hidden = !c
     if (!c) return
-    const parts = [`${c.count} saved`]
-    if (c.running) parts.push(`re-checking: ${c.running.done} of ${c.running.total}`)
-    else if (c.last) parts.push(`last re-check ${new Date(c.last.at).toLocaleString()}: ${c.last.right} of ${c.last.counted} still right${c.last.flaky ? `, ${c.last.flaky} flaky` : ''}`)
-    else if (c.count) parts.push('not re-checked yet')
-    $('corrLast').textContent = parts.join(' · ')
+    $('corrLast').textContent = P.corrSummary(c, (at) => P.shortTime(at, Date.now()))
     $('recheck').disabled = !c.count || !!c.running
     // With Claude every replay is a turn on the person's subscription: say what a Save and a Re-check spend.
     $('turns').hidden = !c.turns || !c.count
-    if (c.turns) $('turns').textContent = `With Claude, a Save re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
+    if (c.turns) $('turns').textContent = `With Claude, a Save of the instructions re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
     rebuild('corrections', c.wrong, () => renderWrongCases(c.wrong))
   }
 
   function renderWrongCases(wrong) {
     const list = $('corrWrong')
     list.textContent = ''
+    const special = state.instructions && state.instructions.special
     for (const r of wrong) {
-      const el = document.createElement('li')
-      el.className = 'line'
-      const t = document.createElement('span')
-      t.textContent = `${r.source} · ${r.title} → expected ${r.expected}`
-      const open = document.createElement('button')
-      open.textContent = 'Open'
+      const row = el('li', 'cc-settings-item')
+      const two = el('span', 'two')
+      const t = el('span', 't', r.title)
+      t.title = r.title
+      two.append(t, el('span', 'cc-settings-help', P.caseHelp(r, special)))
+      const open = el('button', '', 'Open')
+      open.type = 'button'
       open.dataset.focus = `open:${r.id}`
+      open.setAttribute('aria-label', `Open: ${r.title}`)
       open.addEventListener('click', () => send({ op: 'openCase', id: r.id }))
-      el.append(t, open)
-      list.appendChild(el)
+      row.append(two, open)
+      list.appendChild(row)
     }
   }
 
