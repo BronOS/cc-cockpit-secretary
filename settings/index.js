@@ -110,17 +110,40 @@
     sel.disabled = $('revert').disabled = vs.length === 0
   }
 
+  // Builds a list only when its data changed (logic.js dataKey): each reply and the 10 s poll call the renderers, and
+  // rebuilding every time took the keyboard focus off a switch and closed an open dropdown. When a list must be built
+  // again, focus goes back to the element with the same data-focus key. `built[name] = null` forces the next build.
+  const built = {}
+  function rebuild(name, data, build) {
+    const key = P.dataKey(data)
+    if (built[name] === key) return
+    built[name] = key
+    const a = document.activeElement
+    const f = a && a.dataset ? a.dataset.focus : undefined
+    build()
+    if (f) {
+      const n = document.querySelector(`[data-focus="${CSS.escape(f)}"]`)
+      if (n) n.focus({ preventScroll: true })
+    }
+  }
+
   const li = (list, text) => {
     const el = document.createElement('li')
     el.textContent = text
     list.appendChild(el)
   }
 
-  // Redrawn from every state: each switch saves at once, so nothing typed here can be lost.
+  // Drawn from every state, each list built again only when its data changed (rebuild above).
   function renderPolicy() {
     const p = state.policy
     $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
     $('trial').checked = p.trial
+    rebuild('sources', p.sources, () => renderSources(p))
+    renderPlaybooks()
+    rebuild('log', [state.recent, state.done], renderLog)
+  }
+
+  function renderSources(p) {
     const box = $('sources')
     box.textContent = ''
     if (!p.sources.length) {
@@ -140,6 +163,7 @@
       const cb = document.createElement('input')
       cb.type = 'checkbox'
       cb.checked = s.act
+      cb.dataset.focus = `act:${s.pluginId}`
       cb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { act: cb.checked } } } }))
       act.append(cb, ' Act on its items')
       const ses = document.createElement('label')
@@ -147,12 +171,15 @@
       const sb = document.createElement('input')
       sb.type = 'checkbox'
       sb.checked = s.sessions
+      sb.dataset.focus = `ses:${s.pluginId}`
       sb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { sessions: sb.checked } } } }))
       ses.append(sb, ' Start Autopilot sessions')
       row.append(act, ses)
       box.appendChild(row)
     }
-    renderPlaybooks()
+  }
+
+  function renderLog() {
     const recent = $('recent')
     recent.textContent = ''
     if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
@@ -180,6 +207,10 @@
     else if (!pb.sessionsHere) notes.push('Sessions are off in this project: turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
     notes.push('Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".')
     $('pbNote').textContent = notes.join(' ')
+    rebuild('playbooks', pb.list, () => renderPlaybookList(pb))
+  }
+
+  function renderPlaybookList(pb) {
     const box = $('playbooks')
     box.textContent = ''
     if (!pb.list.length) {
@@ -210,6 +241,7 @@
         sel.appendChild(o)
       }
       sel.value = r.mode || 'investigate'
+      sel.dataset.focus = `pb:${r.name}`
       sel.addEventListener('change', () => send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } }))
       row.appendChild(sel)
       box.appendChild(row)
@@ -230,15 +262,20 @@
     // With Claude every replay is a turn on the person's subscription: say what a Save and a Re-check spend.
     $('turns').hidden = !c.turns || !c.count
     if (c.turns) $('turns').textContent = `With Claude, a Save re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
+    rebuild('corrections', c.wrong, () => renderWrongCases(c.wrong))
+  }
+
+  function renderWrongCases(wrong) {
     const list = $('corrWrong')
     list.textContent = ''
-    for (const r of c.wrong) {
+    for (const r of wrong) {
       const el = document.createElement('li')
       el.className = 'line'
       const t = document.createElement('span')
       t.textContent = `${r.source} · ${r.title} → expected ${r.expected}`
       const open = document.createElement('button')
       open.textContent = 'Open'
+      open.dataset.focus = `open:${r.id}`
       open.addEventListener('click', () => send({ op: 'openCase', id: r.id }))
       el.append(t, open)
       list.appendChild(el)
@@ -256,6 +293,8 @@
     const target = P.errorTarget(m.op)
     if (m.error && target !== 'testResult') say(target, target === 'error' || target === 'policyResult' ? String(m.error) : `Failed: ${String(m.error)}`, true)
     else if (!m.error && (target === 'error' || target === 'policyResult' || target === 'modelResult')) say(target, '')
+    // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
+    if (m.op === 'savedPolicy' && m.error) built.sources = built.playbooks = null
     if (m.op === 'saved' && m.error) {
       ownSave = false
       modelAsk = null

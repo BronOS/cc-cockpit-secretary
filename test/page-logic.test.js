@@ -44,3 +44,10 @@ test('errorTarget: each op\'s error beside its control, the poll\'s at the top',
   assert.equal(P.errorTarget('toString'), 'error')
   assert.equal(P.errorTarget(undefined), 'error')
 })
+
+test('dataKey: the same data gives the same key, a change a new one', () => {
+  const a = [{ pluginId: 'bronos.gmail', label: 'Mail', act: true, sessions: false }]
+  assert.equal(P.dataKey(a), P.dataKey(JSON.parse(JSON.stringify(a))))
+  assert.notEqual(P.dataKey(a), P.dataKey([{ ...a[0], act: false }]))
+  assert.equal(P.dataKey(undefined), P.dataKey(null))
+})

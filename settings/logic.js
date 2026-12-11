@@ -52,7 +52,16 @@
     return Object.prototype.hasOwnProperty.call(ERROR_TARGETS, op) ? ERROR_TARGETS[op] : 'error'
   }
 
-  const api = { refillModel, testText, sendsToText, errorTarget }
+  /**
+   * A comparable key for what a list on the page was built from: the page rebuilds a list only when its key changed.
+   * Every reply and the 10 s poll call the renderers, and rebuilding on each took the keyboard focus off a switch and
+   * closed a dropdown under the pointer. Plain JSON: the state is JSON already, so key order is stable per sender.
+   */
+  function dataKey(data) {
+    return JSON.stringify(data === undefined ? null : data)
+  }
+
+  const api = { refillModel, testText, sendsToText, errorTarget, dataKey }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
