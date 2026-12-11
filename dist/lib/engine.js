@@ -715,7 +715,7 @@ function createEngine(deps) {
         return
       }
       // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
-      inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups })
+      inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups, item: it.item })
       const a = checked.answer
       const v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
