@@ -14,7 +14,7 @@
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
-const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET } = require('./model')
+const { createModel, configOf, baseUrl, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, KEY_ORIGIN } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { createLedger } = require('./ledger')
@@ -71,6 +71,9 @@ function start(ctx, opts = {}) {
     clock,
     log,
     dataDir: ctx.dataDir,
+    // The stored settings, read at each request: a save in another window takes effect before this one's refresh.
+    fresh: () => store.getModel(),
+    changed: () => void refresh(),
   })
 
   const modelKey = () => (cfg.provider === 'claude' ? `claude:${cfg.claudeModel}:${cfg.claudeEffort}` : `other:${cfg.model}`)
@@ -525,8 +528,11 @@ function start(ctx, opts = {}) {
       // The policy as stored now: another window's save shows here at once, not at this window's next minute.
       actor.setPolicy(await readPolicy(ctx.appStorage))
       let keySet = false
+      // The origin the key is tied to (not secret), so the page can say when it is not this server's.
+      let keyServer = null
       try {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
+        keyServer = keySet ? (await ctx.secrets.get(KEY_ORIGIN)) || null : null
       } catch {}
       const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
@@ -542,6 +548,7 @@ function start(ctx, opts = {}) {
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
+          keyServer: typeof keyServer === 'string' ? keyServer : null,
           describe: model.describe(),
           instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
@@ -586,6 +593,10 @@ function start(ctx, opts = {}) {
         return void reply('saved', async () => {
           const k = own(m, 'key')
           if (typeof k !== 'string' || !k.trim() || k.length > MAX_KEY) return { error: 'the key is empty or too long' }
+          // The key is tied to the server saved now (read fresh, not this window's copy): it goes nowhere else.
+          const base = baseUrl(configOf(await store.getModel()).url)
+          if (!base) return { error: 'save the server URL first: the key is tied to it' }
+          await ctx.secrets.set(KEY_ORIGIN, new URL(base).origin)
           await ctx.secrets.set(KEY_SECRET, k.trim())
           return state()
         })
@@ -593,6 +604,7 @@ function start(ctx, opts = {}) {
       if (op === 'clearKey') {
         return void reply('saved', async () => {
           await ctx.secrets.delete(KEY_SECRET)
+          await ctx.secrets.delete(KEY_ORIGIN).catch(() => {})
           return state()
         })
       }

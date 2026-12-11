@@ -64,7 +64,9 @@ Pick one on Secretary's settings page (Plugins › Secretary):
   haiku, sonnet or opus; effort low, medium or high (default haiku, low). Your items go to Anthropic.
 - **Other**: any OpenAI-compatible server. The URL includes its version path (default `http://127.0.0.1:8000/v1`, a
   local server such as Splash running Qwen); an API key is kept in the system keychain and never shown again. A server on
-  this Mac keeps your items here; any other host is named on the page.
+  this Mac keeps your items here; any other host is named on the page. The key is tied to the server saved when you
+  enter it: it is never sent to another one (change the URL and enter the key again), never over plain `http` to
+  another machine, and a key entered before this rule must be entered once more.
 
 **Test** checks the model and judges one made-up item.
 
