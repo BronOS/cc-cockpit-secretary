@@ -195,6 +195,18 @@ function createStore(app, project, opts = {}) {
     }
   }
 
+  /** The items seen naming a Jira key (history), newest first. */
+  async function jiraItems(jkey) {
+    const raw = await app.get(jiraKey(jkey))
+    return isObj(raw) && Array.isArray(raw.items) ? raw.items.filter((x) => isObj(x) && typeof x.source === 'string' && typeof x.id === 'string') : []
+  }
+
+  /** A sender's counts per group (history). */
+  async function senderCounts(address) {
+    const raw = await app.get(senderKey(address))
+    return isObj(raw) && isObj(raw.counts) ? raw.counts : {}
+  }
+
   // ---- claims (bronos.fm's) ----
 
   async function claim(source, id, rev, basis) {
@@ -365,7 +377,7 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, addAx, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
+  return { getItem, verdictFor, putVerdict, addAx, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

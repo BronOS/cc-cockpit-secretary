@@ -1,0 +1,200 @@
+'use strict'
+// Runs what a fresh verdict asks for, through the gates (gates.js), and keeps each row's notes.
+//
+// - `decide` is called once per verdict this window wrote from a model answer; a verdict from the cache only
+//   places (`preview`). Filing is no call to the source: the undo record (`u:` 'file') is what puts the row in the
+//   special group, in every window. A source action is the source's own `act(id, action)`, under a time limit; its
+//   result comes back as the source's `item` event.
+// - The daily limit is checked once per item, after the per-action gates, before any effect. Past it every automatic
+//   action pauses for the day; the one window whose count passed the limit tells the person once.
+// - Notes per row, at most 3 of 40 characters: "would mark read", "would file", "not allowed: mark read",
+//   "cap reached", "not run", "marked read by another project". Nothing here logs an item's text.
+// - Undo: marks unread when the item offers it (else says it cannot), takes a filing back to `keep` and records the
+//   person's verdict, and marks the undo records undone.
+
+const { check, capGate, staticGates, notesOf } = require('./gates')
+const { actionHash } = require('./ledger')
+const { realClock, why, withTimeout, keyOf } = require('./util')
+
+const ACT_MS = 20000
+const PAUSED_TEXT = 'Secretary paused automatic actions for today: the daily limit of 100 items is reached. Sorting and summaries go on.'
+
+/**
+ * `deps`: `store`, `ledger`, `sources()` (the feed store), `effective()` (the instructions in force), `baselineOf(pluginId)`,
+ * `notify(text)`, `clock`, `log`.
+ */
+function createActor(deps) {
+  const clock = deps.clock || realClock
+  const log = deps.log || { info() {}, warn() {} }
+  let policy = null
+  /** key -> { rev, notes } from the last decision */
+  const decided = new Map()
+  let pausedDay = null
+
+  const setPolicy = (p) => {
+    policy = p
+  }
+
+  function current(source, id) {
+    const s = deps.sources()
+    const view = s ? s.get(source) : null
+    return view ? view.items.find((x) => x.id === id) || null : null
+  }
+
+  function picksOf(verdict, offer, special) {
+    const labelOf = (id) => ((offer || []).find((a) => a.id === id) || {}).label || id
+    return [...(special && verdict.group === special ? [{ id: 'file', label: 'File' }] : []), ...verdict.actions.map((id) => ({ id, label: labelOf(id) }))]
+  }
+
+  const placedOf = (verdict, special) => (special && verdict.group === special ? verdict.keep || verdict.group : verdict.group)
+
+  async function runOne(it, a, verdict, ourBasis) {
+    const e = deps.effective()
+    if (a.id !== 'file') {
+      const handle = deps.sources() ? deps.sources().handle(it.source) : null
+      if (!handle || typeof handle.act !== 'function') return false
+      let res
+      try {
+        res = await withTimeout(handle.act(it.id, a.id), ACT_MS, `${it.source} act`, clock)
+      } catch (err) {
+        log.warn(`act: ${err && err.timeout ? 'timeout' : 'failed'}`)
+        return false
+      }
+      if (!res || res.ok !== true) return false
+    }
+    await deps.ledger.record({ source: it.source, id: it.id, rev: it.rev, action: a.id, group: a.id === 'file' ? e.special : placedOf(verdict, e.special), why: verdict.why, title: it.item.title, basis: String(ourBasis).slice(0, 8) })
+    await deps.store.addAx(it.source, it.id, `${actionHash(it.source, it.id, it.rev, a.id)}:${String(ourBasis).slice(0, 8)}`).catch(() => {})
+    return true
+  }
+
+  /** A fresh verdict's actions, through every gate. Returns `{ did, would, refused }` for the log. */
+  async function decide({ key, it, verdict, first, firstAt, offer, ourBasis }) {
+    const e = deps.effective()
+    const p = policy || { ok: false }
+    const offered = new Set((offer || []).map((a) => a.id))
+    const special = e.special
+    const firstGroup = e.groups.length ? e.groups[0].id : null
+    const placed = placedOf(verdict, special)
+    const notes = []
+    const would = []
+    const refused = []
+    const passing = []
+    for (const a of picksOf(verdict, offer, special)) {
+      const r = await check(
+        { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, first, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
+        { current: async () => current(it.source, it.id), take: (aid) => deps.ledger.take(it.source, it.id, it.rev, aid) }
+      )
+      if (r.run) passing.push(a)
+      else if (r.note) {
+        notes.push(r.note)
+        if (r.note.startsWith('would ')) would.push(a.id)
+        else refused.push({ action: a.id, note: r.note })
+      }
+    }
+    const did = []
+    if (passing.length) {
+      const cap = await capGate(() => deps.ledger.countItem())
+      if (cap.notify) {
+        pausedDay = String(new Date(clock.now()).toDateString())
+        Promise.resolve(deps.notify(PAUSED_TEXT)).catch(() => {})
+      }
+      if (!cap.ok) {
+        pausedDay = String(new Date(clock.now()).toDateString())
+        for (const a of passing) refused.push({ action: a.id, note: cap.note })
+        notes.push(cap.note)
+      } else {
+        for (const a of passing) {
+          let ok = false
+          try {
+            ok = await runOne(it, a, verdict, ourBasis)
+          } catch (err) {
+            log.warn(`act: ${why(err)}`)
+          }
+          if (ok) did.push(a.id)
+          else {
+            refused.push({ action: a.id, note: 'not run' })
+            notes.push('not run')
+          }
+        }
+      }
+    }
+    decided.set(key, { rev: it.rev, notes: notesOf(notes) })
+    return { did, would, refused }
+  }
+
+  /** What a verdict's actions would meet under the policy now, with no effect (a cached verdict, a row's notes). */
+  function preview(it, verdict, offer) {
+    const e = deps.effective()
+    if (!e) return { did: [], would: [], refused: [] }
+    const p = policy || { ok: false }
+    const off = offer || it.item.actions || []
+    const offered = new Set(off.map((a) => a.id))
+    const placed = placedOf(verdict, e.special)
+    const firstGroup = e.groups.length ? e.groups[0].id : null
+    const would = []
+    const refused = []
+    const notes = []
+    for (const a of picksOf(verdict, off, e.special)) {
+      const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p })
+      if (!s || !s.note) continue
+      notes.push(s.note)
+      if (s.note.startsWith('would ')) would.push(a.id)
+      else refused.push({ action: a.id, note: s.note })
+    }
+    return { did: [], would, refused, notes }
+  }
+
+  /** A row's notes: the decision's for this rev, else the preview's; plus another project's mark read. */
+  function notesFor(entry, ourBasis) {
+    const d = decided.get(entry.key)
+    const base = d && d.rev === entry.it.rev ? d.notes : entry.verdict ? preview(entry.it, entry.verdict).notes : []
+    const other = deps.ledger.liveFor(entry.it.source, entry.it.id, entry.it.rev).some((r) => r.action === 'markRead' && r.basis && ourBasis && r.basis !== String(ourBasis).slice(0, 8))
+    return notesOf([...(other ? ['marked read by another project'] : []), ...base])
+  }
+
+  /**
+   * Undo a row's actions for its rev (`only`: just these action ids, for Wrong?). `toKeep(entry)` records the
+   * person's verdict back in `keep` when a filing was undone.
+   */
+  async function undo(entry, toKeep, only = null) {
+    const { it } = entry
+    const recs = deps.ledger.liveFor(it.source, it.id, it.rev).filter((r) => !only || only.includes(r.action))
+    if (!recs.length) return { ok: false, message: 'Nothing to undo for this version of the item.' }
+    const problems = []
+    let unfiled = false
+    for (const r of recs) {
+      if (r.action === 'file') {
+        if (await deps.ledger.undo(r.key)) unfiled = true
+        continue
+      }
+      if (r.action === 'markRead') {
+        const now = current(it.source, it.id)
+        if (now && now.read === false) {
+          await deps.ledger.undo(r.key)
+          continue
+        }
+        const offers = now && (now.actions || []).some((x) => x.id === 'markUnread')
+        const handle = deps.sources() ? deps.sources().handle(it.source) : null
+        if (!offers || !handle) {
+          problems.push('this source cannot mark it unread')
+          continue
+        }
+        let res = null
+        try {
+          res = await withTimeout(handle.act(it.id, 'markUnread'), ACT_MS, `${it.source} act`, clock)
+        } catch {}
+        if (res && res.ok === true) await deps.ledger.undo(r.key)
+        else problems.push('marking it unread failed')
+        continue
+      }
+      problems.push(`cannot undo ${r.action}`)
+    }
+    if (unfiled) await toKeep(entry)
+    decided.delete(keyOf(it.source, it.id))
+    return problems.length ? { ok: false, message: `Undo: ${problems.join('; ')}.`.slice(0, 300) } : { ok: true }
+  }
+
+  return { setPolicy, policy: () => policy, decide, preview, notesFor, undo, paused: () => pausedDay === String(new Date(clock.now()).toDateString()) }
+}
+
+module.exports = { createActor, PAUSED_TEXT, ACT_MS }

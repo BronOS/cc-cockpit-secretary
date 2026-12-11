@@ -6,7 +6,8 @@
 //   The fixed daily limit is 100; the increment that answers 101 is the one that tells the person, so the notice
 //   comes once across windows with no extra key.
 // - `u:<yyyymmdd>:<h(source,id,rev,action)>`: the undo record `{ source, id, rev, action, group, why, title, at,
-//   undone? }`, 14 days. A row is in the special group iff a record for (item, rev, 'file') exists and is not undone,
+//   basis, undone? }`, 14 days (`basis`: the first 8 of the deciding basis, so another project's row can say who
+//   marked it read). A row is in the special group iff a record for (item, rev, 'file') exists and is not undone,
 //   in every window and after a restart, so records are found by their hash across days: an index of the `u:` keys
 //   read at start and again on `refresh()` (the plugin's minute tick), values read once and re-read for live records.
 // Records carry a title (the Recent decisions list) and `why`: the owner's own data, never logged.
@@ -64,6 +65,7 @@ function createLedger(app, opts = {}) {
       why: s('why', 160),
       title: s('title', 120),
       at: typeof own(raw, 'at') === 'number' ? own(raw, 'at') : 0,
+      basis: s('basis', 8),
       ...(typeof own(raw, 'undone') === 'number' ? { undone: own(raw, 'undone') } : {}),
     }
   }
@@ -72,7 +74,7 @@ function createLedger(app, opts = {}) {
   async function record(r) {
     const hash = actionHash(r.source, r.id, r.rev, r.action)
     const key = `u:${dayOf(clock.now())}:${hash}`
-    const value = { source: r.source, id: r.id, rev: r.rev, action: r.action, group: r.group, why: String(r.why || '').slice(0, 160), title: String(r.title || '').slice(0, 120), at: clock.now() }
+    const value = { source: r.source, id: r.id, rev: r.rev, action: r.action, group: r.group || '', why: String(r.why || '').slice(0, 160), title: String(r.title || '').slice(0, 120), at: clock.now(), basis: String(r.basis || '').slice(0, 8) }
     await app.set(key, value)
     index.set(hash, { key, value })
     return { key, hash }
