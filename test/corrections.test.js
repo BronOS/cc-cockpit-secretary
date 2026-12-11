@@ -191,3 +191,14 @@ test('an answer that comes back after a Save is dropped; the item is judged agai
   assert.equal(x.w.placement('mail', 'a').group, 'today', 'the answer under the first Save never shows')
 })
 
+test('an answer in flight does not undo a Wrong? pressed meanwhile', T, async () => {
+  const { x, save, release } = await held(['fyi', 'now'])
+  await save()
+  await until(async () => (await x.clock.advance(500), x.server.chats.length === 2), 'the re-judge asked')
+  assert.deepEqual(await x.svc.rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'today' }), { ok: true })
+  release()
+  for (let i = 0; i < 6; i++) await x.clock.advance(1000)
+  const p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'today')
+  assert.equal(p.why, 'corrected by you')
+})

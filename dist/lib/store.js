@@ -179,7 +179,8 @@ function createStore(app, project, opts = {}) {
     if (still && !still()) return null
     const clean = verdictOf(v)
     if (!clean) return null
-    if (clean.by === 'model' && rec.verdicts.some((x) => x.rev === clean.rev && x.by === 'person')) return null
+    // The person's verdict for this rev stands: the caller must not show the model's either (another window's Wrong?).
+    if (clean.by === 'model' && rec.verdicts.some((x) => x.rev === clean.rev && x.by === 'person')) return { first: false, person: true }
     const project = typeof extra.project === 'string' && /^[0-9a-f]{8}$/.test(extra.project) ? extra.project : null
     const firstBy = { ...(rec.firstBy || {}) }
     const legacy = Object.keys(firstBy).length === 0 && Object.keys(rec.firstAt).length > 0

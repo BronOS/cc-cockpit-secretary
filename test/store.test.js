@@ -35,7 +35,7 @@ test('first: only the rev\'s first verdict, whatever the times; a person verdict
   assert.equal((await s.putVerdict('mail', 'a', v('r1', 'b2'))).first, false, 'a re-judge under another basis')
   assert.equal((await s.putVerdict('mail', 'a', v('r2', 'b1'))).first, true)
   await s.putVerdict('mail', 'a', v('r2', 'p', { by: 'person', group: 'fyi' }))
-  assert.equal(await s.putVerdict('mail', 'a', v('r2', 'b3')), null)
+  assert.deepEqual(await s.putVerdict('mail', 'a', v('r2', 'b3')), { first: false, person: true }, 'the person\'s verdict stands; the caller shows nothing of the model\'s')
   const rec = await s.getItem('mail', 'a')
   assert.ok(rec.verdicts.some((x) => x.by === 'person' && x.rev === 'r2'))
 })

@@ -728,10 +728,13 @@ function createEngine(deps) {
       counters.verdicts++
       msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
-      // Still worth writing, deciding and showing: the same rev and the same basis.
+      // Still worth writing, deciding and showing: the same rev, the same basis, and no person's verdict for it meanwhile
+      // (a Wrong? pressed while this answer was on its way stands; the model's answer would undo it on screen).
       const still = () => {
         const now = items.get(key)
-        return !!now && now.rev === q.rev && basisOf(kind) === basis
+        if (!now || now.rev !== q.rev || basisOf(kind) !== basis) return false
+        const r = results.get(key)
+        return !(r && r.by === 'person' && r.rev === q.rev)
       }
       let put = null
       try {
@@ -740,7 +743,7 @@ function createEngine(deps) {
         noteError('cache')
         log.warn(`store: put: ${why(e)}`)
       }
-      if (!still()) {
+      if (!still() || (put && put.person)) {
         counters.dropped++
         return
       }
