@@ -101,8 +101,17 @@ function createActor(deps) {
       log.warn(`ledger: record: ${why(err)}`)
       return a.id !== 'file'
     }
-    await deps.store.addAx(it.source, it.id, `${actionHash(it.source, it.id, it.rev, a.id)}:${String(ourBasis).slice(0, 8)}`).catch(() => {})
     return true
+  }
+
+  /**
+   * Gate 6's claim of an action, listed on the item's record at once: a claim the cap then refuses, or an act that
+   * fails, still has its `ax:` key deleted with the record (listed only after a success, those keys leaked).
+   */
+  async function takeListed(it, aid, ourBasis) {
+    const ok = await deps.ledger.take(it.source, it.id, it.rev, aid)
+    if (ok) await deps.store.addAx(it.source, it.id, `${actionHash(it.source, it.id, it.rev, aid)}:${String(ourBasis).slice(0, 8)}`).catch(() => {})
+    return ok
   }
 
   /** A fresh verdict's actions, through every gate. Returns `{ did, would, refused }` for the log. */
@@ -122,7 +131,7 @@ function createActor(deps) {
     for (const a of picksOf(verdict, offer, special)) {
       const r = await check(
         { action: a, offered, verdict, special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn(), first, firstAt, time: it.time, baseline: deps.baselineOf(it.source), id: it.id, rev: it.rev, ourBasis },
-        { current: async () => current(it.source, it.id), take: (aid) => deps.ledger.take(it.source, it.id, it.rev, aid) }
+        { current: async () => current(it.source, it.id), take: (aid) => takeListed(it, aid, ourBasis) }
       )
       if (r.run) passing.push(a)
       else if (r.note) {
