@@ -340,6 +340,17 @@ function createStore(app, project, opts = {}) {
     await Promise.all([app.delete(`${base}${minute}`), app.delete(`${base}${minute + 1}`)]).catch(() => {})
   }
 
+  /**
+   * Whether this project judged the item before: a verdict it wrote (its `firstBy`) or a sight of this rev (a cache
+   * take). For the first-run rule after a restart; a read error throws (the caller leaves the item out).
+   */
+  async function judgedIn(source, id, rev, project) {
+    const rec = recordOf(await app.get(itemKey(source, id)), source, id)
+    if (rec && rec.firstBy && rec.firstBy[project] && Object.keys(rec.firstBy[project]).length) return true
+    const n = await app.get(sightKey(source, id, rev, project))
+    return typeof n === 'number' && n > 0
+  }
+
   // ---- first-run baseline ----
 
   /** When the source's first snapshot reached this project's Secretary: the stored time, else `now` stored now. */
@@ -585,7 +596,7 @@ function createStore(app, project, opts = {}) {
     if (typeof fn === 'function') liveItems = fn
   }
 
-  return { setLive, sight, getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
+  return { setLive, sight, judgedIn, getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

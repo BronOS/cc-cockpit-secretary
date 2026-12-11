@@ -399,3 +399,26 @@ test('a start prunes nothing still in its feeds: a 31-day-old record of a shown 
   assert.ok(appStorage.map.has(itemKey('mail', 'a')))
   assert.ok(appStorage.map.has('ax:abc123'))
 })
+
+test('first run "new" after a restart: an item judged because it changed keeps its placement, from the cache', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const src = fakeSource('mail', [item('old', 'r1', clock.now() - 60 * MIN)])
+  const w = makeWindow({ clock, appStorage, server, sources: [src], model: { firstRun: 'new' } })
+  await w.collect()
+  await clock.advance(5000)
+  src.items[0] = item('old', 'r2', clock.now() - 60 * MIN)
+  w.set.emit('mail', 'sync', { items: src.items, state: 'ok' })
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.equal(server.chats.length, 1)
+  assert.deepEqual(w.labels('mail', 'old'), ['sec:today'])
+  // The restart: a new window of the same project; r2 is all it sees, and its time is before the baseline.
+  const src2 = fakeSource('mail', [item('old', 'r2', clock.now() - 60 * MIN)])
+  const w2 = makeWindow({ clock, appStorage, server, sources: [src2], model: { firstRun: 'new' } })
+  await w2.collect()
+  for (let i = 0; i < 4; i++) await clock.advance(2000)
+  assert.deepEqual(w2.labels('mail', 'old'), ['sec:today'])
+  assert.equal(server.chats.length, 1, 'from the cache')
+})
+

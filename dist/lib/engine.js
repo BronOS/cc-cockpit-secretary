@@ -86,6 +86,8 @@ function createEngine(deps) {
   const sourceState = new Map()
   /** source -> b: time (loaded once per source) */
   const baselines = new Map()
+  /** Items this project judged or took a verdict for (this window, or found in the store at first sight). */
+  const judgedHere = new Set()
   /** key -> the first rev this window saw for the item (a later rev is a change: judged whatever its time) */
   const firstSeen = new Map()
   const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
@@ -145,6 +147,9 @@ function createEngine(deps) {
   function eligibleOf(it, b) {
     const mode = deps.firstRun()
     if (mode === 'all') return true
+    // Judged in this project before (this window, or a verdict or a cache take stored for it): it stays judged after a
+    // restart, when its change since the first sight is no longer in memory, or after an unread item was read.
+    if (judgedHere.has(keyOf(it.source, it.id))) return true
     if (b === null || b === undefined) return false
     if (it.time > b) return true
     const first = firstSeen.get(keyOf(it.source, it.id))
@@ -246,12 +251,33 @@ function createEngine(deps) {
       baselines.set(pluginId, b)
     }
     const fresh = new Map()
+    const firstSight = []
     if (view) {
       const hasContent = view.features.has('content')
       for (const it of view.items) {
         const key = keyOf(pluginId, it.id)
-        if (!firstSeen.has(key)) firstSeen.set(key, it.rev)
+        if (!firstSeen.has(key)) {
+          firstSeen.set(key, it.rev)
+          firstSight.push(key)
+        }
         fresh.set(key, { source: pluginId, id: it.id, rev: it.rev, time: it.time, read: it.read, item: it, hasContent, kind: view.desc.kind, label: view.desc.label })
+      }
+    }
+    // Items first seen by this window that its first-run rule would leave out: judged in this project before?
+    // One look per item per window life (the stored record's verdict for this project, or a sight of this rev).
+    if (firstSight.length && deps.firstRun() !== 'all') {
+      const b0 = baselines.has(pluginId) ? baselines.get(pluginId) : null
+      const look = firstSight.filter((k) => !eligibleOf(fresh.get(k), b0))
+      for (let i = 0; i < look.length; i += 20) {
+        await Promise.all(
+          look.slice(i, i + 20).map(async (k) => {
+            const it = fresh.get(k)
+            try {
+              if (deps.store.judgedIn && (await deps.store.judgedIn(it.source, it.id, it.rev, projectTag))) judgedHere.add(k)
+            } catch {}
+          })
+        )
+        if (disposed) return
       }
     }
     const gone = []
@@ -263,6 +289,7 @@ function createEngine(deps) {
       results.delete(key)
       failed.delete(key)
       firstSeen.delete(key)
+      judgedHere.delete(key)
       inputs.delete(key)
       rejudges.delete(key)
       gone.push(key)
@@ -492,6 +519,7 @@ function createEngine(deps) {
     // and the row must keep the pick (its Wrong? "Should not mark read" undoes it). The person's verdict is kept as is.
     if (v.by !== 'person' && Array.isArray(v.actions) && v.actions.some((a) => !mayOffer(a))) v = { ...v, actions: v.actions.filter(mayOffer) }
     results.set(key, v)
+    judgedHere.add(key)
     const q = queue.get(key)
     if (q && q.rev === v.rev) queue.delete(key)
     const rj = rejudges.get(key)
