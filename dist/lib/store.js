@@ -20,7 +20,13 @@
 // Pruning (at start and every 200 writes of this window): claims older than 10 minutes; items not seen for 30 days,
 // then the oldest past 5,000; senders and keys older than 30 days, then the oldest past 2,000 each.
 
-const { h, isObj, own, realClock, why } = require('./util')
+const { dayOf, h, isObj, own, realClock, why } = require('./util')
+
+/** Whole days from yyyymmdd `a` to yyyymmdd `b`. */
+function daysBetween(a, b) {
+  const t = (s) => Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)))
+  return Math.round((t(b) - t(a)) / 86400000)
+}
 
 const KEEP = Object.freeze({ items: 5000, senders: 2000, keys: 2000, verdicts: 5, revs: 5, versions: 20, log: 200, jira: 3, keyItems: 10 })
 const DAY = 86400000
@@ -76,9 +82,12 @@ function recordOf(raw, source, id) {
     read: own(raw, 'read') === true,
     jira: Array.isArray(own(raw, 'jira')) ? own(raw, 'jira').filter((k) => typeof k === 'string').slice(0, KEEP.jira) : [],
     ax: Array.isArray(own(raw, 'ax')) ? own(raw, 'ax').filter((k) => typeof k === 'string').slice(0, 20) : [],
+    readAt: readAtOf(own(raw, 'readAt')),
     seen: num(own(raw, 'seen')),
   }
 }
+
+const readAtOf = (r) => (isObj(r) && typeof own(r, 'rev') === 'string' && typeof own(r, 'at') === 'number' ? { rev: r.rev, at: r.at } : null)
 
 /** `app`: ctx.appStorage; `project`: ctx.storage (or null); `opts`: `clock`, `log`. */
 function createStore(app, project, opts = {}) {
@@ -106,7 +115,10 @@ function createStore(app, project, opts = {}) {
 
   /**
    * Write `v` for (source, id). `still()`, when given, is asked right before the write: false skips it (the item
-   * moved on meanwhile). `extra`: `{ read, jira }` to keep on the record. Returns the record written, or null.
+   * moved on meanwhile). `extra`: `{ read, jira }` to keep on the record. Returns `{ record, first }` (`first`: the rev
+   * had no verdict before this write, the one fact the news gate needs: comparing times fails when two verdicts share
+   * a millisecond), or null when skipped. A model verdict never replaces the person's for the same rev: Wrong? holds
+   * for its rev whatever the instructions say later.
    */
   async function putVerdict(source, id, v, still, extra = {}) {
     const key = itemKey(source, id)
@@ -115,6 +127,8 @@ function createStore(app, project, opts = {}) {
     if (still && !still()) return null
     const clean = verdictOf(v)
     if (!clean) return null
+    if (clean.by === 'model' && rec.verdicts.some((x) => x.rev === clean.rev && x.by === 'person')) return null
+    const first = rec.firstAt[clean.rev] === undefined
     const others = rec.verdicts.filter((x) => !(x.rev === clean.rev && x.basis === clean.basis))
     const verdicts = [clean, ...others].slice(0, KEEP.verdicts).map((x, i) => (i === 0 ? x : stripText(x)))
     const firstAt = { ...rec.firstAt }
@@ -129,11 +143,28 @@ function createStore(app, project, opts = {}) {
       read: extra.read === undefined ? rec.read : extra.read === true,
       jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
       ax: rec.ax,
+      // The read flip is history for the next verdict of another rev; that verdict's write ends it.
+      ...(rec.readAt && rec.readAt.rev === clean.rev ? { readAt: rec.readAt } : {}),
       seen: now,
     }
     await app.set(key, out)
     counted()
-    return recordOf(out, source, id)
+    return { record: recordOf(out, source, id), first }
+  }
+
+  /** The item went from unread to read at `rev` after a verdict judged it unread (history's "handled"). */
+  async function noteRead(source, id, rev) {
+    const rec = await getItem(source, id)
+    if (!rec || rec.read !== false || rec.readAt || !rec.verdicts.some((v) => v.rev === rev)) return
+    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, readAt: { rev, at: clock.now() } })
+  }
+
+  /** Note an action taken on the item (`entry`: the ledger's hash and the deciding basis), at most 20 kept. */
+  async function addAx(source, id, entry) {
+    const rec = await getItem(source, id)
+    if (!rec) return
+    const ax = [entry, ...rec.ax.filter((x) => x !== entry)].slice(0, 20)
+    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, ax })
   }
 
   /** Mark (rev, basis) as given up on (answers never validated): other windows skip it until a new rev or basis. */
@@ -174,6 +205,18 @@ function createStore(app, project, opts = {}) {
     } catch (e) {
       log.warn(`store: jira key: ${why(e)}`)
     }
+  }
+
+  /** The items seen naming a Jira key (history), newest first. */
+  async function jiraItems(jkey) {
+    const raw = await app.get(jiraKey(jkey))
+    return isObj(raw) && Array.isArray(raw.items) ? raw.items.filter((x) => isObj(x) && typeof x.source === 'string' && typeof x.id === 'string') : []
+  }
+
+  /** A sender's counts per group (history). */
+  async function senderCounts(address) {
+    const raw = await app.get(senderKey(address))
+    return isObj(raw) && isObj(raw.counts) ? raw.counts : {}
   }
 
   // ---- claims (bronos.fm's) ----
@@ -302,7 +345,15 @@ function createStore(app, project, opts = {}) {
         const now = clock.now()
         const minute = Math.floor(now / CLAIM_MS)
         const groups = { i: [], s: [], k: [] }
+        const today = Number(dayOf(now))
         for (const k of keys) {
+          // Ledger days: `d:<yyyymmdd>:…` 3 days, `u:<yyyymmdd>:…` 14 days (compared as dates, not numbers).
+          if (k.startsWith('d:') || k.startsWith('u:')) {
+            const d = k.slice(2, 10)
+            const keepDays = k.startsWith('d:') ? 3 : 14
+            if (!/^\d{8}$/.test(d) || daysBetween(d, String(today)) > keepDays) await app.delete(k).catch(() => {})
+            continue
+          }
           if (k.startsWith('cl:')) {
             const m = Number(k.slice(k.lastIndexOf(':') + 1))
             if (!Number.isFinite(m) || minute - m > CLAIM_STALE_MIN) await app.delete(k).catch(() => {})
@@ -310,16 +361,21 @@ function createStore(app, project, opts = {}) {
           else if (k.startsWith('s:')) groups.s.push(k)
           else if (k.startsWith('k:')) groups.k.push(k)
         }
+        // An item record goes with its action ledger keys (`ax:`), which only it lists.
+        const drop = async (k, v) => {
+          await app.delete(k).catch(() => {})
+          if (k.startsWith('i:') && isObj(v) && Array.isArray(v.ax)) for (const e of v.ax) if (typeof e === 'string') await app.delete(`ax:${e.split(':')[0]}`).catch(() => {})
+        }
         const sweep = async (list, cap, ageOf) => {
           const dated = []
           for (const k of list) {
             const v = await app.get(k).catch(() => undefined)
             const at = ageOf(v)
-            if (now - at > LIFETIME) await app.delete(k).catch(() => {})
-            else dated.push([k, at])
+            if (now - at > LIFETIME) await drop(k, v)
+            else dated.push([k, at, v])
           }
           dated.sort((a, b) => b[1] - a[1])
-          for (const [k] of dated.slice(cap)) await app.delete(k).catch(() => {})
+          for (const [k, , v] of dated.slice(cap)) await drop(k, v)
         }
         await sweep(groups.i, KEEP.items, (v) => (isObj(v) ? num(v.seen) : 0))
         await sweep(groups.s, KEEP.senders, (v) => (isObj(v) ? num(v.at) : 0))
@@ -333,7 +389,7 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
+  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

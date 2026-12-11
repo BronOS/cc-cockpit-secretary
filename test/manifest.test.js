@@ -10,7 +10,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf
 
 test('the manifest: id, services, the cli, the app-scope page, the skill', T, () => {
   assert.equal(manifest.id, 'bronos.secretary')
-  assert.deepEqual(manifest.services, { uses: { 'inbox-feed': 2 }, collects: ['inbox-feed'], provides: { 'inbox-annotate': 1 } })
+  assert.deepEqual(manifest.services, { uses: { 'inbox-feed': 2 }, collects: ['inbox-feed'], provides: { 'inbox-annotate': 1, 'inbox-placement': 1 } })
   const cli = manifest.contributes.cli[0]
   assert.equal(cli.name, 'secretary')
   assert.equal(cli.stdin, true)

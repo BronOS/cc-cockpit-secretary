@@ -21,9 +21,13 @@ const HELP = `ccc secretary: the local model that reads your Inbox items and sor
   instructions revert <n> [--global|--project] save version n again
   why <source:id>                         the verdict for one item: group, why, what it would do, the basis
   log [n]                                 the last n decisions (default 20, at most 200)
+  policy [--json]                         what Secretary may do: Trial mode, each source's switches, the daily limits
+                                          (read only: change it in Settings › Secretary)
   help                                    this text
 
-Trial mode is on: Secretary sorts and summarises but runs no action; each row says what it would have done.
+With Trial mode on (the default) Secretary sorts and summarises but runs no action; each row says what it would
+have done. With it off, Secretary marks read and files what your instructions ask, on the sources you allow, for new
+items only, within a daily limit; Inbox's Undo takes it back.
 Use the secretary-instructions skill before editing the instructions.
 `
 
@@ -43,7 +47,7 @@ const time = (ms) => {
 
 /**
  * `deps`: `status()`, `instructions` (`{ get(level), set(level, text) → { ok, errors, version, groups }, versions(level),
- * revert(level, n) }`), `explain(source, id)`, `readLog()`, `isRunTab(tabId)`.
+ * revert(level, n) }`), `explain(source, id)`, `readLog()`, `policy()`, `isRunTab(tabId)`.
  */
 async function run(argv, call, deps) {
   const [cmd = 'status', ...rest] = argv
@@ -61,6 +65,11 @@ async function run(argv, call, deps) {
     const e = deps.explain(ref.slice(0, i), ref.slice(i + 1))
     if (!e) return err('no such item in this window\'s feeds')
     return out(whyText(e))
+  }
+  if (cmd === 'policy') {
+    const p = await deps.policy()
+    if (rest.includes('--json')) return out(JSON.stringify(p, null, 2))
+    return out(policyText(p))
   }
   if (cmd === 'log') {
     const n = rest[0] === undefined ? 20 : Number(rest[0])
@@ -106,12 +115,14 @@ function statusText(s) {
   const lines = []
   lines.push(`Model: ${s.provider.label} (${s.provider.provider}), ${s.engine.model.state}${s.engine.model.reason ? `: ${s.engine.model.reason}` : ''}`)
   if (s.provider.sendsTo) lines.push(`Your items are sent to ${s.provider.sendsTo}.`)
-  lines.push('Trial mode: on (nothing is acted on)')
+  lines.push(`Acting: ${s.chip}`)
+  if (!s.policyOk) lines.push('The settings of what Secretary may do cannot be read: nothing is acted on until they are saved again.')
+  else lines.push(s.trial ? 'Trial mode: on (nothing is acted on)' : 'Trial mode: off (allowed actions run; ccc secretary policy)')
   lines.push(`First run reads: ${s.firstRun}`)
   if (!s.engine.collected) lines.push('Waiting for Inbox: nothing is read until Inbox asks for the annotations.')
   if (s.engine.instructions) lines.push(`Instructions: ${s.engine.instructions.ok ? `groups ${s.engine.instructions.groups.join(', ')}` : 'cannot be read: nothing is judged'}`)
   lines.push(`Items: ${s.engine.items} in the feeds, ${s.engine.judged} judged, ${s.engine.pending} not judged yet, ${s.engine.failed} gave no usable answer; queue ${s.engine.queue}`)
-  lines.push(`Today: ${s.engine.today.placed} placed, ${s.engine.today.would} with something it would do${s.engine.medianMs !== null ? `; ${(s.engine.medianMs / 1000).toFixed(1)} s per item` : ''}`)
+  lines.push(`Today: ${s.engine.today.placed} placed, ${s.engine.today.did} acted on, ${s.engine.today.would} with something it would do${s.engine.medianMs !== null ? `; ${(s.engine.medianMs / 1000).toFixed(1)} s per item` : ''}`)
   const c = s.engine.counters
   lines.push(`Since start: ${c.requests} requests, ${c.cacheHits} from the cache, ${c.invalid} unusable answers, ${c.timeouts} timeouts`)
   if (s.engine.lastError) lines.push(`Last error: ${s.engine.lastError.category}${s.engine.lastError.code !== null ? ` ${s.engine.lastError.code}` : ''}`)
@@ -124,17 +135,31 @@ function whyText(e) {
   const v = e.verdict
   if (v) {
     const filed = e.special && v.group === e.special
-    lines.push(`Group: ${v.group}${filed ? ` (would file; shown in ${v.keep})` : ''}`, `Score: ${v.score}`, `Summary: ${v.summary}`, `Why: ${v.why}`)
+    const isFiled = filed && (e.done || []).includes('file')
+    lines.push(`Group: ${v.group}${filed ? (isFiled ? ' (filed)' : ` (not filed; shown in ${v.keep})`) : ''}`, `Score: ${v.score}`, `Summary: ${v.summary}`, `Why: ${v.why}`)
     if (v.due) lines.push(`Due: ${v.due}`)
-    lines.push(`Would do: ${[...(filed ? ['file'] : []), ...v.actions].join(', ') || 'nothing'}`)
+    lines.push(`Asks for: ${[...(filed ? ['file'] : []), ...v.actions].join(', ') || 'nothing'}`)
     lines.push(`Judged by: ${v.by}${v.fallback ? ' from the title and preview (the full item could not be read)' : ''}, ${time(v.at)}`)
   }
   lines.push(`Offered: ${e.offer.map((a) => a.id).join(', ') || 'nothing'}`)
-  lines.push('Gates: Trial mode is on in this version, so nothing runs.')
+  lines.push(`Done for this version: ${(e.done || []).join(', ') || 'nothing'}`)
+  const pol = e.policy === 'trial' ? 'Trial mode is on, nothing runs' : e.policy === 'on' ? 'Trial mode is off' : 'the settings cannot be read, nothing runs'
+  lines.push(`Gates: ${pol}${e.notes && e.notes.length ? `; the row says: ${e.notes.join('; ')}` : ''}.`)
   lines.push(`Basis: ${e.basis || 'none (the instructions cannot be read)'}`)
   return lines.join('\n')
 }
 
-const logLine = (e) => `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (${e.keep})` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
+const logLine = (e) =>
+  `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (${e.keep})` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
 
-module.exports = { run, HELP, statusText, whyText, levelOf }
+function policyText(p) {
+  const lines = []
+  if (!p.ok) lines.push('The settings cannot be read: nothing is acted on until they are saved again in Settings › Secretary.')
+  lines.push(`Trial mode: ${p.trial ? 'on (nothing is acted on)' : 'off'}`)
+  if (!p.sources.length) lines.push('Sources: none in this window yet.')
+  for (const s of p.sources) lines.push(`${oneLine(s.label, 40)} (${s.pluginId}): act on its items ${s.act ? 'on' : 'off'}, start Autopilot sessions ${s.sessions ? 'on' : 'off'}`)
+  lines.push(`Daily safety limits: ${p.dailyItems} automatic actions and 20 Autopilot sessions; when one is reached, automatic actions pause for the day.`)
+  return lines.join('\n')
+}
+
+module.exports = { run, HELP, statusText, whyText, policyText, levelOf }

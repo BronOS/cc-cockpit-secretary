@@ -5,7 +5,7 @@
     <title>Secretary settings</title>
     <!-- Secretary's one settings page (contributes.settings.page, app scope): the model (Claude or any
       OpenAI-compatible server) and its Test, the API key (Set / Not set; the key is never sent back to this page),
-      First run reads, Trial mode (on and locked in this version), the instructions for all projects and for this
+      First run reads, what Secretary may do (Trial mode, each source, the daily limits), the instructions for all projects and for this
       window's project with Save and Revert, and today's counters. The page CSP allows script from this plugin's own
       files only, so the logic lives in index.js. Every value from the backend is set as text, never as HTML.
       The component stylesheet comes with the SDK (`ccc guide style`): .cc-settings-group, .cc-settings-card,
@@ -63,13 +63,27 @@
             </label>
           </div>
           <div class="line">
-            <label class="line"><input type="checkbox" checked disabled /> Trial mode: Secretary shows what it would do and does nothing (always on in this version)</label>
-          </div>
-          <div class="line">
             <button id="save">Save</button>
             <button id="test">Test</button>
             <span id="testResult" class="note"></span>
           </div>
+        </div>
+      </section>
+
+      <section class="cc-settings-group">
+        <h2>What Secretary may do</h2>
+        <div class="cc-settings-card">
+          <div class="cc-error-line" id="policyError"></div>
+          <div class="line">
+            <label class="line"><input type="checkbox" id="trial" /> Trial mode: Secretary shows what it would do and does nothing</label>
+          </div>
+          <div class="note">With Trial mode off, Secretary marks read and files what your instructions ask, for items that arrive after the switch, on the sources allowed below. Inbox's Undo takes an action back.</div>
+          <div id="sources"></div>
+          <div class="note">Daily safety limits: 100 automatic actions and 20 Autopilot sessions; when one is reached, automatic actions pause for the day.</div>
+          <h3>Recent decisions</h3>
+          <ul id="recent" class="list"></ul>
+          <h3>Recently done</h3>
+          <ul id="done" class="list"></ul>
         </div>
       </section>
 

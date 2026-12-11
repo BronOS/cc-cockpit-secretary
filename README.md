@@ -1,13 +1,29 @@
 # Secretary for cc-cockpit
 
 `bronos.secretary`: a model reads each item of your Inbox (mail, chat, Jira: any plugin that offers an `inbox-feed`
-v2) and sorts it by **your own instructions**, written in plain words: which group, a one-line summary, why, and what it
-would do. It provides `inbox-annotate` v1, which Inbox collects: each row gets the summary as its line and labels such as
-`sec:now`, `sec:pending`, `sec:would-file`, `sec:would-markRead`. Add Inbox rules on those labels (`labels has sec:now →
-Now`, …) to place rows in your groups.
+v2) and sorts it by **your own instructions**, written in plain words: which group, a one-line summary, why, and what to
+do. It provides `inbox-placement` v1: Inbox shows the groups of your instructions and places each row there, with the
+summary, the reason, notes, **Wrong?** and **Undo**. It also provides `inbox-annotate` v1 (labels such as `sec:now`,
+`sec:pending`) for Inbox rules.
 
-**Trial mode** is on in this version and cannot be turned off: Secretary runs no action. Each row says what it would have
-done, and `ccc secretary log` lists every decision.
+## What Secretary may do
+
+Settings › Secretary, "What Secretary may do":
+
+- **Trial mode** (on at first): nothing is acted on; each row says what would have been done ("would mark read",
+  "would file").
+- With Trial mode off, Secretary **marks read** and **files** what your instructions ask, on each source whose **Act on
+  its items** is on. Only news: an item's first verdict, for items that arrived after the source was first seen here
+  and judged after the switch. A re-judge (after an instructions edit) only re-places. Nothing in the first group gets a
+  source action. Filing moves the row to the filed group; the source's own state stays as it is.
+- Every action is checked again just before it runs (same version of the item, still offered), runs once across all
+  windows, and has **Undo** in Inbox for 14 days (Undo of a filing puts the row back where it belongs and remembers
+  that as your correction).
+- Daily safety limits: 100 automatic actions and 20 Autopilot sessions; when one is reached, automatic actions pause for
+  the day, with one notice.
+- If those settings cannot be read, nothing is acted on.
+
+`ccc secretary policy` prints them (read only), `ccc secretary log` lists every decision.
 
 ## The model
 
@@ -44,8 +60,9 @@ Edit them on the page or with `ccc secretary instructions`; the `secretary-instr
 ```
 status [--json]                          the model, the queue, today's counts (no item text)
 instructions get|set -|versions|revert   [--global|--project]
-why <source:id>                          how one item was judged
+why <source:id>                          how one item was judged, what ran, what the gates say
 log [n]                                  the last decisions
+policy [--json]                          what Secretary may do (read only)
 ```
 
 ## Development

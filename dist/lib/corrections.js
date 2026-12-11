@@ -1,0 +1,63 @@
+'use strict'
+// The person's corrections. Wrong? on a row and the Undo of a filing write a `by: 'person'` verdict for that rev:
+// it holds for the rev whatever basis comes later (a new rev is judged by the model again, with the correction as a
+// history line). Wrong? also undoes what the person says should not have happened (a mark read, the filing), and
+// hands the case to `cases.add` (Saved corrections; a no-op until that part is built). The note and the Improve
+// switch are kept for that part; the note never reaches the prompt as history.
+
+const { realClock, why } = require('./util')
+
+const PERSON_WHY = 'corrected by you'
+
+/** `deps`: `store`, `engine`, `actor`, `ledger`, `cases` (`{ add(c) }`), `clock`, `log`. */
+function createCorrections(deps) {
+  const clock = deps.clock || realClock
+  const log = deps.log || { warn() {} }
+  const cases = deps.cases || { add: async () => {} }
+
+  /** Write and show the person's verdict for the entry's rev: `group`, and `keep` when it is the special group. */
+  async function person(entry, group) {
+    const e = deps.engine.effective()
+    const old = entry.verdict || {}
+    const special = e ? e.special : null
+    const keep = group === special ? (old.keep && old.keep !== special ? old.keep : e.groups.find((g) => g.id !== special).id) : group
+    const v = { rev: entry.it.rev, basis: 'person', at: clock.now(), group, keep, score: old.score || 0, summary: old.summary || '', why: PERSON_WHY, due: old.due || '', actions: [], by: 'person' }
+    await deps.store.putVerdict(entry.it.source, entry.it.id, v)
+    deps.engine.showPerson(entry.it.source, entry.it.id, v)
+    return v
+  }
+
+  /** Undo of a filing: back to `keep`, recorded as the person's verdict. */
+  const toKeep = (entry) => person(entry, (entry.verdict && entry.verdict.keep) || entry.verdict.group)
+
+  /**
+   * Wrong?: `data` already checked by the provider: `{ group, actions: wrongChoices ids, note, improve }`. The group
+   * is the person's; "file" asks for the special group; "not:<action>" undoes that action for this rev when it ran.
+   */
+  async function wrong(entry, data) {
+    const e = deps.engine.effective()
+    let group = data.group
+    if (data.actions.includes('file') && e.special) group = e.special
+    const rejects = data.actions.filter((a) => a.startsWith('not:')).map((a) => a.slice(4))
+    if (group !== e.special && entry.verdict && entry.verdict.group === e.special) rejects.push('file')
+    if (rejects.length) {
+      const r = await deps.actor.undo(entry, async () => {}, rejects)
+      if (!r.ok && r.message && !/Nothing to undo/.test(r.message)) log.warn('wrong: an undo did not complete')
+    }
+    const v = await person(entry, group)
+    // "Should be filed" files it now: the person's own filing, with its undo record (no gate: the person asked).
+    if (group === e.special && !deps.ledger.live(entry.it.source, entry.it.id, entry.it.rev, 'file')) {
+      await deps.ledger.record({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, action: 'file', group: e.special, why: PERSON_WHY, title: entry.it.item.title, basis: 'person' })
+    }
+    try {
+      await cases.add({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, expected: { group, not: rejects }, note: data.note, improve: data.improve, verdict: entry.verdict })
+    } catch (err) {
+      log.warn(`cases: ${why(err)}`)
+    }
+    return v
+  }
+
+  return { person, toKeep, wrong }
+}
+
+module.exports = { createCorrections, PERSON_WHY }

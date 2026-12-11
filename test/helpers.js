@@ -195,6 +195,9 @@ function fakeSource(pluginId, items = [], opts = {}) {
     features: opts.features || ['content'],
     state: 'ok',
     contentCalls: [],
+    acts: [],
+    actResult: null, // a function (id, action) -> answer, to script refusals
+    onChange: null, // set by makeWindow: emits the source's `item` event
     content:
       opts.content ||
       ((id) => {
@@ -203,6 +206,21 @@ function fakeSource(pluginId, items = [], opts = {}) {
       }),
   }
   src.handle = {
+    // The source's act: markRead / markUnread flip `read` and the offered action (as Gmail, Chat and Jira do,
+    // with the rev unchanged), then the source tells its change as an `item` event.
+    act: async (id, action) => {
+      src.acts.push({ id, action })
+      if (src.acts.length > 200) throw new Error('fake source: act call cap reached (a loop?)')
+      if (src.actResult) return src.actResult(id, action)
+      const it = src.items.find((x) => x.id === id)
+      if (!it || !(it.actions || []).some((a) => a.id === action)) return { ok: false, message: 'not offered' }
+      if (action === 'markRead' || action === 'markUnread') {
+        it.read = action === 'markRead'
+        it.actions = (it.actions || []).map((a) => (a.id === action ? (action === 'markRead' ? { id: 'markUnread', label: 'Mark unread' } : { id: 'markRead', label: 'Mark read' }) : a))
+      }
+      if (src.onChange) src.onChange({ ...it })
+      return { ok: true }
+    },
     describe: async () => ({ label: pluginId, kind: 'mail' }),
     features: async () => [...src.features],
     snapshot: async () => ({ items: src.items.map((i) => ({ ...i })), state: src.state }),
@@ -265,6 +283,8 @@ function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir 
     exec,
     lines: [],
     emitted: [],
+    placed: [],
+    notices: [],
     provided: {},
     commands: {},
     pages: [],
@@ -287,9 +307,14 @@ function fakeCtx({ appStorage, storage, set, exec, secrets, dataDir, projectDir 
       ctx.provided[name] = impl
     },
     emit(name, event, data) {
+      if (name === 'inbox-placement') return void ctx.placed.push({ event, data: structuredClone(data) })
       if (name !== 'inbox-annotate') throw new Error(`emit on ${name}`)
       ctx.emitted.push({ event, data: structuredClone(data) })
     },
+  }
+  ctx.notify = async (text) => {
+    ctx.notices.push(text)
+    return { clicked: false }
   }
   ctx.cli = {
     register(name, h) {
@@ -328,6 +353,7 @@ function makeWindow(opts = {}) {
   const server = opts.server || fakeServer()
   const claude = opts.claude || fakeClaude()
   const set = fakeFeedSet(opts.sources || [])
+  for (const s of opts.sources || []) s.onChange = (it) => set.emit(s.pluginId, 'item', it)
   const appStorage = opts.appStorage || fakeAppStorage()
   if (!appStorage.map.has('model') || opts.model) appStorage.map.set('model', { ...OTHER, ...(opts.model || {}) })
   if (opts.instructions) appStorage.map.set('ins', { text: opts.instructions, at: 0, v: 1 })
@@ -351,6 +377,17 @@ function makeWindow(opts = {}) {
       return list[list.length - 1]
     },
     labels: (source, id) => (w.last(source, id) || { labels: [] }).labels,
+    /** The last placement sent for (source, id), from a `placement` event or a `sync`. */
+    placement(source, id) {
+      let p
+      for (const e of ctx.placed) {
+        if (e.event === 'placement' && e.data.source === source && e.data.id === id) p = e.data
+        if (e.event === 'sync') p = e.data.placements.find((x) => x.source === source && x.id === id) || p
+      }
+      return p
+    },
+    lastSync: () => [...ctx.placed].reverse().find((e) => e.event === 'sync'),
+    placement$: (name) => ctx.placed.filter((e) => e.event === name).map((e) => e.data),
     run: (argv, call = {}) => ctx.commands.secretary(argv, { stdin: '', cwd: '/', ...call }),
     /** Call snapshot() (as Inbox does) and let the work run. */
     async collect() {
@@ -374,6 +411,13 @@ function cleanup() {
   for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true })
 }
 
-const item = (id, rev, time, extra = {}) => ({ id, rev, time, title: `Title ${id}`, preview: `Preview of ${id}`, read: false, ...extra })
+const item = (id, rev, time, extra = {}) => ({ id, rev, time, title: `Title ${id}`, preview: `Preview of ${id}`, read: false, actions: [{ id: 'open', label: 'Open' }, { id: 'markRead', label: 'Mark read' }], ...extra })
 
-module.exports = { until, turns, fakeClock, fakeAppStorage, fakeServer, fakeClaude, fakeSource, fakeFeedSet, fakeCtx, makeWindow, cleanup, item, chatAnswer, verdict, tempDir, OTHER }
+/** Act live: Trial off, every source on (the stored policy), and the source first seen 10 minutes ago. */
+function goLive(appStorage, clock, sources = ['mail'], projectDir = '/projects/demo') {
+  const { h } = require('../dist/lib/util')
+  appStorage.map.set('policy', { v: 1, trial: false, trialOffAt: clock.now() - 20 * 60000, sources: {} })
+  for (const s of sources) appStorage.map.set(`b:${h(projectDir, s)}`, { at: clock.now() - 10 * 60000 })
+}
+
+module.exports = { goLive, until, turns, fakeClock, fakeAppStorage, fakeServer, fakeClaude, fakeSource, fakeFeedSet, fakeCtx, makeWindow, cleanup, item, chatAnswer, verdict, tempDir, OTHER }

@@ -52,7 +52,8 @@
     const lines = [
       `Model: ${d.label}, ${s.model.state}${s.model.reason ? `: ${s.model.reason}` : ''}`,
       `Items placed today: ${s.today.placed}`,
-      `Would have acted on today: ${s.today.would}`,
+      `Acted on today: ${s.today.did || 0}`,
+      `Would have acted on today (Trial mode or not allowed): ${s.today.would}`,
       `Time per item (median of the last 50): ${s.medianMs === null ? 'none yet' : `${(s.medianMs / 1000).toFixed(1)} s`}`,
       `Not judged yet: ${s.pending}; no usable answer: ${s.failed}; queue: ${s.queue}`,
     ]
@@ -91,6 +92,62 @@
     sel.disabled = $('revert').disabled = vs.length === 0
   }
 
+  const li = (list, text) => {
+    const el = document.createElement('li')
+    el.textContent = text
+    list.appendChild(el)
+  }
+
+  // Redrawn from every state: each switch saves at once, so nothing typed here can be lost.
+  function renderPolicy() {
+    const p = state.policy
+    $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
+    $('trial').checked = p.trial
+    const box = $('sources')
+    box.textContent = ''
+    if (!p.sources.length) {
+      const d = document.createElement('div')
+      d.className = 'note'
+      d.textContent = 'No sources in this window yet.'
+      box.appendChild(d)
+    }
+    for (const s of p.sources) {
+      const row = document.createElement('div')
+      row.className = 'line'
+      const name = document.createElement('b')
+      name.textContent = s.label
+      row.appendChild(name)
+      const act = document.createElement('label')
+      act.className = 'line'
+      const cb = document.createElement('input')
+      cb.type = 'checkbox'
+      cb.checked = s.act
+      cb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { act: cb.checked } } } }))
+      act.append(cb, ' Act on its items')
+      const ses = document.createElement('label')
+      ses.className = 'line'
+      const sb = document.createElement('input')
+      sb.type = 'checkbox'
+      sb.checked = s.sessions
+      sb.disabled = true
+      ses.title = 'Autopilot sessions are not started in this version.'
+      ses.append(sb, ' Start Autopilot sessions')
+      row.append(act, ses)
+      box.appendChild(row)
+    }
+    const recent = $('recent')
+    recent.textContent = ''
+    if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
+    for (const r of state.recent) {
+      const what = [...r.would.map((a) => `would ${a}`), ...r.refused].join(', ')
+      li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → ${r.group}: ${what}`)
+    }
+    const done = $('done')
+    done.textContent = ''
+    if (!state.done.length) li(done, 'Nothing done yet.')
+    for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.action}${r.undone ? ' (undone)' : ''}`)
+  }
+
   function config() {
     return { provider: radio('provider'), claudeModel: $('claudeModel').value, claudeEffort: $('claudeEffort').value, url: $('url').value.trim(), model: $('model').value.trim(), firstRun: $('firstRun').value }
   }
@@ -104,6 +161,7 @@
       if (first || m.op === 'saved') renderModel()
       if (first) renderIns()
       renderStatus()
+      renderPolicy()
     }
     if (m.op === 'test' && m.test) {
       const t = m.test
@@ -142,6 +200,7 @@
       renderIns()
     })
   }
+  $('trial').addEventListener('change', () => send({ op: 'savePolicy', patch: { trial: $('trial').checked } }))
   $('save').addEventListener('click', () => send({ op: 'saveModel', config: config() }))
   $('test').addEventListener('click', () => {
     $('test').disabled = true
