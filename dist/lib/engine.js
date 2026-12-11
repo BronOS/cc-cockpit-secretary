@@ -35,8 +35,9 @@
 //   the basis (that would re-ask the model for every unread item at each flip): `fits` asks it instead, so a flip
 //   re-places every item at once (`rebasis`), on to Rest and off back to the cached model verdicts. Never stored or
 //   logged; its rev gets a sight, so a model verdict made later for the same rev (the switch off, or unread again at the
-//   same rev) only places. The one exception: a model verdict of the rev in the special group (filed) keeps its place.
-//   A new rev that is unread is judged by the model.
+//   same rev) only places. The one exception: a model verdict of the rev in the special group (filed) keeps its group,
+//   so a filing still runs where allowed, but is shown in Rest until filed (its `keep` on screen; `display`). A new
+//   rev that is unread is judged by the model.
 // - Trial mode is always on in this slice: nothing is acted on; the picks show as would-do labels and in the log.
 // Logs carry counts and fixed words only, never item text, a title or an answer.
 
@@ -208,9 +209,25 @@ function createEngine(deps) {
 
   // ---- emitting ----
 
+  /**
+   * The verdict as shown: a filing verdict of a read item under the read rule waits in Rest, not in the model's keep
+   * group (Trial mode never files, so its would-file rows sat in Now). Only the shown copy: the held verdict, the cache
+   * and the actor keep the model's. Told by the read state and the switch, so every window shows it alike.
+   */
+  const display = (it, v) => (v && ruled(it) && exempt(v, it) && v.keep !== rest ? { ...v, keep: rest } : v)
+
+  /** Show the held filing verdict again when the read rule's say on its keep group may have changed (read, a flip). */
+  function reshow(key) {
+    const it = items.get(key)
+    const r = results.get(key)
+    const s = shown.get(key)
+    if (it && r && s && s.state === 'judged' && r.rev === it.rev && s.rev === it.rev && r.by === 'model' && eff && eff.special && r.group === eff.special) show(key, 'judged', r)
+  }
+
   function show(key, state, v) {
     const it = items.get(key)
     if (!it) return
+    v = display(it, v)
     const prev = shown.get(key)
     shown.set(key, { rev: it.rev, state, verdict: v || null })
     if (state !== 'stale') clearStale(key)
@@ -403,6 +420,7 @@ function createEngine(deps) {
       if (needsWork(key, it)) enqueue(it, !!before && before.rev !== it.rev && wasWorking(key))
       else queue.delete(key)
       judgeReadAgain(key, !!before && before.rev === it.rev && before.read === false && it.read === true)
+      reshow(key)
     }
     wake()
   }
@@ -1062,6 +1080,7 @@ function createEngine(deps) {
       if (moved) failed.clear()
       // A new basis re-judges everything; a flip of the read rule (or a new Rest group) only re-places: read items go to
       // Rest by a cache look, and items the rule placed get their model verdict back (from the cache, else the model).
+      for (const key of items.keys()) reshow(key)
       for (const [key, it] of items) {
         if (needsWork(key, it)) {
           const q = queue.get(key)
@@ -1099,7 +1118,7 @@ function createEngine(deps) {
       const it = items.get(key)
       if (!it) return null
       const s = shown.get(key)
-      return { item: it.item, rev: it.rev, eligible: it.eligible, state: s ? s.state : 'not judged (first run)', verdict: results.get(key) || null, offer: offerOf(it.item, eff), basis: basisCore, queued: queue.has(key), failed: failed.has(key), special: eff ? eff.special : null }
+      return { item: it.item, rev: it.rev, eligible: it.eligible, state: s ? s.state : 'not judged (first run)', verdict: display(it, results.get(key) || null), offer: offerOf(it.item, eff), basis: basisCore, queued: queue.has(key), failed: failed.has(key), special: eff ? eff.special : null }
     },
     status() {
       const sorted = [...msList].sort((a, b) => a - b)
