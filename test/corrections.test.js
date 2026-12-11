@@ -163,3 +163,31 @@ test('a case saved after Secretary marked the item read freezes the item as the 
     assert.ok(!s.item.actions.some((a) => a.id === 'markUnread'))
   }
 })
+
+/** A window whose second chat waits for `release()`: the first judges r1, the second is the re-judge after a Save. */
+async function held(groups) {
+  let open
+  const gate = new Promise((r) => (open = r))
+  const x = await win({ group: groups[0], keep: groups[0], actions: [] })
+  x.server.chat = async (body, n) => {
+    if (n >= 1) await gate
+    return chatAnswer(verdict({ group: groups[Math.min(n, groups.length - 1)], keep: 'fyi', actions: [] }))
+  }
+  const save = async () => {
+    const text = (await x.w.run(['instructions', 'get', '--global'])).stdout + '\n# Notes\nmore ' + Math.random() + '\n'
+    assert.equal((await x.w.run(['instructions', 'set', '-'], { stdin: text })).code, 0)
+  }
+  return { x, save, release: () => open() }
+}
+
+test('an answer that comes back after a Save is dropped; the item is judged again under the new instructions', T, async () => {
+  const { x, save, release } = await held(['fyi', 'now', 'today', 'today'])
+  await save()
+  await until(async () => (await x.clock.advance(500), x.server.chats.length === 2), 'the re-judge asked')
+  await save()
+  release()
+  await until(async () => (await x.clock.advance(500), x.server.chats.length >= 3 && x.w.placement('mail', 'a').group === 'today'), 'judged under the second Save')
+  for (let i = 0; i < 4; i++) await x.clock.advance(1000)
+  assert.equal(x.w.placement('mail', 'a').group, 'today', 'the answer under the first Save never shows')
+})
+

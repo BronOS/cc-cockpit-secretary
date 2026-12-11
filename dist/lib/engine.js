@@ -714,6 +714,13 @@ function createEngine(deps) {
         counters.dropped++
         return
       }
+      if (basisOf(kind) !== basis) {
+        // A Save or a model change while the model answered: the answer is under instructions no longer in force.
+        // The entry stays (rebasis re-armed it) and is judged again under the new basis; applying this one would show
+        // it until the item changed, and as the rev's first verdict it could act by the replaced instructions.
+        counters.dropped++
+        return
+      }
       // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
       inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups, item: it.item })
       const a = checked.answer
@@ -721,9 +728,10 @@ function createEngine(deps) {
       counters.verdicts++
       msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
+      // Still worth writing, deciding and showing: the same rev and the same basis.
       const still = () => {
         const now = items.get(key)
-        return !!now && now.rev === q.rev
+        return !!now && now.rev === q.rev && basisOf(kind) === basis
       }
       let put = null
       try {
@@ -751,7 +759,8 @@ function createEngine(deps) {
       for (const k of jiraKeysOf(it.item).slice(0, 3)) void deps.store.noteJira(k, q.source, q.id)
     } finally {
       working.delete(key)
-      await deps.store.release(q.source, q.id, q.rev, basisCore).catch(() => {})
+      // The basis the claim was taken under (a re-judge's carries its tag, and a Save may have moved basisCore since).
+      await deps.store.release(q.source, q.id, q.rev, claimBasis).catch(() => {})
     }
   }
 
