@@ -555,3 +555,23 @@ test('a server removed while its key is being read gets no send, the first attem
   assert.equal(r.ok, false)
   assert.equal(net.b.calls.length, 0, 'B was removed while its key was read: nothing sent there')
 })
+
+test('a key cleared while the send waits on the liveness check is not sent, on the first send and the schema retry', T, async () => {
+  const stored = { v: 2, connectionId: 'conn-1', servers: [A], firstRun: 'new' }
+  // First send: the Clear finishes during the liveness check of the send (the second read of the stored list).
+  let store = { 'serverKey:sa': kv('sk-a', 'http://127.0.0.1:8000') }
+  let reads = 0
+  const one = list([A], { secrets: { get: async (k) => store[k] }, fresh: async () => (++reads >= 2 && delete store['serverKey:sa'], stored), changed: () => {} })
+  assert.equal((await one.m.judge(req)).server, 'sa')
+  assert.deepEqual(one.net.a.calls.map((c) => c.init.headers.authorization), [undefined])
+  // The schema retry: the Clear finishes during the retry's liveness check, after the first send went out with the key.
+  store = { 'serverKey:sa': kv('sk-a', 'http://127.0.0.1:8000') }
+  let sent = false
+  const two = list([A], { secrets: { get: async (k) => store[k] }, fresh: async () => (sent && delete store['serverKey:sa'], stored), changed: () => {} })
+  two.net.a.chat = (b) => {
+    sent = true
+    return b.response_format ? { status: 400, json: {} } : chatAnswer(verdict())
+  }
+  assert.equal((await two.m.judge(req)).server, 'sa')
+  assert.deepEqual(two.net.a.calls.map((c) => c.init.headers.authorization), ['Bearer sk-a', undefined])
+})

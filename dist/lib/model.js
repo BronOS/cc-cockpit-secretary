@@ -530,19 +530,18 @@ function createConnection(c, deps) {
     const base = baseUrl(c.url)
     if (!base) return { ok: false, kind: 'refused', reason: 'the URL is not an http(s) address' }
     if (!c.model) return { ok: false, kind: 'refused', reason: 'no model name set' }
-    let hd = await headers(true, base)
-    if (hd.problem) return { ok: false, kind: 'refused', reason: hd.problem }
     const mk = h(base, c.model)
     const t0 = clock.now()
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt > 0) {
-        // The schema retry is a second send, with the key read now (one read before its key changed is never sent again).
-        hd = await headers(true, base)
-        if (hd.problem) return { ok: false, kind: 'refused', reason: hd.problem }
-      }
-      // Right before each send, after the key's read (a Keychain read can take a while): only to a server still in the
-      // list as it was. A server removed by a Save meanwhile is never sent the item.
+      // Before each send (the schema retry is a second one): the key is read, then the server checked still in the
+      // list as it was (a server removed by a Save while a slow Keychain read was out is never sent the item), then
+      // the key read again and that read sent, with nothing awaited between it and the fetch: a Clear or Set key that
+      // finished while the check was out is the one sent, never the key it replaced.
+      const first = await headers(true, base)
+      if (first.problem) return { ok: false, kind: 'refused', reason: first.problem }
       if (typeof deps.alive === 'function' && !(await deps.alive())) return { ok: false, kind: 'down', gone: true }
+      const hd = await headers(true, base)
+      if (hd.problem) return { ok: false, kind: 'refused', reason: hd.problem }
       const withSchema = !noSchema.has(mk)
       const body = {
         model: c.model,

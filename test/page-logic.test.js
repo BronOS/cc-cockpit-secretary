@@ -415,6 +415,25 @@ test('the page pairs answers with takeAnswer and the Test row by id; Clear key s
   const js = require('fs').readFileSync(require('path').join(__dirname, '..', 'settings', 'index.js'), 'utf8')
   assert.match(js, /P\.takeAnswer\(savedAsks, m\)/)
   assert.doesNotMatch(js, /savedAsks\.shift\(\)/)
-  assert.match(js, /send\(\{ op: 'clearKey', id: li\.dataset\.id, url: /)
+  assert.match(js, /send\(\{ op: 'clearKey', id: li\.dataset\.id, url: t\.url \}\)/)
   assert.match(js, /\(m\.id \|\| null\) === testing\.id/)
+})
+
+test('drawnTwin / clearTarget: the key buttons send the URL the rows were drawn from, not a later poll\'s', () => {
+  // Drawn with sa at the Mac; a poll then carries another window's VM URL for sa while the person's edits keep the rows.
+  const drawn = [{ id: 'sa', url: 'http://127.0.0.1:8000/v1' }]
+  const polled = [{ id: 'sa', url: 'http://192.168.1.10:8000/v1' }]
+  assert.deepEqual(P.clearTarget(P.drawnTwin(drawn, 'sa')), { url: 'http://127.0.0.1:8000/v1' })
+  assert.deepEqual(P.keyTarget({ id: 'sa', url: 'http://127.0.0.1:8000/v1' }, P.drawnTwin(drawn, 'sa')), { url: 'http://127.0.0.1:8000/v1' })
+  assert.notDeepEqual(P.clearTarget(P.drawnTwin(drawn, 'sa')), P.clearTarget(P.drawnTwin(polled, 'sa')))
+  // A row the drawn list does not have (new, or unknown id): nothing to act on.
+  assert.match(P.clearTarget(P.drawnTwin(drawn, 'sb')).why, /Save model first/)
+  assert.match(P.clearTarget(P.drawnTwin(drawn, undefined)).why, /Save model first/)
+  // The page: both buttons read the drawn list, which only fillModel sets (a poll that does not redraw leaves it).
+  const js = require('fs').readFileSync(require('path').join(__dirname, '..', 'settings', 'index.js'), 'utf8')
+  assert.equal([...js.matchAll(/P\.drawnTwin\(drawnServers, li\.dataset\.id\)/g)].length, 2)
+  assert.equal([...js.matchAll(/^\s+drawnServers = /gm)].length, 1, 'set in one place')
+  const fill = js.slice(js.indexOf('function fillModel('), js.indexOf('function renderServers('))
+  assert.match(fill, /drawnServers = /)
+  assert.doesNotMatch(js, /keyTarget\(fields\(li\), savedOf\(li\)\)/)
 })

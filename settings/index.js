@@ -87,6 +87,8 @@
   // A row's saved twin and its state, by the host's id (a new row has neither): never by position, so an unsaved move
   // keeps each server's key and warning on its own row.
   const savedOf = (li) => (li.dataset.id && state && state.config && Array.isArray(state.config.servers) ? state.config.servers.find((e) => e.id === li.dataset.id) : null) || null
+  // The stored list the rows were last drawn from (fillModel): what Set key and Clear key act on (logic.js drawnTwin).
+  let drawnServers = []
   const stateOf = (li) => (li.dataset.id && state && Array.isArray(state.servers) ? state.servers.find((e) => e.id === li.dataset.id) : null) || null
 
   function fields(li) {
@@ -212,6 +214,7 @@
     const openId = open ? open.dataset.id : null
     const servers = Array.isArray(c.servers) && c.servers.length ? c.servers : [{ type: 'other', url: '', model: '', claudeModel: state.choices.claudeModels[0], claudeEffort: state.choices.claudeEfforts[0] }]
     list().replaceChildren(...servers.map(buildEntry))
+    drawnServers = state.config && Array.isArray(state.config.servers) ? state.config.servers.map((e) => ({ id: e.id, url: e.url })) : []
     const es = entries()
     openOnly(es.find((li) => openId && li.dataset.id === openId) || es[0])
     $('firstRun').value = c.firstRun
@@ -792,19 +795,20 @@
     else if (b.classList.contains('set-key')) {
       const k = part(li, 'key').value
       if (!k.trim()) return
-      // The saved URL goes with the key (logic.js keyTarget); a row with no saved server to tie it to says so instead.
-      const t = P.keyTarget(fields(li), savedOf(li))
+      // The saved URL as the row was drawn goes with the key (logic.js keyTarget, drawnTwin); a row with no saved
+      // server to tie it to says so instead.
+      const t = P.keyTarget(fields(li), P.drawnTwin(drawnServers, li.dataset.id))
       if (t.why) return void sayEntry(li, t.why, true)
       part(li, 'key').value = ''
       savedAsks.push({ what: 'setKey', li, id: li.dataset.id })
       send({ op: 'setKey', id: li.dataset.id, key: k, url: t.url })
     } else if (b.classList.contains('clear-key') && li.dataset.id) {
-      // The saved URL goes with Clear too: the host refuses it when another window has since pointed this row at
-      // another server (whose new key this page never showed).
-      const saved = savedOf(li)
-      if (!saved) return void sayEntry(li, 'Save model first: a key is tied to a saved server.', true)
+      // The saved URL as drawn goes with Clear too: the host refuses it when another window has since pointed this row
+      // at another server (whose new key this page never showed).
+      const t = P.clearTarget(P.drawnTwin(drawnServers, li.dataset.id))
+      if (t.why) return void sayEntry(li, t.why, true)
       savedAsks.push({ what: 'clearKey', li, id: li.dataset.id })
-      send({ op: 'clearKey', id: li.dataset.id, url: String(saved.url || '') })
+      send({ op: 'clearKey', id: li.dataset.id, url: t.url })
     }
   })
   const edited = (e) => {

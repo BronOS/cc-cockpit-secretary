@@ -200,6 +200,22 @@
     return what === 'setKey' || what === 'clearKey' ? { what, id: m.id } : { what: 'save' }
   }
 
+  /**
+   * A row's saved server as the rows were last drawn (index.js fillModel keeps that list), by the host's id: what its
+   * Set key and Clear key act on and send the URL of. Never the latest poll's: while the person's edits keep the rows
+   * from being redrawn, a poll may carry another window's new URL for the row, and sending that one would let the host
+   * accept a Clear of the new server's key from a row still showing the old server. The URL as drawn makes the host
+   * refuse it (`changed`) instead.
+   */
+  function drawnTwin(drawn, id) {
+    return (id && Array.isArray(drawn) ? drawn.find((e) => e && e.id === id) : null) || null
+  }
+  /** Clear key's target: the drawn twin's URL (drawnTwin), or why there is none. */
+  function clearTarget(drawn) {
+    if (!drawn || !drawn.id) return { why: 'Save model first: a key is tied to a saved server.' }
+    return { url: String(drawn.url || '') }
+  }
+
   /** The line beside Save model after the page's own Save: the order Secretary tries the servers in. */
   function savedServersText(names) {
     return Array.isArray(names) && names.length > 1 ? `Saved. Secretary tries ${names.join(', then ')}.` : 'Saved.'
@@ -548,7 +564,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, takeAnswer, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, drawnTwin, clearTarget, takeAnswer, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
