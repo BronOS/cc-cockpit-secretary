@@ -42,3 +42,15 @@ test('exec is argv only: no shell anywhere', T, () => {
     assert.doesNotMatch(src, /child_process|['"]sh['"]|['"]-c['"]|bash/, f)
   }
 })
+
+test('the marketplace preview: a regular still PNG, 1280x800, at most 512 KiB', T, () => {
+  const p = path.join(root, 'preview.png')
+  assert.ok(fs.lstatSync(p).isFile(), 'a regular file, not a symlink')
+  const b = fs.readFileSync(p)
+  assert.ok(b.length <= 512 * 1024)
+  assert.deepEqual([...b.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+  assert.deepEqual([b.readUInt32BE(16), b.readUInt32BE(20)], [1280, 800])
+  const types = []
+  for (let pos = 8; pos < b.length; pos += 12 + b.readUInt32BE(pos)) types.push(b.toString('ascii', pos + 4, pos + 8))
+  assert.ok(!types.includes('acTL'), 'not animated')
+})
