@@ -15,6 +15,9 @@
     <style>
       body { margin: 0; background: var(--cc-bg); }
       [hidden] { display: none !important; }
+      /* An error box with nothing in it is not drawn: the component gives .cc-error-line padding and a red
+         background, so an empty one showed as a red bar at the top of the page and in two cards. */
+      .cc-error-line:empty { display: none; }
       #main { padding: var(--cc-space-4) var(--cc-space-4) var(--cc-space-5); }
       .line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cc-space-2); }
       .note { color: var(--cc-fg-muted); font-size: var(--cc-text-s); }
