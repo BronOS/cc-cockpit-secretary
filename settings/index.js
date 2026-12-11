@@ -48,9 +48,19 @@
   }
 
   // Where item text goes, for the provider and URL as they are on screen now (logic.js sendsToText).
+  // The key's badge ("Set for 127.0.0.1:8000") and, when the key will not be sent to the URL on screen, why (logic.js keyLine).
+  function showKey() {
+    if (!state) return
+    const k = P.keyLine({ keySet: state.keySet, keyServer: state.keyServer, selected: radio('provider'), url: $('url').value, savedUrl: state.config && state.config.url })
+    $('keyState').textContent = k.badge
+    $('keyState').className = `cc-badge ${k.tone}`
+    $('keyNote').textContent = k.note
+  }
   function showSendsTo() {
     if (!state) return
     $('sendsTo').textContent = P.sendsToText({ selected: radio('provider'), url: $('url').value })
+    // The key's note depends on the same provider and URL.
+    showKey()
   }
 
   // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
@@ -69,8 +79,6 @@
   // The key's badge, the Trial card (the mode as stored, so a refused save snaps it back; the status and Today lines,
   // logic.js heroStatus / heroToday) and where items go: every state.
   function renderStatus() {
-    $('keyState').textContent = state.keySet ? 'Set' : 'Not set'
-    $('keyState').className = `cc-badge ${state.keySet ? 'green' : 'grey'}`
     // Clear only when there is a key to clear (a disabled Clear read as broken).
     $('clearKey').hidden = !state.keySet
     showSendsTo()
@@ -134,8 +142,9 @@
     for (const v of vs) {
       const o = document.createElement('option')
       o.value = String(v.n)
-      o.textContent = `Version ${v.n}, ${P.shortTime(v.at, Date.now())}`
-      o.title = P.fullTime(v.at)
+      const t = P.versionText(v, Date.now())
+      o.textContent = t.text
+      o.title = t.title
       sel.appendChild(o)
     }
     // No saved version yet: say so, not an empty picker beside a disabled Revert (QA S6).
@@ -172,7 +181,7 @@
   // Drawn from every state, each list built again only when its data changed (rebuild above).
   function renderPolicy() {
     const p = state.policy
-    $('policyError').textContent = p.ok ? '' : 'The saved settings cannot be read: nothing is acted on. Any change here saves them again from the defaults.'
+    $('policyError').textContent = p.ok ? '' : "Secretary's settings cannot be read: nothing is acted on, and a change here is not saved. Reload the page and try again."
     rebuild('sources', p.sources, () => renderSources(p))
     $('limits').textContent = `"Act on its items" lets Secretary mark its items read when your instructions ask. Daily limits: ${p.dailyItems || 100} items acted on and 20 Autopilot sessions; at a limit, that kind of action pauses until tomorrow.`
     renderPlaybooks()

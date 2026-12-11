@@ -31,8 +31,8 @@ test('sendsToText: worked out from the URL as typed, before any Save or Test mak
   assert.equal(P.sendsToText({ selected: 'other', url: 'https://openrouter.ai/api/v1' }), 'Your items are sent to openrouter.ai.')
   assert.equal(P.sendsToText({ selected: 'other', url: 'http://10.0.0.5:8000/v1' }), 'Your items are sent to 10.0.0.5:8000.')
   assert.equal(P.sendsToText({ selected: 'other', url: 'http://127.0.0.1.evil.com/v1' }), 'Your items are sent to 127.0.0.1.evil.com.')
-  assert.match(P.sendsToText({ selected: 'other', url: 'ftp://x' }), /^Enter the server URL/)
-  assert.match(P.sendsToText({ selected: 'other', url: '' }), /^Enter the server URL/)
+  assert.equal(P.sendsToText({ selected: 'other', url: 'ftp://x' }), 'The URL is not an http(s) address.')
+  assert.equal(P.sendsToText({ selected: 'other', url: '' }), 'Enter the server URL.')
   assert.equal(P.sendsToText({ selected: undefined, url: '' }), '')
 })
 
@@ -57,6 +57,7 @@ test('sendsToHost names the host the backend\'s describe() names, for the same U
   }
   const M = require('../dist/lib/model.js')
   for (const url of urls) assert.equal(P.baseUrl(url), M.baseUrl(url), `baseUrl ${url}`)
+  for (const url of [...urls, '', '  ', 'ftp://x', 'not a url', 'http://h/v1?x=1', 'http://h/v1#f', 'https://k@h/v1']) assert.equal(P.urlProblem(url), M.urlProblem(url), `urlProblem ${url}`)
   for (const host of ['localhost', '::1', '[::1]', '127.0.0.1', '127.256.0.1', '127.1', '0:0:0:0:0:0:0:1', 'example.com']) assert.equal(P.isLoopback(host), M.isLoopback(host), `isLoopback ${host}`)
 })
 
@@ -182,4 +183,43 @@ test('the page: every id index.js reaches is in index.html; logic.js loads first
   for (const id of used) assert.ok(ids.has(id), `#${id} is in index.html`)
   assert.deepEqual([...html.matchAll(/<script src="([^"]+)"/g)].map((x) => x[1]), ['/__sdk/panel.js', 'logic.js', 'index.js'])
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
+})
+
+test('sendsToText: a URL Save would refuse says why, in the host\'s words', () => {
+  assert.equal(P.sendsToText({ selected: 'other', url: 'https://user:pw@api.example.com/v1' }), 'A URL with a user name, password, query or fragment is not saved: put the key in the API key field.')
+  assert.equal(P.sendsToText({ selected: 'other', url: 'ftp://x' }), 'The URL is not an http(s) address.')
+  assert.equal(P.sendsToText({ selected: 'other', url: '' }), 'Enter the server URL.')
+})
+
+test('keyLine: the key\'s server on its badge, and why it is not sent to the URL on screen', () => {
+  const local = 'http://127.0.0.1:8000/v1'
+  assert.deepEqual(P.keyLine({ keySet: false, keyServer: null, selected: 'other', url: local, savedUrl: local }), { badge: 'Not set', tone: 'grey', note: '' })
+  assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'http://127.0.0.1:8000', selected: 'other', url: local, savedUrl: local }), { badge: 'Set for 127.0.0.1:8000', tone: 'green', note: '' })
+  // Another server typed and not saved: Set key would tie the key to the saved one.
+  assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'http://127.0.0.1:8000', selected: 'other', url: 'https://openrouter.ai/api/v1', savedUrl: local }),
+    { badge: 'Set for 127.0.0.1:8000', tone: 'amber', note: 'This key is for 127.0.0.1:8000, so it is not sent to openrouter.ai. Save this URL, then set the key again.' })
+  assert.equal(P.keyLine({ keySet: true, keyServer: 'http://127.0.0.1:8000', selected: 'other', url: 'https://openrouter.ai/api/v1', savedUrl: 'https://openrouter.ai/api/v1' }).note,
+    'This key is for 127.0.0.1:8000, so it is not sent to openrouter.ai. Set the key again.')
+  // A key from before keys were tied to a server.
+  const old = P.keyLine({ keySet: true, keyServer: null, selected: 'other', url: local, savedUrl: local })
+  assert.equal(old.badge, 'Set')
+  assert.equal(old.tone, 'amber')
+  assert.match(old.note, /before keys were tied to a server/)
+  // Plain http to another machine: never sent.
+  assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'http://10.0.0.5:8000', selected: 'other', url: 'http://10.0.0.5:8000/v1', savedUrl: 'http://10.0.0.5:8000/v1' }),
+    { badge: 'Set for 10.0.0.5:8000', tone: 'amber', note: 'A key is never sent over plain http to another machine: use https.' })
+  // Claude selected, or a URL not yet usable: the badge only.
+  assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'http://127.0.0.1:8000', selected: 'claude', url: 'https://x.example/v1', savedUrl: local }), { badge: 'Set for 127.0.0.1:8000', tone: 'green', note: '' })
+  assert.deepEqual(P.keyLine({ keySet: true, keyServer: 'garbage', selected: 'other', url: 'nope', savedUrl: local }), { badge: 'Set', tone: 'green', note: '' })
+})
+
+test('versionText: who saved a version and why an old one is kept', () => {
+  const now = new Date(2026, 11, 10, 12, 0).getTime()
+  const at = new Date(2026, 11, 10, 9, 2).getTime()
+  assert.deepEqual(P.versionText({ n: 4, at, by: 'page' }, now), { text: 'Version 4, 09:02', title: `${P.fullTime(at)}, saved on the page` })
+  assert.deepEqual(P.versionText({ n: 5, at, by: 'cli' }, now), { text: 'Version 5, 09:02, by ccc', title: `${P.fullTime(at)}, saved by ccc` })
+  assert.equal(P.versionText({ n: 1, at, by: 'page', kept: 'page' }, now).text, 'Version 1, 09:02 (kept: the last page save)')
+  assert.equal(P.versionText({ n: 2, at, by: 'cli', kept: 'day' }, now).text, 'Version 2, 09:02, by ccc (kept: the last of its day)')
+  // An older host sends neither field.
+  assert.deepEqual(P.versionText({ n: 3, at }, now), { text: 'Version 3, 09:02', title: P.fullTime(at) })
 })

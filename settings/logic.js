@@ -62,6 +62,23 @@
   }
 
   /**
+   * Why the host would refuse this URL on Save or Test, in its own words (model.js `urlProblem`, run beside this copy in
+   * a page test), or null. A URL carrying a user name or password is refused so a key never sits in the saved config.
+   */
+  function urlProblem(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return 'enter the server URL'
+    let u
+    try {
+      u = new URL(raw.trim())
+    } catch {
+      return 'the URL is not an http(s) address'
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'the URL is not an http(s) address'
+    if (u.username || u.password || u.search || u.hash) return 'a URL with a user name, password, query or fragment is not saved: put the key in the API key field'
+    return null
+  }
+
+  /**
    * The "Where your items go" line, for the provider selected and the URL as typed, worked out on the page as the
    * person types: Claude is Anthropic; for Other the URL's host, or this computer for a loopback one. A URL the host
    * would not take says so instead. "Computer", not "Mac": the plugin runs on any platform.
@@ -69,9 +86,48 @@
   function sendsToText({ selected, url }) {
     if (selected === 'claude') return 'Your items are sent to Anthropic.'
     if (selected !== 'other') return ''
+    // A URL Save and Test would refuse says why, in the host's words: it goes nowhere.
+    const bad = urlProblem(url)
+    if (bad) return `${cap(bad)}.`
     const host = sendsToHost(url)
     if (host === undefined) return 'Enter the server URL, starting with http:// or https://, to see where your items go.'
     return host ? `Your items are sent to ${host}.` : 'Your items stay on this computer.'
+  }
+
+  /**
+   * The API key's badge and note. The host ties a key to the origin of the URL saved when it was set (`keyServer`) and
+   * sends it only there, and never over plain http to another machine (model.js `headers`); the page says so before a
+   * Test fails on it. `url` is the URL as typed, `savedUrl` the saved one (Set key ties the key to the saved URL).
+   * Returns `{ badge, tone: green|amber|grey, note }`.
+   */
+  function keyLine({ keySet, keyServer, selected, url, savedUrl }) {
+    if (!keySet) return { badge: 'Not set', tone: 'grey', note: '' }
+    let server = null
+    try {
+      server = typeof keyServer === 'string' && keyServer ? new URL(keyServer) : null
+    } catch {}
+    const badge = server ? `Set for ${server.host}` : 'Set'
+    const base = selected === 'other' ? baseUrl(url) : null
+    if (!base) return { badge, tone: 'green', note: '' }
+    const here = new URL(base)
+    const saved = baseUrl(savedUrl)
+    const then = saved && new URL(saved).origin === here.origin ? 'Set the key again' : 'Save this URL, then set the key again'
+    if (!server) return { badge, tone: 'amber', note: `This key was set before keys were tied to a server, so it is not sent. ${then}.` }
+    if (server.origin !== here.origin) return { badge, tone: 'amber', note: `This key is for ${server.host}, so it is not sent to ${here.host}. ${then}.` }
+    if (here.protocol === 'http:' && !isLoopback(here.hostname)) return { badge, tone: 'amber', note: 'A key is never sent over plain http to another machine: use https.' }
+    return { badge, tone: 'green', note: '' }
+  }
+
+  /**
+   * An instructions version in the picker: its number and time, who saved it when it was not this page ("by ccc"), and
+   * why an old one is still kept past the 20 newest (the last page save, or the last of its day). `title` has the whole
+   * date. Words as `ccc secretary instructions versions` says them.
+   */
+  function versionText(v, now) {
+    const by = v.by === 'cli' ? ', by ccc' : ''
+    const kept = v.kept === 'page' ? ' (kept: the last page save)' : v.kept === 'day' ? ' (kept: the last of its day)' : ''
+    const who = v.by === 'cli' ? 'saved by ccc' : v.by === 'page' ? 'saved on the page' : ''
+    return { text: `Version ${v.n}, ${shortTime(v.at, now)}${by}${kept}`, title: fullTime(v.at) + (who ? `, ${who}` : '') }
   }
 
   /**
@@ -261,7 +317,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

@@ -67,6 +67,10 @@
       .opt { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; cursor: pointer; }
       .cc-settings-label .cc-badge { margin-left: 2px; font-weight: 500; }
       .cc-settings-row.footer { background: color-mix(in srgb, var(--cc-fg) 2.5%, transparent); }
+      /* A version's name can be long ("Version 2, Mon 09:02, by ccc (kept: the last of its day)"): the picker shrinks
+         with the row instead of pushing Revert out of the card. */
+      .cc-settings-row.footer .cc-settings-control { min-width: 0; }
+      #versions { flex: 0 1 auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
       .results { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
       .result { min-width: 0; color: var(--cc-fg-muted); font-size: 12px; }
       .result:empty { display: none; }
@@ -110,6 +114,7 @@
       .pb { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .pb code { align-self: start; font-size: 12px; }
       .warn { color: var(--cc-status-needs-permission); }
+      #keyNote:empty { display: none; }
 
       /* ---- 5. Saved corrections: the head line, then each failing case (its title, where it came from and what it
          should be) with Open. ---- */
@@ -149,7 +154,8 @@
         .hero-switch { justify-content: space-between; padding-top: var(--cc-space-1); }
         .cc-settings-row { flex-wrap: wrap; gap: var(--cc-space-2); }
         .cc-settings-control, .cc-settings-control.wide { flex: 1 1 100%; flex-wrap: wrap; }
-        .cc-settings-row.footer .cc-settings-control { flex: 0 0 auto; }
+        .cc-settings-row.footer .cc-settings-control { flex: 1 1 100%; flex-wrap: nowrap; }
+        #versions { flex: 1 1 0; }
         .sources { --cc-settings-cols: minmax(0, 1fr); }
         .sources .grid-head { display: none; }
         .sources .cc-settings-item { row-gap: 6px; }
@@ -230,9 +236,10 @@
               <div class="cc-settings-row-text">
                 <label class="cc-settings-label" for="key">API key <span class="cc-badge grey" id="keyState">Not set</span></label>
                 <span class="cc-settings-help" id="keyHelp">Optional for a local server. Stored encrypted; never shown again.</span>
+                <span class="cc-settings-help warn" id="keyNote" role="status"></span>
               </div>
               <div class="cc-settings-control wide">
-                <input type="password" id="key" placeholder="Paste a key to set or replace it" autocomplete="off" aria-describedby="keyHelp" />
+                <input type="password" id="key" placeholder="Paste a key to set or replace it" autocomplete="off" aria-describedby="keyHelp keyNote" />
                 <button type="button" id="setKey">Set key</button>
                 <button type="button" id="clearKey" class="cc-danger">Clear</button>
               </div>
