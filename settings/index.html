@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Secretary settings</title>
+    <!-- Secretary's one settings page (contributes.settings.page, app scope), under the app's own forms (the Playbooks
+      folder, then the Every project values). Laid out as the secretary.html mock-up Oleg approved (run 008): the Trial
+      mode card with the status, then Model, Instructions, What Secretary may do, Playbooks, Saved corrections and Recent
+      decisions, each the app's settings group (a small title over a card of rows). The page CSP allows script from this
+      plugin's own files only, so the logic lives in index.js and its pure parts in logic.js. Every value from the
+      backend is set as text, never as HTML. Components from the SDK's stylesheet (`ccc guide style`); the rules below
+      only lay them out, colours from theme tokens only. -->
+    <script src="/__sdk/panel.js"></script>
+    <script src="logic.js" defer></script>
+    <script src="index.js" defer></script>
+    <style>
+      html, body { background: var(--cc-bg); }
+      body { margin: 0; }
+      [hidden] { display: none !important; }
+      /* An error box with nothing in it is not drawn: the component gives .cc-error-line padding and a red
+         background, so an empty one showed as a red bar at the top of the page and in two cards. */
+      .cc-error-line:empty { display: none; }
+      code { padding: 0 3px; border-radius: var(--cc-radius-s); background: color-mix(in srgb, var(--cc-fg) 7%, transparent); font-family: var(--cc-font-mono, monospace); font-size: 0.92em; }
+      .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
+      .page { box-sizing: border-box; max-width: 760px; padding: var(--cc-space-4) var(--cc-space-4) var(--cc-space-6); container-type: inline-size; }
+      #error { margin-bottom: var(--cc-space-4); }
+
+      .result.err { color: var(--cc-status-ended); }
+
+      /* ---- 1. The Trial mode card: the page's one prominent block. Its left edge says the mode: amber while Trial
+         mode is on (Secretary only says what it would do), green when it acts. Drawn from the stored mode, so a
+         refused save snaps it back. ---- */
+      .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--cc-space-2) var(--cc-space-5); margin-bottom: var(--cc-space-6); padding: var(--cc-space-4) var(--cc-space-5) var(--cc-space-4) calc(var(--cc-space-5) - 3px); border: 1px solid var(--cc-border); border-left: 4px solid var(--mode); border-radius: var(--cc-radius-l); background: linear-gradient(90deg, color-mix(in srgb, var(--mode) 9%, var(--cc-surface-1)), var(--cc-surface-1) 55%); --mode: var(--cc-project-yellow); }
+      .hero.live { --mode: var(--cc-project-green); }
+      .hero h2 { margin: 0; color: var(--cc-fg); font-size: var(--cc-text-l); font-weight: 650; letter-spacing: -0.005em; }
+      .hero-main p { margin: 6px 0 0; }
+      .hero-status { display: flex; gap: var(--cc-space-2); align-items: baseline; color: var(--cc-fg); overflow-wrap: anywhere; }
+      .hero-today { color: var(--cc-fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .state-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; translate: 0 -1px; background: var(--cc-status-idle); }
+      .state-dot.ok { background: var(--cc-status-waiting); }
+      .state-dot.down { background: var(--cc-status-ended); }
+      .hero-switch { display: flex; gap: var(--cc-space-3); align-items: center; align-self: start; }
+      .hero-switch label { color: var(--cc-fg); font-size: var(--cc-text-l); font-weight: 600; cursor: pointer; }
+      .hero-help { grid-column: 1 / -1; max-width: 66ch; margin: 2px 0 0; color: var(--cc-fg-muted); font-size: 12px; line-height: 1.5; }
+      .hero > .cc-error-line { grid-column: 1 / -1; }
+
+      /* ---- The switch: a checkbox with role=switch, as Inbox's own settings page has it (Chromium has no native
+         switch; the component sheet draws none). Tokens only. ---- */
+      input[type='checkbox'][role='switch'] { position: relative; flex: none; width: 30px; height: 18px; margin: 0; border: 1px solid var(--cc-border-strong); border-radius: 9px; background: var(--cc-surface-3); cursor: pointer; appearance: none; transition: background-color 120ms, border-color 120ms; }
+      input[type='checkbox'][role='switch']::before { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--cc-fg-muted); content: ''; transition: translate 120ms, background-color 120ms; }
+      input[type='checkbox'][role='switch']:checked { border-color: transparent; background: var(--cc-accent); }
+      input[type='checkbox'][role='switch']:checked::before { translate: 12px 0; background: var(--cc-accent-fg); }
+      input[type='checkbox'][role='switch']:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 2px; }
+      .hero input[role='switch'] { width: 40px; height: 24px; border-radius: 12px; }
+      .hero input[role='switch']::before { width: 18px; height: 18px; }
+      .hero input[role='switch']:checked { background: var(--cc-project-yellow); }
+      .hero input[role='switch']:checked::before { translate: 16px 0; }
+      @media (prefers-reduced-motion: reduce) { input[role='switch'], input[role='switch']::before { transition: none; } }
+      @media (forced-colors: active) { input[type='checkbox'][role='switch'] { border-color: CanvasText; appearance: auto; } }
+
+      /* ---- Cards of settings rows: footers, results, errors inside a card ---- */
+      .cc-settings-card code { white-space: nowrap; }
+      .cc-settings-control.wide { flex: 0 1 26rem; min-width: 0; }
+      .cc-settings-control.wide input { flex: 1; width: 100%; min-width: 0; }
+      #url, #model { font-family: var(--cc-font-mono, monospace); font-size: 12px; }
+      .cc-settings-control.radios { gap: var(--cc-space-4); }
+      .opt { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; cursor: pointer; }
+      .cc-settings-label .cc-badge { margin-left: 2px; font-weight: 500; }
+      .cc-settings-row.footer { background: color-mix(in srgb, var(--cc-fg) 2.5%, transparent); }
+      /* A version's name can be long ("Version 2, Mon 09:02, by ccc (kept: the last of its day)"): the picker shrinks
+         with the row instead of pushing Revert out of the card. */
+      .cc-settings-row.footer .cc-settings-control { min-width: 0; }
+      #versions { flex: 0 1 auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+      .results { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+      .result { min-width: 0; color: var(--cc-fg-muted); font-size: 12px; }
+      .result:empty { display: none; }
+      .cc-error-line.in-card { margin: var(--cc-space-3) var(--cc-space-4) 0; }
+      .cc-error-line.in-card + * { border-top: 0; }
+      .card-foot { margin: 0; padding: 10px var(--cc-space-4); color: var(--cc-fg-muted); font-size: 12px; line-height: 1.5; }
+      .empty { padding: var(--cc-space-3) var(--cc-space-4); color: var(--cc-fg-muted); font-size: 12px; }
+
+      /* ---- A two-way control (the instructions' scope, a playbook's mode): native radios drawn as segments. ---- */
+      .seg { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--cc-border-strong); border-radius: var(--cc-radius-m); }
+      .seg label { position: relative; display: inline-flex; align-items: center; height: 24px; padding: 0 10px; color: var(--cc-fg-muted); font-size: 12px; white-space: nowrap; cursor: pointer; }
+      .seg label + label { border-left: 1px solid var(--cc-border-strong); }
+      .seg input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+      /* The pick is marked by weight and fill, not colour alone, and a border in forced colours. */
+      .seg label:has(input:checked) { background: var(--cc-accent-soft); color: var(--cc-fg); font-weight: 600; }
+      .seg label:has(input:focus-visible) { outline: 2px solid var(--cc-focus); outline-offset: -2px; }
+      .seg label:has(input:disabled) { opacity: 0.5; cursor: default; }
+      @media (forced-colors: active) { .seg label:has(input:checked) { outline: 2px solid Highlight; outline-offset: -2px; } }
+
+      /* ---- 2. Instructions ---- */
+      .cc-settings-card-head { flex-wrap: wrap; align-items: center; }
+      .scope-help { color: var(--cc-fg-muted); font-size: 12px; }
+      .ins-body { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3) var(--cc-space-4); }
+      .ins-body textarea { display: block; box-sizing: border-box; width: 100%; min-height: 18rem; resize: vertical; font-family: var(--cc-font-mono, monospace); font-size: 12px; line-height: 1.55; }
+      .ins-body .result { margin: 0; }
+      .errors { margin: 0; padding-left: calc(var(--cc-space-3) + 1em); }
+      .theirs { flex: 1 1 100%; max-height: 10em; margin: 0; overflow: auto; padding: 6px var(--cc-space-2); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-s, 4px); background: var(--cc-bg); color: var(--cc-fg-muted); font: 12px/1.5 var(--cc-font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .theirs:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 1px; }
+      .stale { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: center; padding: 6px var(--cc-space-3); border-radius: var(--cc-radius-m); background: color-mix(in srgb, var(--cc-status-needs-permission) 12%, transparent); color: var(--cc-fg); font-size: 12px; }
+
+      /* ---- 3. What Secretary may do: a grid whose switches line up in columns (.cc-settings-grid); the column
+         heads only when wide, each switch named for its source ("Act on Jira items") either way. ---- */
+      .sources { --cc-settings-cols: minmax(0, 1fr) 11rem 11rem; }
+      .sources .grid-head { min-height: 0; padding-block: 8px; color: var(--cc-fg-subtle); font-size: var(--cc-text-s); }
+      .sources .grid-head span:not(:first-child), .sources .cell { justify-self: center; }
+      .src { font-weight: 500; overflow-wrap: anywhere; }
+      .cell { display: inline-flex; gap: var(--cc-space-2); align-items: center; cursor: pointer; }
+      .cell .cell-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .notice-row { display: flex; flex-direction: column; gap: 4px; padding: 10px var(--cc-space-4); background: color-mix(in srgb, var(--cc-project-yellow) 8%, transparent); color: var(--cc-fg); font-size: 12px; }
+
+      /* ---- 4. Playbooks: the name and why it never runs, then its mode in a column of its own. ---- */
+      .playbooks { --cc-settings-cols: minmax(0, 1fr) auto; }
+      .pb { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .pb code { align-self: start; font-size: 12px; }
+      .warn { color: var(--cc-status-needs-permission); }
+      #keyNote:empty { display: none; }
+
+      /* ---- 5. Saved corrections: the head line, then each failing case (its title, where it came from and what it
+         should be) with Open. ---- */
+      .cc-settings-grid:empty { display: none; }
+      .corr-head { flex-direction: column; align-items: stretch; gap: 2px; }
+      .corrections { --cc-settings-cols: minmax(0, 1fr) auto; }
+      .two { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .two .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+      /* ---- 6. Recent decisions: time | title and reason | group | what it did or would do, one compact row each. Rows
+         are subgrids, so a row's inline padding comes out of its edge tracks: the time track carries it. ---- */
+      .log { display: grid; grid-template-columns: calc(5.5rem + var(--cc-space-4)) minmax(0, 1fr) auto auto; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+      .log > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: var(--cc-space-3); align-items: baseline; padding: 8px var(--cc-space-4); }
+      .log > li + li { border-top: 1px solid var(--cc-border); }
+      .log > li.empty { display: block; }
+      .log > li:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: -2px; }
+      .log time { color: var(--cc-fg-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .log .t { color: var(--cc-fg); font-size: var(--cc-text-m); }
+      .log .why { overflow: hidden; color: var(--cc-fg-subtle); text-overflow: ellipsis; white-space: nowrap; }
+      .tags { display: contents; }
+      .grp { justify-self: start; padding: 1px 7px; border: 1px solid var(--cc-border-strong); border-radius: 9px; color: var(--cc-fg-muted); font-size: var(--cc-text-s); white-space: nowrap; }
+      .grp:empty { visibility: hidden; }
+      .acts { display: flex; flex-direction: column; gap: 2px; }
+      .act { font-size: var(--cc-text-s); font-weight: 500; white-space: nowrap; }
+      .act.would { color: var(--cc-project-yellow); }
+      .act.auto { color: var(--cc-project-purple); }
+      .act.refused { color: var(--cc-status-ended); }
+      .act.cap { color: var(--cc-project-orange); }
+      .act.done { color: var(--cc-status-waiting); }
+      .act.undone { color: var(--cc-fg-subtle); text-decoration: line-through; }
+      .act.plain { color: var(--cc-fg-muted); }
+      .card-foot.more { padding-block: 6px; }
+
+      /* ---- Narrow (a pane, a phone's browser view): rows stack ---- */
+      @container (max-width: 560px) {
+        .hero { grid-template-columns: minmax(0, 1fr); padding-inline: var(--cc-space-4); }
+        .hero-switch { justify-content: space-between; padding-top: var(--cc-space-1); }
+        .cc-settings-row { flex-wrap: wrap; gap: var(--cc-space-2); }
+        .cc-settings-control, .cc-settings-control.wide { flex: 1 1 100%; flex-wrap: wrap; }
+        .cc-settings-row.footer .cc-settings-control { flex: 1 1 100%; flex-wrap: nowrap; }
+        #versions { flex: 1 1 0; }
+        .sources { --cc-settings-cols: minmax(0, 1fr); }
+        .sources .grid-head { display: none; }
+        .sources .cc-settings-item { row-gap: 6px; }
+        .sources .cell { justify-self: start; }
+        .cell .cell-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+        .log { grid-template-columns: calc(3rem + var(--cc-space-4)) minmax(0, 1fr); }
+        .log time { white-space: normal; }
+        .log .tags { display: flex; flex-wrap: wrap; grid-column: 2; gap: var(--cc-space-2); align-items: baseline; }
+        .grp:empty { display: none; }
+        .acts { flex-direction: row; flex-wrap: wrap; gap: var(--cc-space-2); }
+        .log > li { row-gap: 4px; }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Until the first state arrives the controls are empty (no provider picked, no choices): a Save then would send an
+      empty config, so they stay hidden behind a loading line. -->
+    <div id="loading" class="cc-empty"><span class="cc-spinner"></span><p>Loading Secretary's settings…</p></div>
+    <main class="page" id="main" hidden>
+      <!-- The poll's own failures (hello, state); every other error shows beside its control. -->
+      <div id="error" class="cc-error-line" role="alert"></div>
+
+      <section class="hero" id="hero" aria-labelledby="heroTitle">
+        <div class="hero-main">
+          <h2 id="heroTitle">Secretary</h2>
+          <p class="hero-status"><span class="state-dot" id="heroDot"></span><span id="heroStatus"></span></p>
+          <p class="hero-today" id="heroToday"></p>
+          <p class="hero-today" id="heroWaiting" hidden>Waiting for Inbox in this project: nothing is read until Inbox asks.</p>
+        </div>
+        <div class="hero-switch">
+          <label for="trial">Trial mode</label>
+          <input type="checkbox" role="switch" id="trial" aria-describedby="trialHelp" />
+        </div>
+        <p class="hero-help" id="trialHelp"></p>
+        <div class="cc-error-line" id="trialResult" role="alert"></div>
+      </section>
+
+      <section class="cc-settings-group" aria-labelledby="hModel">
+        <div class="cc-settings-head">
+          <h3 id="hModel">Model</h3>
+          <p class="cc-settings-desc">Which model reads your items.</p>
+        </div>
+        <div class="cc-settings-card">
+          <p class="card-foot" id="configNote" role="status" hidden>The saved model settings could not be read, so these fields are this window's copy. Save model stores them again.</p>
+          <div class="card-foot model-stale" id="modelStale" hidden>
+            <div class="stale" role="status">
+              <span id="modelStaleText"></span>
+              <button type="button" id="restoreModel">Put back my values</button>
+            </div>
+          </div>
+          <div class="cc-settings-row">
+            <div class="cc-settings-row-text">
+              <span class="cc-settings-label" id="lProvider">Provider</span>
+              <span class="cc-settings-help" id="helpOther">Any OpenAI-compatible server: a local one (Splash, Ollama, LM Studio, llama.cpp), OpenRouter, OpenAI, Gemini or Anthropic's API.</span>
+              <span class="cc-settings-help" id="helpClaude">Runs <code>claude -p</code> on your Claude subscription, with no tools, hooks or plugins. A few seconds an item; each item counts toward your plan's limits.</span>
+            </div>
+            <div class="cc-settings-control radios" role="radiogroup" aria-labelledby="lProvider">
+              <label class="opt"><input type="radio" name="provider" value="claude" /> Claude</label>
+              <label class="opt"><input type="radio" name="provider" value="other" /> Other</label>
+            </div>
+          </div>
+          <div class="cc-settings-list" id="claude">
+            <div class="cc-settings-row">
+              <div class="cc-settings-row-text"><label class="cc-settings-label" for="claudeModel">Model</label></div>
+              <div class="cc-settings-control"><select id="claudeModel"></select></div>
+            </div>
+            <div class="cc-settings-row">
+              <div class="cc-settings-row-text"><label class="cc-settings-label" for="claudeEffort">Effort</label></div>
+              <div class="cc-settings-control"><select id="claudeEffort"></select></div>
+            </div>
+          </div>
+          <div class="cc-settings-list" id="other">
+            <div class="cc-settings-row">
+              <div class="cc-settings-row-text">
+                <label class="cc-settings-label" for="url">URL</label>
+                <span class="cc-settings-help" id="urlHelp">With its version path, such as /v1.</span>
+              </div>
+              <div class="cc-settings-control wide"><input type="url" id="url" placeholder="http://127.0.0.1:8000/v1" aria-describedby="urlHelp" spellcheck="false" /></div>
+            </div>
+            <div class="cc-settings-row">
+              <div class="cc-settings-row-text"><label class="cc-settings-label" for="model">Model name</label></div>
+              <div class="cc-settings-control wide"><input type="text" id="model" spellcheck="false" /></div>
+            </div>
+            <div class="cc-settings-row">
+              <div class="cc-settings-row-text">
+                <label class="cc-settings-label" for="key">API key <span class="cc-badge grey" id="keyState">Not set</span></label>
+                <span class="cc-settings-help" id="keyHelp">Optional for a local server. Stored encrypted; never shown again.</span>
+                <span class="cc-settings-help warn" id="keyNote" role="status"></span>
+              </div>
+              <div class="cc-settings-control wide">
+                <input type="password" id="key" placeholder="Paste a key to set or replace it" autocomplete="off" aria-describedby="keyHelp keyNote" />
+                <button type="button" id="setKey">Set key</button>
+                <button type="button" id="clearKey" class="cc-danger">Clear</button>
+              </div>
+            </div>
+          </div>
+          <div class="cc-settings-row">
+            <div class="cc-settings-row-text">
+              <span class="cc-settings-label">Where your items go</span>
+              <span class="cc-settings-help" id="sendsTo" role="status"></span>
+            </div>
+          </div>
+          <div class="cc-settings-row">
+            <div class="cc-settings-row-text">
+              <label class="cc-settings-label" for="firstRun">First run reads</label>
+              <span class="cc-settings-help">What Secretary reads when it is switched on. Later items are always read.</span>
+            </div>
+            <div class="cc-settings-control">
+              <select id="firstRun">
+                <option value="new">Only new items</option>
+                <option value="unread3d">New items and unread ones of the last 3 days</option>
+                <option value="all">Everything in the feeds</option>
+              </select>
+            </div>
+          </div>
+          <div class="cc-settings-row footer">
+            <div class="results">
+              <span id="testResult" class="result" role="status"></span>
+              <span id="modelResult" class="result" role="status"></span>
+            </div>
+            <div class="cc-settings-control">
+              <button type="button" id="test">Test</button>
+              <button type="button" id="save">Save model</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="cc-settings-group" aria-labelledby="hIns">
+        <div class="cc-settings-head">
+          <h3 id="hIns">Instructions</h3>
+          <p class="cc-settings-desc">Plain words that tell Secretary what each group means and what it may do. The <code># Groups</code> list (<code>- Name: what belongs there</code>; one may be <code>(special)</code>: filed) becomes your Inbox's groups, as written; <code># Autopilot</code> names the playbooks.</p>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-settings-card-head">
+            <!-- Native radios drawn as a two-way control: arrow keys move between them with no script. -->
+            <div class="seg" role="radiogroup" aria-label="Which instructions">
+              <label><input type="radio" name="level" value="global" checked />All projects</label>
+              <label><input type="radio" name="level" value="project" />This project</label>
+            </div>
+            <span class="scope-help" id="scopeHelp"></span>
+          </div>
+          <div class="ins-body">
+            <div class="stale" id="insStale" role="status" hidden>
+              <span id="insStaleText"></span>
+              <button type="button" id="loadSaved">Load the saved text</button>
+              <pre class="theirs" id="insTheirs" tabindex="0" aria-label="The saved text"></pre>
+            </div>
+            <label class="visually-hidden" for="text">Instructions text</label>
+            <textarea id="text" spellcheck="false" aria-describedby="scopeHelp"></textarea>
+            <ul class="cc-error-line errors" id="insErrors" role="alert" aria-label="Why it was not saved"></ul>
+            <p class="result" id="insResult" role="status"></p>
+          </div>
+          <div class="cc-settings-row footer">
+            <div class="cc-settings-control">
+              <label class="visually-hidden" for="versions">Earlier version</label>
+              <select id="versions"></select>
+              <button type="button" id="revert">Revert</button>
+              <span class="result" id="noVersions" hidden>No saved versions yet.</span>
+            </div>
+            <button type="button" class="cc-primary" id="saveIns">Save instructions</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="cc-settings-group" aria-labelledby="hMay">
+        <div class="cc-settings-head">
+          <h3 id="hMay">What Secretary may do</h3>
+          <p class="cc-settings-desc">Secretary only does what your instructions ask, and only where you allow it here. Every plugin that feeds your Inbox has a row; install one and it appears.</p>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-error-line in-card" id="policyError"></div>
+          <div class="cc-error-line in-card" id="policyResult" role="alert"></div>
+          <ul class="cc-settings-grid sources" id="sources" aria-label="Sources"></ul>
+          <p class="card-foot" id="limits"></p>
+        </div>
+      </section>
+
+      <section class="cc-settings-group" aria-labelledby="hPb">
+        <div class="cc-settings-head">
+          <h3 id="hPb">Playbooks</h3>
+          <p class="cc-settings-desc" id="pbDesc"></p>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-error-line in-card" id="pbResult" role="alert"></div>
+          <div class="notice-row" id="pbNotice" hidden></div>
+          <ul class="cc-settings-grid playbooks" id="playbooks" aria-label="Playbooks"></ul>
+          <p class="card-foot">Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".</p>
+        </div>
+      </section>
+
+
+
+      <section class="cc-settings-group" id="corrSection" aria-labelledby="hCorr">
+        <div class="cc-settings-head">
+          <h3 id="hCorr">Saved corrections</h3>
+          <p class="cc-settings-desc">Each time you press Wrong? the item is saved here. After you or Claude change the instructions, Secretary re-checks them all once, so a fix doesn't break an earlier one; Re-check runs each three times, so a real change shows apart from a noisy answer.</p>
+          <div class="cc-settings-actions"><button type="button" id="recheck">Re-check</button></div>
+        </div>
+        <div class="cc-settings-card">
+          <div class="cc-settings-card-head corr-head">
+            <span id="corrLast"></span>
+            <span id="corrResult" class="result" role="status"></span>
+          </div>
+          <p class="card-foot" id="turns" hidden></p>
+          <ul class="cc-settings-grid corrections" id="corrWrong" aria-label="Corrections that fail"></ul>
+        </div>
+      </section>
+      <section class="cc-settings-group" aria-labelledby="hLog">
+        <div class="cc-settings-head">
+          <h3 id="hLog">Recent decisions</h3>
+          <p class="cc-settings-desc">What Secretary did, or would have done in Trial mode, newest first. Undo is on the row in your Inbox.</p>
+        </div>
+        <div class="cc-settings-card">
+          <ul class="log" id="log" aria-label="Recent decisions"></ul>
+          <div class="card-foot more" id="logMore" hidden><button type="button" class="cc-ghost" id="showMore"></button></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

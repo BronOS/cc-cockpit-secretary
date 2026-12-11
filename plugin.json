@@ -1,0 +1,81 @@
+{
+  "id": "bronos.secretary",
+  "name": "Secretary",
+  "version": "0.1.0",
+  "api": 1,
+  "main": "dist/host.js",
+  "description": "A model reads each Inbox item and sorts it by your own instructions, written in plain words: the group, a one-line summary, why, and what to do. Inbox shows its groups (inbox-placement); with Trial mode off it marks read or files what your instructions ask, where you allow it, within a daily limit, with Undo. Claude on your own subscription or any OpenAI-compatible server (a local model keeps your mail on this Mac). Needs Inbox.",
+  "author": "Oleg Bronzov",
+  "license": "MIT",
+  "contributes": {
+    "cli": [
+      {
+        "name": "secretary",
+        "summary": "Secretary: the model's state, what it may do, the instructions it sorts by, why an item was placed, the decision log, an Autopilot session's stop, the saved corrections and their re-check",
+        "usage": "secretary [status] [--json] | policy | instructions get|set -|versions|revert <n> [--global|--project] | why <source:id> | log [n] | stop <run> | eval [--runs 1|3] [--draft - [--global|--project]] | eval status | case <id> | help",
+        "stdin": true,
+        "stdinDash": true
+      }
+    ],
+    "skills": [
+      {
+        "id": "secretary-instructions",
+        "dir": "skills/secretary-instructions"
+      }
+    ],
+    "settings": {
+      "app": {
+        "type": "object",
+        "properties": {
+          "playbooksFolder": {
+            "type": "string",
+            "title": "Playbooks folder",
+            "description": "The folder with playbooks/<name>.md (and an optional base.md) that the \"# Autopilot\" list of the instructions names. ~ is your home folder; the path must be absolute or start with ~. Autopilot's own folder works as it is. Empty: no playbooks, so no sessions.",
+            "default": "~/.config/cc-cockpit-autopilot",
+            "maxLength": 1000
+          }
+        }
+      },
+      "project": {
+        "type": "object",
+        "properties": {
+          "sessionsHere": {
+            "type": "boolean",
+            "title": "Start Autopilot sessions here",
+            "description": "Secretary may open an Autopilot session (a Claude tab) in this project when a verdict picks a playbook, Trial mode is off and the source's Start Autopilot sessions switch is on. Off: no session starts in this project.",
+            "default": false
+          },
+          "maxRunning": {
+            "type": "integer",
+            "title": "Sessions running at once",
+            "description": "At most this many Autopilot tabs starting or working in this window; more items wait in a queue. A finished tab (waiting for you to read it), one waiting for a permission answer and an ended one do not count.",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 3
+          }
+        }
+      },
+      "page": {
+        "entry": "settings/index.html",
+        "scopes": [
+          "app"
+        ]
+      }
+    }
+  },
+  "services": {
+    "uses": {
+      "inbox-feed": 2,
+      "jira": 1,
+      "calendar": 1
+    },
+    "collects": [
+      "inbox-feed"
+    ],
+    "provides": {
+      "inbox-annotate": 1,
+      "inbox-placement": 1,
+      "autopilot": 1
+    }
+  }
+}
