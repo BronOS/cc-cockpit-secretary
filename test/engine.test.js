@@ -179,7 +179,7 @@ test('an answer that never validates: retried at 1, 5 and 30 minutes, then faile
   assert.deepEqual(last.labels, ['sec:pending'])
   assert.equal(last.line, 'model answer unusable')
   const rec = await w.sec.store.getItem('mail', 'a')
-  assert.equal(rec.failed.rev, 'r1')
+  assert.equal(rec.failed[0].rev, 'r1')
   assert.equal(rec.verdicts.length, 0, 'nothing cached as a verdict')
   // Another window skips it from the mark.
   const w2 = makeWindow({ clock, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 100 * MIN)])], appStorage: w.appStorage, server })
@@ -295,7 +295,7 @@ test('a refused key: items stay pending, never marked failed, and are judged onc
   assert.deepEqual(w.labels('mail', 'a'), ['sec:pending'])
   assert.equal(w.last('mail', 'a').line, undefined)
   const rec = await w.sec.store.getItem('mail', 'a')
-  assert.ok(!rec || !rec.failed)
+  assert.ok(!rec || !rec.failed.length)
   assert.equal((await w.sec.status()).engine.model.state, 'misconfigured')
   ok = true
   await clock.advance(2 * MIN)
