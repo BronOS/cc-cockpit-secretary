@@ -69,6 +69,8 @@ function createEngine(deps) {
   const shown = new Map()
   /** key -> { rev, basis } given up on */
   const failed = new Map()
+  /** key -> what the last judge of this window had: `{ rev, now, tz, history, lookups }` (for a saved correction). */
+  const inputs = new Map()
   /** key -> queue entry */
   const queue = new Map()
   /** source -> { nulls, notBefore, nextContentAt } */
@@ -247,6 +249,7 @@ function createEngine(deps) {
       results.delete(key)
       failed.delete(key)
       firstSeen.delete(key)
+      inputs.delete(key)
       gone.push(key)
     }
     clear(gone)
@@ -545,6 +548,46 @@ function createEngine(deps) {
     return null
   }
 
+  /** One model call and its check; null when it failed (the queue entry is already rescheduled). */
+  async function ask(q, userText, sent) {
+    counters.requests++
+    const res = await deps.model.judge({ system: systemOf(eff.text), user: userText, schema: schemaOf(sent) })
+    if (!res.ok) {
+      if (res.kind === 'timeout') {
+        counters.timeouts++
+        noteError('timeout')
+        holdUntil = clock.now() + HOLD_MS[Math.min(holdStreak, HOLD_MS.length - 1)]
+        holdStreak++
+        q.timeouts++
+        if (q.timeouts >= 2 && live(q)) {
+          q.timeouts = 0
+          retry(q, 'timeout')
+        } else q.notBefore = clock.now() + RETRY_MS[0]
+        return null
+      }
+      // A refused key, a payment wall or a wrong path is the setup's fault, not the item's: every item stays
+      // pending (checked again in a minute) instead of being marked failed, which no key fix would undo.
+      if (res.kind === 'down' || res.kind === 'refused' || (res.kind === 'http' && SETUP_CODES.has(res.code))) {
+        noteError(res.kind, res.code)
+        modelFailed(res.kind, res.code)
+        return null
+      }
+      noteError(res.kind, res.code)
+      counters.invalid++
+      if (live(q)) retry(q, res.kind)
+      return null
+    }
+    holdStreak = 0
+    const checked = checkAnswer(res.json, sent)
+    if (!checked.ok) {
+      counters.invalid++
+      noteError(`answer:${checked.why}`)
+      if (live(q)) retry(q, checked.why)
+      return null
+    }
+    return { answer: checked.answer, ms: res.ms }
+  }
+
   async function work(q) {
     const key = keyOf(q.source, q.id)
     if (!live(q)) return void drop(q)
@@ -592,66 +635,60 @@ function createEngine(deps) {
       const basis = basisOf(kind)
       const offer = offerOf(it.item, eff)
       const groups = eff.groups.map((g) => g.id)
-      const sent = { groups, special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
       const tags = freshTags(deps.rand)
-      const user = userOf({
-        now: clock.now(),
-        tz: zone(),
-        tags,
-        source: { label: it.label, kind: it.kind },
-        item: it.item,
-        parts,
-        pictures,
-        dropped,
-        offer,
-        history: deps.history ? await safeHistory(it, q.rec) : [],
-        lookups: [],
-        budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
-      })
-      counters.requests++
-      const res = await deps.model.judge({ system: systemOf(eff.text), user: user.text, schema: schemaOf(sent) })
-      if (!res.ok) {
-        if (res.kind === 'timeout') {
-          counters.timeouts++
-          noteError('timeout')
-          holdUntil = clock.now() + HOLD_MS[Math.min(holdStreak, HOLD_MS.length - 1)]
-          holdStreak++
-          q.timeouts++
-          if (q.timeouts >= 2 && live(q)) {
-            q.timeouts = 0
-            retry(q, 'timeout')
-          } else q.notBefore = clock.now() + RETRY_MS[0]
-          return
-        }
-        // A refused key, a payment wall or a wrong path is the setup's fault, not the item's: every item stays
-        // pending (checked again in a minute) instead of being marked failed, which no key fix would undo.
-        if (res.kind === 'down' || res.kind === 'refused' || (res.kind === 'http' && SETUP_CODES.has(res.code))) {
-          noteError(res.kind, res.code)
-          modelFailed(res.kind, res.code)
-          return
-        }
-        noteError(res.kind, res.code)
-        counters.invalid++
-        if (live(q)) retry(q, res.kind)
-        return
-      }
-      holdStreak = 0
-      const checked = checkAnswer(res.json, sent)
-      if (!checked.ok) {
-        counters.invalid++
-        noteError(`answer:${checked.why}`)
-        if (live(q)) retry(q, checked.why)
-        return
+      const judgedAt = clock.now()
+      const history = deps.history ? await safeHistory(it, q.rec) : []
+      if (!live(q)) return
+      // Lookups: the keys the item names, pre-fetched (a first-run item gets the structured fields only); the rest
+      // are offered to the model for one extra round.
+      const lk = deps.lookups || null
+      const plan = lk ? lk.plan(it, parts) : null
+      const backlog = baselines.has(it.source) && typeof baselines.get(it.source) === 'number' && it.time <= baselines.get(it.source)
+      let lookups = plan ? await lk.prefetch(it, plan, { structuredOnly: backlog }) : []
+      if (!live(q)) return
+      const render = (lks) =>
+        userOf({
+          now: judgedAt,
+          tz: zone(),
+          tags,
+          source: { label: it.label, kind: it.kind },
+          item: it.item,
+          parts,
+          pictures,
+          dropped,
+          offer,
+          history,
+          lookups: lks,
+          budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
+        })
+      let user = render(lookups)
+      const offered = plan ? lk.offerIds(plan, { text: [it.item.preview || '', ...(parts || []).map((p) => p.text)].join('\n'), now: judgedAt, cutMiddle: user.cut.middle }) : []
+      const sent = { groups, special: eff.special, keys: offered, actions: offer.map((a) => a.id), round: 1 }
+      let checked = await ask(q, user.text, sent)
+      if (!checked) return
+      let ms = checked.ms
+      if (checked.answer.lookup.length && lk) {
+        // At most one extra round; its answer stands (round 2 has no lookup field).
+        const more = await lk.asked(checked.answer.lookup, offered, it, { earlier: parts ? parts.slice(1, 1 + user.cut.middle) : [] })
+        if (!live(q)) return
+        lookups = [...lookups, ...more]
+        user = render(lookups)
+        const sent2 = { ...sent, keys: [], round: 2 }
+        checked = await ask(q, user.text, sent2)
+        if (!checked) return
+        ms += checked.ms
       }
       if (!live(q)) {
         // The rev moved on while the model answered: the answer is for an item that is no longer there.
         counters.dropped++
         return
       }
+      // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
+      inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups })
       const a = checked.answer
-      const v = { rev: q.rev, basis, at: clock.now(), group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms: res.ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      const v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
-      msList.push(res.ms)
+      msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
       const still = () => {
         const now = items.get(key)
@@ -696,6 +733,13 @@ function createEngine(deps) {
       if (!it) return null
       const s = shown.get(key)
       return { key, it, state: s && s.rev === it.rev ? s.state : null, verdict: s && s.rev === it.rev ? s.verdict : null }
+    },
+    /** What the last judge of this window had for the item's current rev, or null (judged elsewhere or before). */
+    inputsOf(source, id) {
+      const key = keyOf(source, id)
+      const it = items.get(key)
+      const i = inputs.get(key)
+      return it && i && i.rev === it.rev ? i : null
     },
     /** Every item with a row (shown). */
     keys: () => [...shown.keys()].filter((k) => items.has(k)),
