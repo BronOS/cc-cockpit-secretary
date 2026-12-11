@@ -16,6 +16,7 @@
 //   person's verdict, and marks the undo records undone.
 
 const { check, capGate, staticGates, notesOf } = require('./gates')
+const { sourceRule } = require('./policy')
 const { isPlaybookAction, AUTOPILOT, offerOf } = require('./offer')
 const { actionHash } = require('./ledger')
 const { realClock, why, withTimeout, keyOf } = require('./util')
@@ -34,6 +35,8 @@ function createActor(deps) {
   let policy = null
   /** key -> { rev, notes } from the last decision */
   const decided = new Map()
+  /** key -> the rev a cached verdict's playbook pick was tried at (once per rev in this window). */
+  const triedCached = new Map()
   let pausedDay = null
 
   const sessionsOn = () => !!(deps.sessions && deps.sessions.available)
@@ -172,14 +175,14 @@ function createActor(deps) {
       // Already done for this rev (a restart, or Trial turned back on since): nothing to say it would do.
       if (deps.ledger.live(it.source, it.id, it.rev, a.id)) continue
       const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p, sessions: sessionsOn() })
-      // A playbook pick that passes here comes from a verdict this window did not act on (the shared cache, or a
-      // restart): another window may run its session. Say so once the sessions part has looked at the claim.
+      // A playbook pick that passes here comes from a verdict this window did not decide (the shared cache, or a
+      // restart): tried once per rev through the session gates (startCached), its note shown once it has one.
       if (!s && isPlaybookAction(a.id) && deps.sessions && typeof deps.sessions.noteOf === 'function') {
         const n = deps.sessions.noteOf(it.source, it.id, it.rev)
         if (n) {
           notes.push(n)
           refused.push({ action: a.id, note: n })
-        } else deps.sessions.seen({ source: it.source, item: it.item, name: a.id.slice(AUTOPILOT.length) })
+        } else if (verdict.by === 'model') startCached(it, a.id.slice(AUTOPILOT.length))
         continue
       }
       if (!s || !s.note) continue
@@ -188,6 +191,35 @@ function createActor(deps) {
       else refused.push({ action: a.id, note: s.note })
     }
     return { did: [], would, refused, notes }
+  }
+
+  /**
+   * A playbook pick in a verdict this window got from the shared cache. The engine lets such a verdict only place
+   * (the window that judged the rev first acts), but that window's project may run no sessions (`sessionsHere` off,
+   * a limit), and a session must not be lost for it. So a window with sessions on tries it once per rev, with gate 4
+   * read from the rev's first verdict app-wide (the record's `firstAt`, after Trial off and the source's sessions
+   * switch, the item newer than this project's baseline) and only within CACHED_FRESH_MS of it (a restart hours later
+   * starts nothing old), then gate 5's rev. sessions.js runs its own gates; the claim and its app-wide start mark keep
+   * the rev to one session whichever window starts it. Not awaited: a row draw never waits on it.
+   */
+  function startCached(it, name) {
+    const k = keyOf(it.source, it.id)
+    if (triedCached.get(k) === it.rev) return
+    if (triedCached.size > 5000) triedCached.clear()
+    triedCached.set(k, it.rev)
+    void (async () => {
+      const rec = await deps.store.getItem(it.source, it.id)
+      const firstAt = rec && rec.firstAt ? rec.firstAt[it.rev] : undefined
+      const p = policy
+      if (!p || !p.ok || typeof firstAt !== 'number') return
+      const since = Math.max(p.trialOffAt || 0, sourceRule(p, it.source).sessionsAt || 0)
+      const baseline = deps.baselineOf(it.source)
+      const fresh = deps.sessions.CACHED_FRESH_MS || 0
+      if (!(firstAt > since) || typeof baseline !== 'number' || !(it.time > baseline) || clock.now() - firstAt > fresh) return
+      const now = current(it.source, it.id)
+      if (!now || now.rev !== it.rev) return
+      await deps.sessions.start({ source: it.source, item: it.item, name, cached: true })
+    })().catch((e) => log.warn(`sessions (cached): ${why(e)}`))
   }
 
   /** A row's notes: the decision's for this rev, else the preview's; plus another project's mark read. */

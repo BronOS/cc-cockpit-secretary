@@ -194,6 +194,45 @@ test('a second window judging the same rev: "running in another window" in its l
   assert.equal(b.sess.opened.length, 0)
 })
 
+test('the first window\'s project runs no sessions: the second, with sessions on, starts exactly one from the cached verdict', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'] })
+  const a = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], sessionsHere: false })
+  await a.collect()
+  assert.equal(a.sess.opened.length, 0)
+  assert.deepEqual(a.placement('chat', 'night').notes, ['sessions off in this project'])
+  const b = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], projectDir: '/projects/other' })
+  await b.collect()
+  await H.until(() => b.sess.opened.length === 1, 'the second window opens the session')
+  assert.equal(b.sess.opened[0].cwd, '/projects/other')
+  // Drawn again and looked at later: still one tab, one start counted.
+  await clock.advance(31000)
+  await b.collect()
+  assert.equal(b.sess.opened.length + a.sess.opened.length, 1)
+  assert.equal(appStorage.map.get('d:' + dayOf(clock.now()) + ':sess'), 1)
+  // The tab ends; a new window of the same project (a restart) gets the cached verdict again: no second session.
+  b.sess.set('tab-1', { status: 'ended' })
+  await b.idle()
+  await b.sec.dispose()
+  const b2 = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], projectDir: '/projects/other' })
+  await b2.collect()
+  assert.equal(b2.sess.opened.length, 0, 'one session per rev, whichever window started it')
+})
+
+test('a cached verdict judged first over 30 minutes ago starts nothing', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock, { projects: ['/projects/demo', '/projects/other'] })
+  const a = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], sessionsHere: false })
+  await a.collect()
+  await clock.advance(31 * MIN)
+  const b = sessionsWindow({ clock, appStorage, sources: [H.fakeSource('chat', [night(clock)])], projectDir: '/projects/other' })
+  await b.collect()
+  assert.equal(b.sess.opened.length, 0)
+  assert.deepEqual(await b.sessionLog(), [])
+})
+
 test('a cached verdict in Trial: the second window\'s row says would start too', T, async () => {
   const clock = H.fakeClock()
   const appStorage = H.fakeAppStorage()
