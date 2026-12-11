@@ -882,6 +882,9 @@ function createEngine(deps) {
         model: { state: modelState.state, reason: modelState.reason },
         instructions: eff ? { ok: eff.ok, groups: eff.groups.map((g) => g.id), special: eff.special } : null,
         queue: queue.size,
+        // The entries that may ask the model now (or are asking): one waiting out a 1/5/30-minute retry is not due,
+        // and work waiting only for "due" (a Re-check, the replay after a Save) must not wait for it.
+        due: [...queue.values()].filter((q) => !(q.notBefore > clock.now())).length + working.size,
         items: items.size,
         judged: [...shown.values()].filter((s) => s.state === 'judged').length,
         pending: [...shown.values()].filter((s) => s.state === 'pending' || s.state === 'stale').length,
