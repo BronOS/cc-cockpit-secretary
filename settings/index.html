@@ -25,13 +25,7 @@
       .page { box-sizing: border-box; max-width: 760px; padding: var(--cc-space-4) var(--cc-space-4) var(--cc-space-6); container-type: inline-size; }
       #error { margin-bottom: var(--cc-space-4); }
 
-      /* Sections not laid out on the settings rows yet: their content sits straight in the card. */
-      .cc-settings-card.plain { display: flex; flex-direction: column; gap: var(--cc-space-3); padding: var(--cc-space-3) var(--cc-space-4); }
-      .cc-settings-card.plain > * + * { border-top: 0; }
-      .line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cc-space-2); }
-      .note { color: var(--cc-fg-muted); font-size: 12px; }
-      .note.err, .result.err { color: var(--cc-status-ended); }
-      .note.stale { color: var(--cc-status-needs-permission); font-size: var(--cc-text-m); }
+      .result.err { color: var(--cc-status-ended); }
 
       /* ---- 1. The Trial mode card: the page's one prominent block. Its left edge says the mode: amber while Trial
          mode is on (Secretary only says what it would do), green when it acts. Drawn from the stored mode, so a
@@ -125,6 +119,30 @@
       .two { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
       .two .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+      /* ---- 6. Recent decisions: time | title and reason | group | what it did or would do, one compact row each. Rows
+         are subgrids, so a row's inline padding comes out of its edge tracks: the time track carries it. ---- */
+      .log { display: grid; grid-template-columns: calc(5.5rem + var(--cc-space-4)) minmax(0, 1fr) auto auto; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+      .log > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: var(--cc-space-3); align-items: baseline; padding: 8px var(--cc-space-4); }
+      .log > li + li { border-top: 1px solid var(--cc-border); }
+      .log > li.empty { display: block; }
+      .log > li:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: -2px; }
+      .log time { color: var(--cc-fg-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .log .t { color: var(--cc-fg); font-size: var(--cc-text-m); }
+      .log .why { overflow: hidden; color: var(--cc-fg-subtle); text-overflow: ellipsis; white-space: nowrap; }
+      .tags { display: contents; }
+      .grp { justify-self: start; padding: 1px 7px; border: 1px solid var(--cc-border-strong); border-radius: 9px; color: var(--cc-fg-muted); font-size: var(--cc-text-s); white-space: nowrap; }
+      .grp:empty { visibility: hidden; }
+      .acts { display: flex; flex-direction: column; gap: 2px; }
+      .act { font-size: var(--cc-text-s); font-weight: 500; white-space: nowrap; }
+      .act.would { color: var(--cc-project-yellow); }
+      .act.auto { color: var(--cc-project-purple); }
+      .act.refused { color: var(--cc-status-ended); }
+      .act.cap { color: var(--cc-project-orange); }
+      .act.done { color: var(--cc-status-waiting); }
+      .act.undone { color: var(--cc-fg-subtle); text-decoration: line-through; }
+      .act.plain { color: var(--cc-fg-muted); }
+      .card-foot.more { padding-block: 6px; }
+
       /* ---- Narrow (a pane, a phone's browser view): rows stack ---- */
       @container (max-width: 560px) {
         .hero { grid-template-columns: minmax(0, 1fr); padding-inline: var(--cc-space-4); }
@@ -137,6 +155,12 @@
         .sources .cc-settings-item { row-gap: 6px; }
         .sources .cell { justify-self: start; }
         .cell .cell-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+        .log { grid-template-columns: calc(3rem + var(--cc-space-4)) minmax(0, 1fr); }
+        .log time { white-space: normal; }
+        .log .tags { display: flex; flex-wrap: wrap; grid-column: 2; gap: var(--cc-space-2); align-items: baseline; }
+        .grp:empty { display: none; }
+        .acts { flex-direction: row; flex-wrap: wrap; gap: var(--cc-space-2); }
+        .log > li { row-gap: 4px; }
       }
     </style>
   </head>
@@ -324,12 +348,14 @@
           <ul class="cc-settings-grid corrections" id="corrWrong" aria-label="Corrections that fail"></ul>
         </div>
       </section>
-      <section class="cc-settings-group">
-        <h2>Recent decisions</h2>
-        <div class="cc-settings-card plain">
-          <ul id="recent" class="list"></ul>
-          <h3>Recently done</h3>
-          <ul id="done" class="list"></ul>
+      <section class="cc-settings-group" aria-labelledby="hLog">
+        <div class="cc-settings-head">
+          <h3 id="hLog">Recent decisions</h3>
+          <p class="cc-settings-desc">What Secretary did, or would have done in Trial mode, newest first. Undo is on the row in your Inbox.</p>
+        </div>
+        <div class="cc-settings-card">
+          <ul class="log" id="log" aria-label="Recent decisions"></ul>
+          <div class="card-foot more" id="logMore" hidden><button type="button" class="cc-ghost" id="showMore"></button></div>
         </div>
       </section>
     </main>

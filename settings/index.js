@@ -166,11 +166,6 @@
     return n
   }
 
-  const li = (list, text) => {
-    const el = document.createElement('li')
-    el.textContent = text
-    list.appendChild(el)
-  }
 
   // Drawn from every state, each list built again only when its data changed (rebuild above).
   function renderPolicy() {
@@ -179,7 +174,8 @@
     rebuild('sources', p.sources, () => renderSources(p))
     $('limits').textContent = `"Act on its items" lets Secretary press the item's own buttons (Mark read, Mark unread) when your instructions ask. Daily limits: ${p.dailyItems || 100} items acted on and 20 Autopilot sessions; at a limit, that kind of action pauses until tomorrow.`
     renderPlaybooks()
-    rebuild('log', [state.recent, state.done], renderLog)
+    // The day is in the key: at midnight "09:02" becomes "Yest 09:02" with no new data.
+    rebuild('log', [state.recent, state.done, P.dayOf(Date.now()), logAll], renderLog)
   }
 
   // One row per source in columns: its name, then a switch for acting on its items and one for starting sessions.
@@ -217,22 +213,43 @@
     }
   }
 
+  // Recent decisions, one list newest first (logic.js logRows): a short time with the whole date on hover, the title
+  // (cut, whole on hover) and the reason, the group as written, what it did or would do in a colour per kind. The
+  // first LOG_FIRST rows, then "Show N more" (the host sends at most 30 of each kind; it has no paging).
+  const LOG_FIRST = 12
+  let logAll = false
   function renderLog() {
-    const recent = $('recent')
-    recent.textContent = ''
-    if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
-    for (const r of state.recent) {
-      if (r.kind === 'session') {
-        li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → Autopilot session ${r.playbook}: ${r.note}`)
-        continue
+    const list = $('log')
+    list.textContent = ''
+    const rows = P.logRows(state.recent, state.done)
+    if (!rows.length) list.appendChild(el('li', 'empty', 'Nothing yet. Decisions show here as items arrive.'))
+    const now = Date.now()
+    const shown = logAll ? rows : rows.slice(0, LOG_FIRST)
+    shown.forEach((r, i) => {
+      const row = document.createElement('li')
+      if (i === LOG_FIRST) row.dataset.firstMore = ''
+      const time = el('time', '', P.shortTime(r.at, now))
+      time.dateTime = new Date(r.at).toISOString()
+      time.title = P.fullTime(r.at)
+      const two = el('span', 'two')
+      const t = el('span', 't', r.title)
+      t.title = r.title
+      two.appendChild(t)
+      if (r.why) {
+        const why = el('span', 'why', r.why)
+        why.title = r.why
+        two.appendChild(why)
       }
-      const what = [...(r.wouldLabels || r.would).map((a) => `would ${String(a).toLowerCase()}`), ...r.refused].join(', ')
-      li(recent, `${new Date(r.at).toLocaleString()} · ${r.title} → ${r.groupName || r.group}: ${what}`)
-    }
-    const done = $('done')
-    done.textContent = ''
-    if (!state.done.length) li(done, 'Nothing done yet.')
-    for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.actionLabel || r.action}${r.undone ? ' (undone)' : ''}`)
+      const acts = el('span', 'acts')
+      for (const a of r.acts) acts.appendChild(el('span', `act ${a.kind}`, a.text))
+      const tags = el('span', 'tags')
+      tags.append(el('span', 'grp', r.group), acts)
+      row.append(time, two, tags)
+      list.appendChild(row)
+    })
+    const rest = rows.length - shown.length
+    $('logMore').hidden = rest <= 0
+    $('showMore').textContent = `Show ${rest} more`
   }
 
   // A mode per playbook, into the policy through the same handler as the switches; Investigate until the person picks
@@ -442,6 +459,16 @@
     send({ op: 'clearKey' })
   })
   $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
+  // Show the rest of the log, and put the keyboard on the first row it adds (the button is gone then).
+  $('showMore').addEventListener('click', () => {
+    logAll = true
+    renderPolicy()
+    const first = $('log').querySelector('[data-first-more]')
+    if (first) {
+      first.tabIndex = -1
+      first.focus()
+    }
+  })
   $('loadSaved').addEventListener('click', () => {
     drafts[level] = null
     stale[level] = false
