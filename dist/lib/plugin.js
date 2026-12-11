@@ -260,8 +260,11 @@ function start(ctx, opts = {}) {
   const evalTag = () => require('./util').h(`${modelKey()}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
 
   let refreshedOnce = false
-  /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
-  async function refresh() {
+  /**
+   * Read the settings and both texts again; tell the engine when what a verdict rests on changed. `o.savedFrom`: the
+   * eval tag before this window's own Save (the page's, or `ccc`'s here), whose re-check this window starts.
+   */
+  async function refresh(o = {}) {
     const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     const firstRunBefore = cfg.firstRun
     try {
@@ -281,9 +284,11 @@ function start(ctx, opts = {}) {
     }
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     if (after !== before) await engine.rebasis()
-    // The saved corrections are re-checked once at each change of what a verdict rests on: this window's Save, or one
-    // another window made (a global text is every project's), or a model change. Never at the first read.
-    if (after !== before && refreshedOnce && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
+    // The saved corrections are re-checked once after a Save, in the window that saved: with Claude these are real
+    // turns, and every open project window re-checking every change spent them many times over. Other windows show
+    // their last result as stale (its tag is not today's) with Re-check beside it. Compared with the tag from before
+    // the write, so a minute's refresh that read the new text first does not swallow the Save's re-check.
+    if (o.savedFrom !== undefined && o.savedFrom !== evalTag() && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
     refreshedOnce = true
     await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
@@ -403,10 +408,11 @@ function start(ctx, opts = {}) {
       const empty = level === 'project' && !text.trim()
       const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
       if (!v.ok) return { ok: false, errors: v.errors }
+      const savedFrom = evalTag()
       const version = await store.setIns(level, empty ? '' : text, by)
       // refresh() starts the re-check of the saved corrections (lowest priority, after the live re-judge; a newer
       // Save replaces the run; never awaited: the answer is the save's).
-      await refresh()
+      await refresh({ savedFrom })
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
@@ -490,7 +496,8 @@ function start(ctx, opts = {}) {
   /** The Saved corrections card: counts, the last result and the run in progress; never a case's text. */
   async function correctionsView() {
     const s = await evalStatus()
-    const last = s.last ? { at: s.last.at, runs: s.last.runs, right: s.last.right, counted: s.last.counted, flaky: s.last.flaky.length, wrong: s.last.wrong.length } : null
+    // `stale`: the result is for another text or model than today's (a Save in another window): "changed since".
+    const last = s.last ? { at: s.last.at, runs: s.last.runs, right: s.last.right, counted: s.last.counted, flaky: s.last.flaky.length, wrong: s.last.wrong.length, stale: !!s.stale } : null
     return {
       count: s.cases,
       last,
@@ -634,8 +641,9 @@ function start(ctx, opts = {}) {
           const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
           const bad = next.provider === 'other' ? urlProblem(next.url) : null
           if (bad) return { error: bad }
+          const savedFrom = evalTag()
           await store.setModel(next)
-          await refresh()
+          await refresh({ savedFrom })
           return state()
         })
       }

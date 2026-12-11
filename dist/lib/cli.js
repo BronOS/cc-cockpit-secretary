@@ -155,6 +155,8 @@ function evalStatusText(s) {
   const lines = [`Saved corrections: ${s.cases}`]
   if (s.running) lines.push(`Running: ${s.running.draft ? 'a draft, ' : ''}${s.running.done} of ${s.running.total} replies${s.running.reason === 'save' ? ' (after a Save: waits while items are being judged)' : ''}`)
   lines.push(s.last ? `Last: ${resultLine(s.last)}` : 'Last: never re-checked')
+  // Saved elsewhere (another window's Save re-checks there only): this result is for the text or model before it.
+  if (s.last && s.stale) lines.push('The instructions or the model changed since; re-check: ccc secretary eval')
   if (s.draft) lines.push(`Last draft: ${resultLine(s.draft)}`)
   return lines.join('\n')
 }

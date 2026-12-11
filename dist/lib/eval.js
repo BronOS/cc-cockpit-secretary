@@ -188,6 +188,8 @@ function createEval(deps) {
       running: current ? { runs: current.runs, reason: current.reason, draft: !!current.effective, done: current.done, total: current.total, startedAt: current.startedAt } : null,
       last: last && typeof last === 'object' ? last : null,
       draft: draft && typeof draft === 'object' ? draft : null,
+      // The last result was run under another text or model than today's (a result from before tags: not known).
+      stale: !!(last && typeof last === 'object' && typeof last.tag === 'string' && deps.tag && last.tag !== deps.tag()),
       cases: deps.cases.count(),
     }
   }
