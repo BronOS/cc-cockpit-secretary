@@ -58,7 +58,9 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   does the session's `ccc secretary stop <run>`, which works only from its own tab.
 - **A session tab cannot change the instructions**: `instructions set` and `revert` are refused there, and so are
   `case` and `eval`. While a session tab is opening (its id is not known yet), every Claude tab is refused for that
-  moment and told to try again. This is a speed bump, not a boundary: a session tab can still run `ccc` without its
+  moment and told to try again. Each session is noted in Secretary's storage before its tab opens, and opening is
+  refused when that note cannot be saved; after a restart every Claude tab is refused until the restored session tabs
+  are matched again (at most a minute). This is a speed bump, not a boundary: a session tab can still run `ccc` without its
   tab's token, or open another Claude tab, and write from there. Every save is a version you can revert on the page.
 
 ## The model

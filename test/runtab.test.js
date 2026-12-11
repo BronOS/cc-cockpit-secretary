@@ -124,6 +124,25 @@ test('an open that gives no tab id: every Claude tab is refused and no more sess
   assert.equal(w.sess.opened.length, 1)
 })
 
+test('the run\'s mark cannot be stored before opening: no tab, the claim released', T, async () => {
+  const clock = H.fakeClock()
+  const appStorage = H.fakeAppStorage()
+  goLiveSessions(appStorage, clock)
+  const storage = H.fakeAppStorage()
+  const set = storage.set.bind(storage)
+  storage.set = async (k, v) => {
+    if (k === 'runs-opening') throw new Error('disk full')
+    return set(k, v)
+  }
+  const w = sessionsWindow({ clock, appStorage, storage, sources: [night(clock)] })
+  await w.collect()
+  assert.equal(w.sess.opened.length, 0)
+  const log = (storage.map.get('log') || appStorage.map.get('log') || []).filter((e) => e.kind === 'session')
+  assert.ok(log.some((e) => /could not be recorded before opening \(disk full\): not opened/.test(e.skip || '')), JSON.stringify(log))
+  assert.equal([...appStorage.map.keys()].filter((k) => k.startsWith('pc:') || k.startsWith('po:')).length, 0, 'the claim is released')
+  assert.equal(w.ctx.started.length, 0)
+})
+
 test('isRunTab fails closed: an unreadable or malformed record list, a memory that throws', T, async () => {
   const bad = (v) => ({ get: async () => v })
   assert.equal(await createRunTab(bad({ tabId: 'tab-1' }))('tab-1'), 'unreadable', 'not a list')

@@ -200,6 +200,8 @@ async function sessionsSetup(o = {}) {
       pid === SRC
         ? {
             content: async (id) => {
+              // A test's hook into the read (something landing while it is awaited).
+              if (typeof feed.onContent === 'function') await feed.onContent(id)
               if (feed.contentError) throw new Error(feed.contentError)
               const it = feed.items.find((x) => x.id === id)
               return it ? { rev: it.rev, parts: feed.parts[id] || [{ from: 'Ann Example', time: it.time, text: `Full text of ${id}` }] } : null
