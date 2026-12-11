@@ -14,6 +14,25 @@
   }
 
   /**
+   * The model fields against a new state (R7). `base` is the stored settings' version (state.configBase), `seen` the
+   * one the fields were filled from, `edited` whether the person changed a field since. Save sends `seen` as its base,
+   * so the host refuses a Save that would write over settings saved in another window meanwhile.
+   * - 'same': nothing stored changed.
+   * - 'redraw': changed elsewhere, untouched here: the fields show the stored values.
+   * - 'keep': changed elsewhere, edited here: the person's values stay; their Save is refused and then shows both.
+   */
+  function modelSync({ base, seen, edited }) {
+    if (base === seen) return 'same'
+    return edited ? 'keep' : 'redraw'
+  }
+  /** The note over the model fields after a Save refused for settings saved elsewhere; `restored`: the person's values are back. */
+  function modelStaleText(restored) {
+    return restored
+      ? 'Your values are back in the fields. Save model replaces the settings saved in the other window.'
+      : 'Changed in another window since this page read it, so nothing was saved. The fields show the saved settings now.'
+  }
+
+  /**
    * The line beside Test for its reply. An error reply (`{ op: 'test', error }`, the backend's catch) has no `test`:
    * it gets its own line, and the page re-enables Test for every reply (it stayed disabled and "Testing…" before).
    */
@@ -341,6 +360,11 @@
     if (!c.count) return 'None saved yet. Press Wrong? on a row in Inbox to save one.'
     const head = `${c.count} saved.`
     if (c.running) return `${head} Re-checking: ${c.running.done} of ${c.running.total}.`
+    if (c.last && c.last.stale) {
+      // The result is for other instructions or another model than today's (a Save in another window): say so, not
+      // the old numbers as if they held.
+      return `${head} Last re-check ${when(c.last.at)}: ${c.last.right} of ${c.last.counted} were right then; changed since; Re-check.`
+    }
     if (c.last) {
       const flaky = c.last.flaky ? `, ${c.last.flaky} ${c.last.flaky === 1 ? 'gives' : 'give'} a different answer from run to run` : ''
       return `${head} Last re-check ${when(c.last.at)}: ${c.last.right} of ${c.last.counted} still right${flaky}.`
@@ -359,7 +383,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

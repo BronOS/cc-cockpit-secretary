@@ -78,8 +78,26 @@
 
   // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
   // other reply refresh the status lines alone, so nothing the person is typing is overwritten.
+  // The model fields: filled from the stored settings on the first state, after the page's own Save, after a refused
+  // Save, and on a poll when nobody edited them (logic.js refillModel, modelSync). `modelSeen` is the stored version
+  // they were filled from (sent as Save's base), `modelShown` what they held then, `modelMine` the person's values a
+  // refused Save kept (shown again by Put back my values), `modelRestored` whether they are back.
+  let modelSeen = null
+  let modelShown = null
+  let modelMine = null
+  let modelRestored = false
   function renderModel() {
-    const c = state.config
+    fillModel(state.config)
+    modelSeen = state.configBase
+    modelShown = JSON.stringify(config())
+  }
+  function showModelStale() {
+    $('modelStale').hidden = !modelMine
+    if (!modelMine) return
+    $('modelStaleText').textContent = P.modelStaleText(modelRestored)
+    $('restoreModel').hidden = modelRestored
+  }
+  function fillModel(c) {
     for (const el of document.querySelectorAll('input[name="provider"]')) el.checked = el.value === c.provider
     options($('claudeModel'), state.choices.claudeModels, c.claudeModel)
     options($('claudeEffort'), state.choices.claudeEfforts, c.claudeEffort)
@@ -358,6 +376,8 @@
     if (!c) return
     $('corrLast').textContent = P.corrSummary(c, (at) => P.shortTime(at, Date.now()))
     $('recheck').disabled = !c.count || !!c.running
+    // A result from before a change elsewhere: Re-check is the thing to do, so it is the primary button then.
+    $('recheck').classList.toggle('cc-primary', !!(c.last && c.last.stale) && !c.running)
     // With Claude every replay is a turn on the person's subscription: say what a Save and a Re-check spend.
     $('turns').hidden = !c.turns || !c.count
     if (c.turns) $('turns').textContent = `With Claude, a Save of the instructions re-checks the saved corrections: ${c.turns.save} turns; Re-check: ${c.turns.recheck} turns.`
@@ -401,7 +421,8 @@
     const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
     const box = ['error', 'trialResult', 'policyResult', 'pbResult'].includes(target)
     // A Save refused because the text changed elsewhere says so in its banner, not as a bare error line.
-    if (m.error && target !== 'testResult' && !(m.op === 'savedIns' && m.changed)) say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    // A Save refused because it changed elsewhere says so in its note or banner, not as a bare error line.
+    if (m.error && target !== 'testResult' && !(m.changed && (m.op === 'savedIns' || m.op === 'saved'))) say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
     else if (!m.error && (box || target === 'modelResult')) say(target, '')
     // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
     if (m.op === 'savedPolicy' && m.error) {
@@ -411,6 +432,8 @@
     if (m.op === 'saved' && m.error) {
       ownSave = false
       modelAsk = null
+      // Refused for settings saved in another window: keep the person's values to put back, before the refill below.
+      if (m.changed && m.state) modelMine = config()
     }
     if (m.state) {
       const first = !state
@@ -419,8 +442,17 @@
         $('loading').hidden = true
         $('main').hidden = false
       }
-      if (P.refillModel({ first, op: m.op, ownSave })) renderModel()
-      if (m.op === 'saved') {
+      if (m.op === 'saved' && m.error && m.changed) {
+        modelRestored = false
+        renderModel()
+        // Beside Save too: the note sits at the top of the card, out of sight from the button at its foot.
+        say('modelResult', 'Not saved: changed in another window (see the top of Model).', true)
+      } else if (P.refillModel({ first, op: m.op, ownSave })) {
+        if (m.op === 'saved') modelMine = null
+        renderModel()
+      } else if (P.modelSync({ base: state.configBase, seen: modelSeen, edited: JSON.stringify(config()) !== modelShown }) === 'redraw') renderModel()
+      showModelStale()
+      if (m.op === 'saved' && !m.error) {
         if (modelAsk) say('modelResult', SAVED_TEXT[modelAsk])
         ownSave = false
         modelAsk = null
@@ -491,11 +523,19 @@
       renderIns()
     })
   }
+  // Put the values of a refused Save back in the fields (not saved: Save model then replaces the other window's).
+  $('restoreModel').addEventListener('click', () => {
+    if (!modelMine) return
+    fillModel(modelMine)
+    modelRestored = true
+    showModelStale()
+    $('save').focus()
+  })
   $('trial').addEventListener('change', () => policy('trialResult', { trial: $('trial').checked }))
   $('save').addEventListener('click', () => {
     ownSave = true
     modelAsk = 'save'
-    send({ op: 'saveModel', config: config() })
+    send({ op: 'saveModel', config: config(), base: modelSeen })
   })
   $('test').addEventListener('click', () => {
     $('test').disabled = true

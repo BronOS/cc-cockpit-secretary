@@ -254,3 +254,19 @@ test('syncLevel: the next Save\'s base is always the newest version the page was
   // A level never shown takes the saved text.
   assert.deepEqual(P.syncLevel({ shown: null, seen: 0, stale: false, refused: false, draft: null }, { saved: 'P', top: 2, mine: null }), { what: 'redraw', shown: 'P', seen: 2, stale: false, refused: false, draft: null })
 })
+
+test('modelSync: the model fields against settings saved elsewhere (R7)', () => {
+  assert.equal(P.modelSync({ base: 'a1', seen: 'a1', edited: true }), 'same')
+  assert.equal(P.modelSync({ base: 'b2', seen: 'a1', edited: false }), 'redraw')
+  assert.equal(P.modelSync({ base: 'b2', seen: 'a1', edited: true }), 'keep')
+  // Unreadable then readable: null to a version is a change.
+  assert.equal(P.modelSync({ base: 'a1', seen: null, edited: false }), 'redraw')
+  assert.match(P.modelStaleText(false), /^Changed in another window since this page read it, so nothing was saved/)
+  assert.match(P.modelStaleText(true), /^Your values are back/)
+})
+
+test('corrSummary: a re-check result from before a change elsewhere says so', () => {
+  const when = () => '09:12'
+  assert.equal(P.corrSummary({ count: 64, last: { at: 1, right: 61, counted: 64, flaky: 1, stale: true } }, when), '64 saved. Last re-check 09:12: 61 of 64 were right then; changed since; Re-check.')
+  assert.match(P.corrSummary({ count: 64, last: { at: 1, right: 61, counted: 64, flaky: 0, stale: false } }, when), /still right\.$/)
+})
