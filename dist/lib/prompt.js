@@ -23,7 +23,7 @@ const { INVISIBLE } = require('./util')
 
 // Part of every verdict's basis: bump it with any change of FRAME or of the user message's wording (a test pins
 // the frame's hash, so a change without a bump fails).
-const PROMPT_VERSION = 's8'
+const PROMPT_VERSION = 's9'
 const CHARS_PER_TOKEN = 3
 const BUDGET_TOKENS = 32000
 const LOOKUP_KEEP = 8000
@@ -146,8 +146,15 @@ function lastSpeaker(all) {
   return `${name}, ${after} after your last reply`
 }
 
-/** Addresses written inside a display name (cleaned; at most 3, each capped). */
-const addressesIn = (name) => (line(name, 300).match(/[^\s<>()"'‹›,;:@[\]]+@[^\s<>()"'‹›,;:@[\]]+\.[^\s<>()"'‹›,;:@[\]]+/g) || []).slice(0, 3).map((a) => a.slice(0, 254))
+/**
+ * Addresses written inside a display name: outsider text going into the facts, so only a plain shape passes
+ * (local@domain, ASCII letters, digits and . _ % + -, at most 100 characters); anything else gives no fact line.
+ */
+const ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,63}\.[A-Za-z]{2,24}$/
+const addressesIn = (name) =>
+  (line(name, 300).match(/[^\s<>()"'‹›,;:@[\]]+@[^\s<>()"'‹›,;:@[\]]+\.[^\s<>()"'‹›,;:@[\]]+/g) || [])
+    .filter((a) => a.length <= 100 && ADDRESS.test(a))
+    .slice(0, 3)
 
 const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown')
 
@@ -160,7 +167,7 @@ function factsOf(x) {
   // A display name that poses as an address ("Dana Ruiz <dana@acme.example>" sent from another one): quoting it did not
   // stop the model taking the address out of the name, so code says it is not the sender's.
   const posing = it.from && it.from.address ? addressesIn(it.from.name).filter((a) => a.toLowerCase() !== String(it.from.address).toLowerCase()) : []
-  if (posing.length) f.push(`the name contains another address (${posing.slice(0, 2).join(', ')}), not the sender's`)
+  if (posing.length) f.push(`the name contains another address (${posing.slice(0, 2).map((a) => quoted(a, 100)).join(', ')}), not the sender's`)
   if (it.place) f.push(`place: ${it.place.kind} ${quoted(it.place.name, 120)}${it.place.status ? `, status ${quoted(it.place.status, 60)}` : ''}`)
   if (it.to) f.push(`addressed to you: ${it.to}`)
   f.push(`@-mention of you: ${it.mentionsMe ? 'yes' : 'no'}`)
