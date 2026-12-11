@@ -29,9 +29,9 @@ test('the manifest: id, services, the cli, the app-scope page, the skill', T, ()
 
 test('the page never gets the API key back', T, () => {
   const host = fs.readFileSync(path.join(root, 'dist', 'lib', 'plugin.js'), 'utf8')
-  assert.doesNotMatch(host, /keySet = .*get\((KEY_SECRET|n\.key)\)\)\s*$/m, 'a bool, never the key')
-  // Per server: its own key's name, a bool only.
-  assert.match(host, /keySet = typeof \(await ctx\.secrets\.get\(n\.key\)\) === 'string'/)
+  // Per server: a flag and the origin from readKey, never the key itself.
+  assert.match(host, /keySet = k !== null\n\s*keyServer = k && typeof k\.origin === 'string' \? k\.origin : null/)
+  assert.doesNotMatch(host, /keySet = .*k\.key|keyServer = .*k\.key/)
 })
 
 test('exec is argv only: no shell anywhere', T, () => {

@@ -9,6 +9,8 @@ const { h } = require('../dist/lib/util')
 const { PROMPT_VERSION } = require('../dist/lib/prompt')
 
 afterEach(cleanup)
+const kv = (key, origin) => JSON.stringify({ key, origin })
+const keyOf = (w, id) => (w.ctx.secretsMap.has(`serverKey:${id}`) ? JSON.parse(w.ctx.secretsMap.get(`serverKey:${id}`)) : undefined)
 
 const A = { id: 'sa', type: 'other', name: 'Mac', url: 'http://127.0.0.1:8000/v1', model: 'qwen-test' }
 const B = { id: 'sb', type: 'other', name: 'omarchy VM', url: 'http://192.168.1.10:8000/v1', model: 'qwen-test' }
@@ -33,8 +35,7 @@ test('the page: every server\'s state and key flag; a Save adds, reorders and re
   const net = twoServers()
   const w = makeWindow({ server: net, model: LIST })
   await w.sec.ready
-  w.ctx.secretsMap.set('apiKey:sb', 'sk-b')
-  w.ctx.secretsMap.set('apiKeyOrigin:sb', 'http://192.168.1.10:8000')
+  w.ctx.secretsMap.set('serverKey:sb', kv('sk-b', 'http://192.168.1.10:8000'))
   const page = w.ctx.openPage('app')
   const s0 = (await ask(page, { op: 'hello' })).state
   assert.deepEqual(s0.limits, { maxServers: 5, nameMax: 40 })
@@ -61,12 +62,11 @@ test('the page: every server\'s state and key flag; a Save adds, reorders and re
   assert.equal(stored.connectionId, 'conn-1')
   assert.deepEqual([stored.provider, stored.url], ['other', B.url], 'the downgrade mirror is the new first server')
   // Remove B: its key goes with it, A's stays.
-  w.ctx.secretsMap.set('apiKey:sa', 'sk-a')
+  w.ctx.secretsMap.set('serverKey:sa', kv('sk-a', 'http://127.0.0.1:8000'))
   const r2 = await ask(page, { op: 'saveModel', base: r.state.configBase, config: { servers: r.state.config.servers.slice(1) } })
   assert.deepEqual(r2.state.config.servers.map((e) => e.id), ids.slice(1))
-  assert.equal(w.ctx.secretsMap.has('apiKey:sb'), false)
-  assert.equal(w.ctx.secretsMap.has('apiKeyOrigin:sb'), false)
-  assert.equal(w.ctx.secretsMap.get('apiKey:sa'), 'sk-a')
+  assert.equal(w.ctx.secretsMap.has('serverKey:sb'), false)
+  assert.equal(keyOf(w, 'sa').key, 'sk-a')
   // A bad server names its row; nothing is written.
   const bad = await ask(page, { op: 'saveModel', base: r2.state.configBase, config: { servers: [A, { type: 'other', url: 'ftp://x' }] } })
   assert.deepEqual([bad.error, bad.index], ['Server 2: the URL is not an http(s) address', 1])
@@ -83,15 +83,13 @@ test('the page: a key per server, tied to that server\'s saved origin; id-less i
   await w.sec.ready
   const page = w.ctx.openPage('app')
   let r = await ask(page, { op: 'setKey', id: 'sb', key: 'sk-vm', url: B.url })
-  assert.equal(w.ctx.secretsMap.get('apiKey:sb'), 'sk-vm')
-  assert.equal(w.ctx.secretsMap.get('apiKeyOrigin:sb'), 'http://192.168.1.10:8000')
+  assert.deepEqual(keyOf(w, 'sb'), { key: 'sk-vm', origin: 'http://192.168.1.10:8000' })
   assert.deepEqual(r.state.servers.map((x) => x.keySet), [false, true])
   r = await ask(page, { op: 'setKey', key: 'sk-first', url: A.url })
-  assert.equal(w.ctx.secretsMap.get('apiKey:sa'), 'sk-first')
-  assert.equal(w.ctx.secretsMap.get('apiKeyOrigin:sa'), 'http://127.0.0.1:8000')
+  assert.deepEqual(keyOf(w, 'sa'), { key: 'sk-first', origin: 'http://127.0.0.1:8000' })
   assert.equal((await ask(page, { op: 'setKey', id: 'nope', key: 'k', url: A.url })).error, 'no such server: save it first')
   r = await ask(page, { op: 'clearKey', id: 'sb' })
-  assert.equal(w.ctx.secretsMap.has('apiKey:sb'), false)
+  assert.equal(w.ctx.secretsMap.has('serverKey:sb'), false)
   assert.deepEqual(r.state.servers.map((x) => x.keySet), [true, false])
   assert.ok(!JSON.stringify(page.posted).includes('sk-'))
 })
@@ -144,6 +142,11 @@ test('a 0.1.2 config and key: read as one server with nothing written; verdicts 
   assert.deepEqual(stored.servers.map((e) => e.id).slice(0, 1), ['s0'])
   assert.equal(w.sec.engine.basis(), basis)
   assert.equal(w.ctx.secretsMap.get('apiKey'), 'sk-old', 'the key stays where a downgrade finds it')
+  // Set for it now: one value of its own, and 0.1.2's pair gone.
+  await ask(page, { op: 'setKey', id: 's0', key: 'sk-new', url: s.config.servers[0].url })
+  assert.deepEqual(keyOf(w, 's0'), { key: 'sk-new', origin: 'http://192.168.1.10:8000' })
+  assert.equal(w.ctx.secretsMap.has('apiKey'), false)
+  assert.equal(w.ctx.secretsMap.has('apiKeyOrigin'), false)
 })
 
 test('the window: a dead first server costs one check; items are judged by the second; the minute goes back to the first', T, async () => {
@@ -266,13 +269,13 @@ test('Set key from a page showing a server another window has since changed is r
   assert.equal(r.changed, true)
   assert.match(r.error, /changed in another window since the page showed it/)
   assert.equal(r.state.config.servers[0].url, B.url, 'the page is given the server as it is now')
-  assert.equal(w.ctx.secretsMap.has('apiKey:sa'), false)
+  assert.equal(w.ctx.secretsMap.has('serverKey:sa'), false)
   // No URL at all: refused too.
   assert.match((await ask(page, { op: 'setKey', id: 'sa', key: 'k' })).error, /did not say which server/)
-  assert.equal(w.ctx.secretsMap.has('apiKey:sa'), false)
+  assert.equal(w.ctx.secretsMap.has('serverKey:sa'), false)
   // The URL it shows now: saved, tied to it.
   await ask(page, { op: 'setKey', id: 'sa', key: 'sk-vm', url: B.url })
-  assert.equal(w.ctx.secretsMap.get('apiKeyOrigin:sa'), 'http://192.168.1.10:8000')
+  assert.equal(keyOf(w, 'sa').origin, 'http://192.168.1.10:8000')
 })
 
 test('the saved corrections\' tag: one server keeps 0.1.2\'s; two on one origin swapped is another', T, async () => {
@@ -290,4 +293,36 @@ test('the saved corrections\' tag: one server keeps 0.1.2\'s; two on one origin 
   await one.sec.ready
   const eff = one.sec.engine.effective()
   assert.equal(one.sec.evalTag(), h(`other:http://127.0.0.1:8000:qwen-test\u0000${eff.text}\u0000${eff.ok}`).slice(0, 16))
+})
+
+// ---- review fixes, second pass (Codex sol/high on e50a22d..771146f) ----
+
+test('a key and its origin are one secret written in one call; Set keys for one server run one at a time', T, async () => {
+  const net = twoServers()
+  const w = makeWindow({ server: net, model: LIST })
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  const ops = []
+  const set = w.ctx.secrets.set
+  w.ctx.secrets.set = async (k, v) => {
+    ops.push(`set ${k}`)
+    await turns(5)
+    return set(k, v)
+  }
+  const get = w.appStorage.get.bind(w.appStorage)
+  w.appStorage.get = async (k) => {
+    if (k === 'model') ops.push('read')
+    return get(k)
+  }
+  const n = page.posted.length
+  page.send({ op: 'setKey', id: 'sa', key: 'sk-1', url: A.url })
+  page.send({ op: 'setKey', id: 'sa', key: 'sk-2', url: A.url })
+  await until(() => page.posted.length === n + 2, 'both answered')
+  const mine = ops.filter((o) => o === 'read' || o.startsWith('set '))
+  // Each Set key: the stored server read, then one write; the second starts after the first wrote.
+  const first = mine.indexOf('set serverKey:sa')
+  assert.ok(first > 0)
+  assert.equal(mine.filter((o) => o.startsWith('set ')).every((o) => o === 'set serverKey:sa'), true, 'one value, no separate origin')
+  assert.equal(mine.slice(0, first).filter((o) => o === 'read').length, 1, 'the second reads the server only after the first wrote')
+  assert.deepEqual(keyOf(w, 'sa'), { key: 'sk-2', origin: 'http://127.0.0.1:8000' })
 })

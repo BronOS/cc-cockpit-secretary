@@ -62,8 +62,8 @@ const DEFAULTS = Object.freeze({ provider: 'other', claudeModel: 'haiku', claude
 const FIRST_RUNS = Object.freeze(['new', 'unread3d', 'all'])
 const MAX_SERVERS = 5
 const NAME_MAX = 40
-// The one entry a 0.1.2 config becomes. Its key keeps 0.1.2's secret names (keyNames), so nothing moves at the
-// migration and a downgrade still finds its key.
+// The one entry a 0.1.2 config becomes. Until a key is set for it, its key is read from 0.1.2's two secrets
+// (keyNames), so nothing moves at the migration and a downgrade still finds the key.
 const MIGRATED_ID = 's0'
 const ID_RE = /^[a-z][a-z0-9]{0,23}$/
 // Room for any 0.1.2 model key (an origin from a URL of up to 2000 characters and a model name of up to 200): a migrated
@@ -152,10 +152,60 @@ const KEY_SECRET = 'apiKey'
 const KEY_ORIGIN = 'apiKeyOrigin'
 
 /**
- * An entry's two secret names. The entry migrated from 0.1.2 keeps 0.1.2's names (nothing moves, a downgrade finds
- * its key); every other entry has its own pair, `apiKey:<id>` and `apiKeyOrigin:<id>`.
+ * An entry's key secret: one value, `serverKey:<id>`, holding the key and the origin it is tied to as JSON
+ * (`{ key, origin }`), written in one call: two secrets written apart could, with two Set keys racing, end as one's
+ * key beside the other's origin. The entry migrated from 0.1.2 also has 0.1.2's two secrets (`legacy`), read only
+ * while its own value is absent and deleted when a key is set or cleared for it.
  */
-const keyNames = (id) => (id === MIGRATED_ID ? { key: KEY_SECRET, origin: KEY_ORIGIN } : { key: `${KEY_SECRET}:${id}`, origin: `${KEY_ORIGIN}:${id}` })
+const KEY_VALUE = 'serverKey'
+const keyNames = (id) => ({ value: `${KEY_VALUE}:${id}`, ...(id === MIGRATED_ID ? { legacy: { key: KEY_SECRET, origin: KEY_ORIGIN } } : {}) })
+
+/**
+ * The key stored for entry `id`: null (none), or `{ key, origin }` with either null when it cannot be used (a value
+ * not ours, 0.1.2's key with no origin, or 0.1.2's pair changing while it was read: `changing`). Throws when the
+ * store cannot be read.
+ */
+async function readKey(secrets, id) {
+  if (!secrets) return null
+  const n = keyNames(id)
+  const raw = await secrets.get(n.value)
+  if (typeof raw === 'string' && raw) {
+    let v = null
+    try {
+      v = JSON.parse(raw)
+    } catch {}
+    const key = isObj(v) && typeof own(v, 'key') === 'string' && own(v, 'key') ? own(v, 'key') : null
+    const origin = isObj(v) && typeof own(v, 'origin') === 'string' && own(v, 'origin') ? own(v, 'origin') : null
+    return { key, origin }
+  }
+  if (!n.legacy) return null
+  const key = await secrets.get(n.legacy.key)
+  if (typeof key !== 'string' || !key) return null
+  const origin = await secrets.get(n.legacy.origin)
+  // 0.1.2's key read again after its origin: a write between the two reads would pair one with the other.
+  if ((await secrets.get(n.legacy.key)) !== key) return { key: null, origin: null, changing: true }
+  return { key, origin: typeof origin === 'string' && origin ? origin : null }
+}
+
+/** Store `key` for entry `id`, tied to `origin`, in one write; the migrated entry's 0.1.2 pair goes after it. */
+async function writeKey(secrets, id, key, origin) {
+  const n = keyNames(id)
+  await secrets.set(n.value, JSON.stringify({ key, origin }))
+  if (n.legacy) {
+    await secrets.delete(n.legacy.key)
+    await secrets.delete(n.legacy.origin).catch(() => {})
+  }
+}
+
+/** Delete entry `id`'s key (and the migrated entry's 0.1.2 pair). */
+async function clearKey(secrets, id) {
+  const n = keyNames(id)
+  await secrets.delete(n.value)
+  if (n.legacy) {
+    await secrets.delete(n.legacy.key)
+    await secrets.delete(n.legacy.origin).catch(() => {})
+  }
+}
 
 const str = (v, max) => typeof v === 'string' && v.length <= max
 
@@ -285,14 +335,13 @@ const labelOf = (e) => (e.type === 'claude' ? `${e.claudeModel}, ${e.claudeEffor
 
 /**
  * One entry: 0.1.2's single model, for this entry's fields. `deps`: `exec(argv, { stdin, cwd, timeoutMs })`
- * (ctx.exec), `fetch`, `secrets` (ctx.secrets: this entry's key under keyNames(id)), `clock`, `log`, `dataDir` (the
+ * (ctx.exec), `fetch`, `secrets` (ctx.secrets: this entry's key, readKey), `clock`, `log`, `dataDir` (the
  * empty cwd for claude is made under it). An edit of the entry makes a new connection (the list's `slot`): no
  * backoff is carried from the old fields.
  */
 function createConnection(c, deps) {
   const clock = deps.clock || realClock
   const log = deps.log || { info() {}, warn() {} }
-  const names = keyNames(c.id)
   let help = null // { text, at, bin } | null
   let helpStale = false
   let isErrors = 0
@@ -312,9 +361,13 @@ function createConnection(c, deps) {
     downUntil = 0
     downReason = ''
   }
+  // Usable answers so far: a health check that started before one and failed after it is old news (a slow /models
+  // answer), and must not put a server that just answered back into backoff.
+  let answers = 0
   const answered = () => {
     markUp()
     downStreak = 0
+    answers++
   }
 
   function cwd() {
@@ -452,21 +505,16 @@ function createConnection(c, deps) {
    */
   async function headers(json, base) {
     const out = json ? { 'content-type': 'application/json' } : {}
-    let key
-    let origin
-    let again
+    let stored
     try {
-      key = deps.secrets ? await deps.secrets.get(names.key) : undefined
-      origin = typeof key === 'string' && key ? await deps.secrets.get(names.origin) : undefined
-      // The key read again after its origin: a Set key landing between the two reads (old key deleted, new origin
-      // written, new key written) would otherwise pair the old key with the new origin and send it there. The page's
-      // handler deletes the key before it writes the origin, so an unchanged key here means the origin read is its own.
-      again = typeof key === 'string' && key ? await deps.secrets.get(names.key) : key
+      stored = await readKey(deps.secrets, c.id)
     } catch {
       return { problem: 'the API key could not be read' }
     }
-    if (again !== key) return { problem: 'the API key changed while it was read: try again' }
-    if (typeof key !== 'string' || !key) return { headers: out }
+    if (!stored) return { headers: out }
+    if (stored.changing) return { problem: 'the API key changed while it was read: try again' }
+    const { key, origin } = stored
+    if (!key) return { problem: 'the API key was entered for another server: enter it again for this one' }
     let u
     try {
       u = new URL(base)
@@ -482,11 +530,18 @@ function createConnection(c, deps) {
     const base = baseUrl(c.url)
     if (!base) return { ok: false, kind: 'refused', reason: 'the URL is not an http(s) address' }
     if (!c.model) return { ok: false, kind: 'refused', reason: 'no model name set' }
-    const hd = await headers(true, base)
+    let hd = await headers(true, base)
     if (hd.problem) return { ok: false, kind: 'refused', reason: hd.problem }
     const mk = h(base, c.model)
     const t0 = clock.now()
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        // The schema retry is a second send: only to a server still in the list as it was, and with the key read now
+        // (one read before the server was removed or its key changed is never sent again).
+        if (typeof deps.alive === 'function' && !(await deps.alive())) return { ok: false, kind: 'down', gone: true }
+        hd = await headers(true, base)
+        if (hd.problem) return { ok: false, kind: 'refused', reason: hd.problem }
+      }
       const withSchema = !noSchema.has(mk)
       const body = {
         model: c.model,
@@ -540,10 +595,17 @@ function createConnection(c, deps) {
     },
     async health() {
       const t = clock.now()
-      if (t < downUntil) return { state: 'down', kind: 'unreachable', reason: downReason, retryAt: downUntil }
+      // `backoff`: no check was made (the list keeps its re-check time).
+      if (t < downUntil) return { state: 'down', kind: 'unreachable', reason: downReason, retryAt: downUntil, backoff: true }
+      const n0 = answers
+      // A failure seen after an answer that came while the check ran changes nothing here.
+      const down = (reason) => {
+        if (answers === n0) markDown(reason)
+        return reason
+      }
       if (c.type === 'claude') {
         const check = await claudeCheck()
-        if (check.state === 'down') markDown(check.reason)
+        if (check.state === 'down') down(check.reason)
         else if (check.state === 'ready') markUp()
         return { ...check, ms: clock.now() - t }
       }
@@ -554,8 +616,8 @@ function createConnection(c, deps) {
       if (hd.problem) return { state: 'misconfigured', kind: 'setup', reason: hd.problem }
       const r = await request(`${base}/models`, { method: 'GET', headers: hd.headers }, HEALTH_TIMEOUT_MS)
       if (r.error || r.status >= 500 || r.status === 429 || r.status === 404) {
-        markDown(r.error ? `the server could not be reached${r.error === 'timeout' ? ' (timed out)' : ''}` : `the server answered ${r.status}`)
-        return { state: 'down', kind: r.error ? 'unreachable' : r.status === 404 ? 'http' : 'server', reason: downReason, retryAt: downUntil }
+        const reason = down(r.error ? `the server could not be reached${r.error === 'timeout' ? ' (timed out)' : ''}` : `the server answered ${r.status}`)
+        return { state: 'down', kind: r.error ? 'unreachable' : r.status === 404 ? 'http' : 'server', reason, retryAt: downUntil }
       }
       if (r.status === 401 || r.status === 403) return { state: 'misconfigured', kind: 'auth', reason: `the server refused the API key (${r.status})` }
       if (r.status !== 200) return { state: 'misconfigured', kind: 'http', reason: `the server answered ${r.status}` }
@@ -571,9 +633,12 @@ function createConnection(c, deps) {
       return { state: 'ready', ms: clock.now() - t }
     },
     async judge(req) {
-      if (clock.now() < downUntil) return { ok: false, kind: 'down' }
+      // `backoff`: nothing was sent (the list keeps its re-check time).
+      if (clock.now() < downUntil) return { ok: false, kind: 'down', backoff: true }
       return c.type === 'claude' ? claudeJudge(c, req) : otherJudge(c, req)
     },
+    /** Usable answers so far (the list drops a re-check that started before one). */
+    answers: () => answers,
     /** For status: whether the entry is in its backoff now, and why (fixed words). */
     state: () => ({ downUntil, downReason, helpAt: help ? help.at : null }),
   }
@@ -616,7 +681,7 @@ function createModel(cfg, deps) {
   const clock = deps.clock || realClock
   const log = deps.log || { info() {}, warn() {} }
   const conf = () => configOf(typeof cfg === 'function' ? cfg() : cfg)
-  // id -> { sig, conn, failed: { kind, reason, since } | null, checkAt, streak, cleared, checking, okAt, timer }
+  // id -> { sig, conn, failed: { kind, reason, since } | null, checkAt, streak, cleared, checking, timer }
   const slots = new Map()
   let disposed = false
   const unarm = (s) => {
@@ -638,7 +703,8 @@ function createModel(cfg, deps) {
       let s = slots.get(e.id)
       if (!s || s.sig !== sig) {
         if (s) unarm(s)
-        s = { sig, conn: createConnection(e, deps), failed: null, checkAt: 0, streak: 0, cleared: false, checking: false, okAt: -1, timer: null }
+        // `alive`: the connection asks before a second send of one request (the schema retry).
+        s = { sig, conn: createConnection(e, { ...deps, alive: () => stillHere(e) }), failed: null, checkAt: 0, streak: 0, cleared: false, checking: false, timer: null }
         slots.set(e.id, s)
       }
       return { e, s }
@@ -657,23 +723,36 @@ function createModel(cfg, deps) {
     s.failed = { kind: f.kind, reason: f.reason, since: s.failed ? s.failed.since : now }
     // From the failure: the re-check comes at its time, not at the minute tick after it.
     s.checkAt = now + interval(s)
+    arm(s)
+  }
+  function arm(s) {
     unarm(s)
-    if (deps.timers === true && !disposed) {
-      s.timer = clock.setTimeout(() => {
-        s.timer = null
-        recheck().catch(() => {})
-      }, s.checkAt - now)
+    if (deps.timers !== true || disposed) return
+    s.timer = clock.setTimeout(() => {
+      s.timer = null
+      recheck().catch(() => {})
+    }, Math.max(0, s.checkAt - clock.now()))
+  }
+  /**
+   * An attempt the connection's own backoff refused (nothing was sent): not a new failure of a failed entry, so its
+   * re-check time stays (resetting it on each refused request starved the re-check while every entry was failed).
+   * Returns true when it was handled so.
+   */
+  function refusedByBackoff(s, r) {
+    if (!r.backoff || !s.failed) return false
+    if (typeof r.retryAt === 'number' && r.retryAt > s.checkAt) {
+      s.checkAt = r.retryAt
+      arm(s)
     }
+    return true
   }
   function healthPassed(s) {
-    s.okAt = clock.now()
     unarm(s)
     if (!s.failed) return
     s.failed = null
     s.cleared = true
   }
   function answered(s) {
-    s.okAt = clock.now()
     unarm(s)
     s.failed = null
     s.cleared = false
@@ -705,7 +784,7 @@ function createModel(cfg, deps) {
       const s = x.s
       if (!s.failed || s.checking || clock.now() < s.checkAt) continue
       s.checking = true
-      const started = clock.now()
+      const n0 = s.conn.answers()
       let r
       try {
         r = await s.conn.health()
@@ -716,9 +795,10 @@ function createModel(cfg, deps) {
       }
       // An edit meanwhile replaced the slot: this answer is for the old fields.
       if (slots.get(x.e.id) !== s || disposed) continue
-      if (s.okAt >= started) continue
+      // The entry answered a request while this check ran: the check's failure is old news.
+      if (s.conn.answers() !== n0) continue
       if (r.state === 'ready') healthPassed(s)
-      else markFailed(s, { kind: r.kind || 'unreachable', reason: r.reason || r.state }, true)
+      else if (!refusedByBackoff(s, r)) markFailed(s, { kind: r.kind || 'unreachable', reason: r.reason || r.state }, true)
     }
   }
 
@@ -790,7 +870,7 @@ function createModel(cfg, deps) {
           healthPassed(x.s)
           return { ...r, server: x.e.id }
         }
-        markFailed(x.s, { kind: r.kind || (r.state === 'down' ? 'unreachable' : 'setup'), reason: r.reason || r.state }, true)
+        if (!refusedByBackoff(x.s, r)) markFailed(x.s, { kind: r.kind || (r.state === 'down' ? 'unreachable' : 'setup'), reason: r.reason || r.state }, true)
         bad.push({ x, r })
       }
       if (bad.length === 1) return bad[0].r
@@ -830,10 +910,20 @@ function createModel(cfg, deps) {
             answered(s)
             return { ...r, server: e.id }
           }
+          // Removed or changed while its first send was out: not a failure of the server; the window refreshes.
+          if (r.gone) {
+            changed()
+            last = last || r
+            continue
+          }
           const f = failureOf(r, s.conn)
-          if (!f) return r
-          markFailed(s, f)
-          if (list.length > 1) log.info(`model: server ${i + 1} failed (${f.kind})`)
+          // An unusable answer is the item's for the engine (retried as such). After an outage on a server tried
+          // before, it carries `outage: true`, so eval does not count the case as wrong when the first server was down.
+          if (!f) return outage ? { ...r, outage: true } : r
+          if (!refusedByBackoff(s, r)) {
+            markFailed(s, f)
+            if (list.length > 1) log.info(`model: server ${i + 1} failed (${f.kind})`)
+          }
           last = r
           if (isOutage(r)) outage = r
         }
@@ -853,4 +943,4 @@ function createModel(cfg, deps) {
   }
 }
 
-module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, failureOf, isOutage, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+module.exports = { KEY_SECRET, KEY_ORIGIN, keyNames, readKey, writeKey, clearKey, urlProblem, createModel, createConnection, configOf, storedOf, serversFrom, legacyKeyOf, sigOf, displayName, sendsToOf, labelOf, failureOf, isOutage, MAX_SERVERS, NAME_MAX, MIGRATED_ID, RECHECK_MS, RECHECK_MAX_MS, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

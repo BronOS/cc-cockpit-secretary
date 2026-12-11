@@ -16,7 +16,7 @@
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
-const { createModel, configOf, storedOf, serversFrom, keyNames, sigOf, legacyKeyOf, baseUrl, urlProblem, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, MAX_SERVERS, NAME_MAX, displayName, labelOf, sendsToOf } = require('./model')
+const { createModel, configOf, storedOf, serversFrom, readKey, writeKey, clearKey, sigOf, legacyKeyOf, baseUrl, urlProblem, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, MAX_SERVERS, NAME_MAX, displayName, labelOf, sendsToOf } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { createLedger } = require('./ledger')
@@ -599,6 +599,19 @@ function start(ctx, opts = {}) {
     return !(Number.isInteger(b) && b === top)
   }
 
+  // Set key and Clear key, one at a time per server in this window (each reads the stored server, then writes; two
+  // interleaved could tie one's key to the server the other read). Across windows the one-value write keeps a key and
+  // its origin together; the last write wins.
+  const keyLocks = new Map()
+  function serialKey(id, fn) {
+    const p = (keyLocks.get(id) || Promise.resolve()).catch(() => {}).then(fn)
+    keyLocks.set(id, p)
+    p.finally(() => {
+      if (keyLocks.get(id) === p) keyLocks.delete(id)
+    }).catch(() => {})
+    return p
+  }
+
   // 0.1.2's one-model fields: a page that knows only those reads and writes the first server through them.
   const LEGACY_FIELDS = ['provider', 'url', 'model', 'claudeModel', 'claudeEffort']
   const legacyFields = (e) => ({ provider: e.type, url: e.url, model: e.model, claudeModel: e.claudeModel, claudeEffort: e.claudeEffort })
@@ -667,10 +680,10 @@ function start(ctx, opts = {}) {
         let keySet = false
         let keyServer = null
         try {
-          const n = keyNames(e.id)
-          keySet = typeof (await ctx.secrets.get(n.key)) === 'string'
-          const o = keySet ? await ctx.secrets.get(n.origin) : null
-          keyServer = typeof o === 'string' && o ? o : null
+          const k = await readKey(ctx.secrets, e.id)
+          // A flag and the origin only, never the key.
+          keySet = k !== null
+          keyServer = k && typeof k.origin === 'string' ? k.origin : null
         } catch {}
         servers.push({ ...row, keySet, keyServer })
       }
@@ -744,9 +757,7 @@ function start(ctx, opts = {}) {
           // A removed server's key goes with it, once the list without it is stored.
           for (const e of cur.servers) {
             if (servers.some((x) => x.id === e.id)) continue
-            const n = keyNames(e.id)
-            await ctx.secrets.delete(n.key).catch(() => {})
-            await ctx.secrets.delete(n.origin).catch(() => {})
+            await serialKey(e.id, () => clearKey(ctx.secrets, e.id)).catch((err) => log.warn(`key of a removed server: ${why(err)}`))
           }
           await refresh({ savedFrom })
           return state()
@@ -774,35 +785,45 @@ function start(ctx, opts = {}) {
         return void reply('saved', async () => {
           const k = own(m, 'key')
           if (typeof k !== 'string' || !k.trim() || k.length > MAX_KEY) return { error: 'the key is empty or too long' }
-          // The key is tied to that server's URL as saved now (read fresh, not this window's copy): it goes to that
-          // server only, never to another entry's, and only to that origin.
-          const e = await storedServer(own(m, 'id'))
-          if (!e) return { error: 'no such server: save it first' }
-          const base = baseUrl(e.url)
-          if (!base) return { error: 'save the server URL first: the key is tied to it' }
-          // `url`: the server's URL as the page showed it (like the marketplace's `expect`). A page open since before
-          // another window changed this row to another server would otherwise tie the key typed for the old one to the
-          // new one, and the next request would send it there.
-          const shown = baseUrl(own(m, 'url'))
-          if (!shown) return { error: KEY_NO_URL }
-          if (new URL(shown).origin !== new URL(base).origin) return { error: KEY_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
-          const n = keyNames(e.id)
-          // The old key goes first: between the two writes it would otherwise pair with the new origin.
-          await ctx.secrets.delete(n.key).catch(() => {})
-          await ctx.secrets.set(n.origin, new URL(base).origin)
-          await ctx.secrets.set(n.key, k.trim())
-          return state()
+          const r = await serialKey(await lockId(), () => setKeyNow(k))
+          return r || state()
         })
       }
       if (op === 'clearKey') {
         return void reply('saved', async () => {
-          const e = await storedServer(own(m, 'id'))
-          if (!e) return { error: 'no such server: save it first' }
-          const n = keyNames(e.id)
-          await ctx.secrets.delete(n.key)
-          await ctx.secrets.delete(n.origin).catch(() => {})
-          return state()
+          const r = await serialKey(await lockId(), async () => {
+            const e = await storedServer(own(m, 'id'))
+            if (!e) return { error: 'no such server: save it first' }
+            await clearKey(ctx.secrets, e.id)
+            return null
+          })
+          return r || state()
         })
+      }
+      /** The server a key call is for, for its lock: the id sent, or the first server's (no id: the old page). */
+      async function lockId() {
+        if (own(m, 'id') !== undefined) return String(own(m, 'id'))
+        const first = await storedServer(undefined)
+        return first ? first.id : ''
+      }
+      /** Set key's work, one at a time per server (serialKey): null when done, else the answer. */
+      async function setKeyNow(k) {
+        // The key is tied to that server's URL as saved now (read fresh, not this window's copy): it goes to that
+        // server only, never to another entry's, and only to that origin.
+        const e = await storedServer(own(m, 'id'))
+        if (!e) return { error: 'no such server: save it first' }
+        const base = baseUrl(e.url)
+        if (!base) return { error: 'save the server URL first: the key is tied to it' }
+        // `url`: the server's URL as the page showed it (like the marketplace's `expect`). A page open since before
+        // another window changed this row to another server would otherwise tie the key typed for the old one to the
+        // new one, and the next request would send it there.
+        const shown = baseUrl(own(m, 'url'))
+        if (!shown) return { error: KEY_NO_URL }
+        if (new URL(shown).origin !== new URL(base).origin) return { error: KEY_CHANGED_ELSEWHERE, changed: true, ...(await state()) }
+        // The key and its origin in one value, one write: no moment, and no race of two Set keys, pairs one server's
+        // key with another's origin.
+        await writeKey(ctx.secrets, e.id, k.trim(), new URL(base).origin)
+        return null
       }
       if (op === 'test') {
         // One server's fields as shown, tried alone without saving them: Test must not switch every window's list, and

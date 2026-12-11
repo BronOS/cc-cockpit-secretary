@@ -81,8 +81,8 @@ first one that works. Each has a short name of your own (at most 40 characters; 
   local server such as Splash running Qwen); an API key is kept in the system keychain and never shown again. A server on
   this Mac keeps your items here; any other host is named on the page. Each server has its own key, tied to that
   server's URL as saved when you enter it: it is never sent to another server in the list or anywhere else (change the
-  URL and enter the key again), and a key entered before this rule must be entered once more. Removing a server deletes
-  its key. Over plain `http` to another machine the key is sent unencrypted, and the page warns about it: use `https`
+  URL and enter the key again), and a key entered before this rule must be entered once more. A key is tied to the
+  server's origin (scheme, host and port), not its path. Removing a server deletes its key. Over plain `http` to another machine the key is sent unencrypted, and the page warns about it: use `https`
   when the server offers it.
 
 **When a server fails** (not reachable, timed out, the key refused, an unknown model or any other 4xx, a 5xx, a claude
@@ -103,8 +103,8 @@ corrections are re-checked once, as after a change of the model before.
 
 **Test** on a server checks it alone, with the fields as typed (not saved), and judges one made-up item.
 
-Going back to 0.1.2 reads the first server (and, if it is the one carried over from 0.1.2, its key); a Save there keeps
-only that server.
+Going back to 0.1.2 reads the first server (and, if it is the one carried over from 0.1.2 and its key was not set
+again since, its key); a Save there keeps only that server.
 
 ## What it reads
 

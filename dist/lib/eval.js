@@ -75,7 +75,8 @@ function createEval(deps) {
     // now) is an outage; an answer that came back unusable (cut at the token limit, empty, not JSON, a 4xx) is the case's.
     // A server error (5xx) is the server's, like down; a 4xx is about this request, so it is the case's.
     const serverError = res.kind === 'http' && typeof res.code === 'number' && res.code >= 500
-    if (!res.ok) return { error: res.kind, outage: OUTAGE.has(res.kind) || res.unavailable === true || serverError }
+    // `outage`: the model list's mark on an unusable answer from a later server after an earlier one was down (model.js).
+    if (!res.ok) return { error: res.kind, outage: OUTAGE.has(res.kind) || res.unavailable === true || serverError || res.outage === true }
     const checked = checkAnswer(res.json, sent)
     if (!checked.ok) return { error: 'unusable' }
     return meets(c, checked.answer, eff.special)

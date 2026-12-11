@@ -36,6 +36,8 @@ function list(servers, o = {}) {
   return { m, net, clock, cl, cfg }
 }
 const byId = (m, id) => m.servers().find((s) => s.id === id)
+/** A server's key secret as stored: the key and its origin in one value. */
+const kv = (key, origin) => JSON.stringify({ key, origin })
 
 test('order: the first server answers while it works; the second is never asked', T, async () => {
   const { m, net } = list([A, B])
@@ -241,7 +243,7 @@ test('a one-server list is 0.1.2\'s single model: kinds and backoff unchanged', 
 })
 
 test('keys never cross servers: each goes only to its own server and origin, plain http to another machine included', T, async () => {
-  const store = { 'apiKey:sa': 'sk-a', 'apiKeyOrigin:sa': 'http://127.0.0.1:8000', 'apiKey:sb': 'sk-b', 'apiKeyOrigin:sb': 'http://192.168.1.10:8000' }
+  const store = { 'serverKey:sa': kv('sk-a', 'http://127.0.0.1:8000'), 'serverKey:sb': kv('sk-b', 'http://192.168.1.10:8000') }
   const secrets = { get: async (k) => store[k] }
   const { m, net } = list([A, B], { secrets })
   net.a.chat = () => ({ network: true })
@@ -251,7 +253,7 @@ test('keys never cross servers: each goes only to its own server and origin, pla
   // B is plain http to another machine: its own key is sent there (the page warns), A's never.
   assert.deepEqual(auth(net.b), ['Bearer sk-b'])
   // B with no key of its own: nothing, never A's.
-  delete store['apiKey:sb']
+  delete store['serverKey:sb']
   const two = list([A, B], { secrets })
   two.net.a.chat = () => ({ network: true })
   await two.m.judge(req)
@@ -307,9 +309,9 @@ test('migration: a 0.1.2 config is a one-server list whose connectionId is 0.1.2
   }
   // No record at all reads as 0.1.2's defaults did, with 0.1.2's default model key.
   assert.equal(configOf(undefined).connectionId, 'other:http://127.0.0.1:8000:')
-  // The migrated server keeps 0.1.2's secret names: its key needs no move, and a downgrade finds it.
-  assert.deepEqual(keyNames(MIGRATED_ID), { key: 'apiKey', origin: 'apiKeyOrigin' })
-  assert.deepEqual(keyNames('s0a1b2c3d4e'), { key: 'apiKey:s0a1b2c3d4e', origin: 'apiKeyOrigin:s0a1b2c3d4e' })
+  // The migrated server reads 0.1.2's two secrets until a key is set for it: no move, and a downgrade finds it.
+  assert.deepEqual(keyNames(MIGRATED_ID), { value: 'serverKey:s0', legacy: { key: 'apiKey', origin: 'apiKeyOrigin' } })
+  assert.deepEqual(keyNames('s0a1b2c3d4e'), { value: 'serverKey:s0a1b2c3d4e' })
   assert.equal(legacyKeyOf(configOf({ provider: 'other', url: 'ftp://x', model: 'm' }).servers[0]), 'other:-:m')
 })
 
@@ -352,11 +354,11 @@ test('describe and servers: names default to the host or "Claude", sendsTo per s
 
 // ---- review fixes (Codex sol/high on v0.1.2..e50a22d) ----
 
-test('a key rotated between the reads of a key and its origin is never sent with the new origin', T, async () => {
-  // Entry sa now points at B's server; Set key for it is running: the old key is read, then the new origin.
+test('0.1.2\'s key pair changing between the reads of the key and its origin is never sent with the new origin', T, async () => {
+  // The migrated server, now at B's server, reads 0.1.2's two secrets: the old key, then a new origin.
   const reads = { key: ['sk-old', 'sk-new'], origin: ['http://192.168.1.10:8000'] }
-  const secrets = { get: async (k) => (k === 'apiKey:sa' ? reads.key.shift() : k === 'apiKeyOrigin:sa' ? reads.origin.shift() : undefined) }
-  const { m, net } = list([{ ...A, url: B.url }], { secrets })
+  const secrets = { get: async (k) => (k === 'apiKey' ? reads.key.shift() : k === 'apiKeyOrigin' ? reads.origin.shift() : undefined) }
+  const { m, net } = list([{ ...A, id: MIGRATED_ID, url: B.url }], { secrets })
   const r = await m.judge(req)
   assert.deepEqual([r.ok, r.kind], [false, 'refused'])
   assert.match(r.reason, /changed while it was read/)
@@ -454,4 +456,84 @@ test('migration accepts what 0.1.2 accepted: a model name with a newline keeps i
   const longEdited = storedOf(long)
   longEdited.servers[0].model = 'other'
   assert.equal(configOf(longEdited).connectionId, long.connectionId)
+})
+
+// ---- review fixes, second pass (Codex sol/high on e50a22d..771146f) ----
+
+test('the schema retry is not sent to a server removed while its first send was out, nor with a key read before', T, async () => {
+  let stored = { v: 2, connectionId: 'conn-1', servers: [A, B], firstRun: 'new' }
+  const { m, net } = list([A, B], { fresh: async () => stored, changed: () => {} })
+  net.a.chat = (b) => {
+    if (b.response_format) stored = { ...stored, servers: [B] }
+    return b.response_format ? { status: 400, json: {} } : chatAnswer(verdict())
+  }
+  const r = await m.judge(req)
+  assert.equal(net.a.chats.length, 1, 'no retry to the removed server')
+  assert.equal(r.server, 'sb')
+  // Still listed, but its key replaced (another server's origin) meanwhile: the retry reads it again and sends nothing.
+  const store = { 'serverKey:sa': kv('sk-a', 'http://127.0.0.1:8000') }
+  const two = list([A, B], { secrets: { get: async (k) => store[k] } })
+  two.net.a.chat = (b) => {
+    if (b.response_format) store['serverKey:sa'] = kv('sk-a2', 'https://elsewhere.example')
+    return b.response_format ? { status: 400, json: {} } : chatAnswer(verdict())
+  }
+  assert.equal((await two.m.judge(req)).server, 'sb')
+  assert.deepEqual(
+    two.net.a.calls.map((c) => c.init.headers.authorization),
+    ['Bearer sk-a']
+  )
+})
+
+test('an unusable answer after an outage on an earlier server carries the outage (eval keeps its result)', T, async () => {
+  const { m, net } = list([A, B])
+  net.a.chat = () => ({ status: 503, json: {} })
+  net.b.chat = () => ({ status: 200, json: { choices: [] } })
+  const r = await m.judge(req)
+  assert.deepEqual([r.ok, r.kind, r.outage], [false, 'invalid', true])
+  // With no outage before it, an unusable answer is the item's alone.
+  const one = list([A, B])
+  one.net.a.chat = () => ({ status: 200, json: { choices: [] } })
+  assert.equal((await one.m.judge(req)).outage, undefined)
+  // eval reads the mark as an outage.
+  assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'dist', 'lib', 'eval.js'), 'utf8'), /res\.outage === true/)
+})
+
+test('a slow health check failing after a usable answer leaves the server out of its own backoff too', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ network: true })
+  net.b.chat = () => ({ network: true })
+  await m.judge(req)
+  await clock.advance(RECHECK_MS)
+  let answer
+  net.a.health = () => new Promise((resolve) => (answer = resolve))
+  net.b.health = () => ({ network: true })
+  const rc = m.recheck()
+  await until(() => !!answer, 'A checked')
+  net.a.chat = () => chatAnswer(verdict())
+  assert.equal((await m.judge(req)).server, 'sa')
+  answer({ network: true })
+  await rc
+  assert.equal(m.state().downUntil, 0, 'no backoff from the old check')
+  const before = net.a.chats.length
+  assert.equal((await m.judge(req)).server, 'sa')
+  assert.equal(net.a.chats.length, before + 1)
+})
+
+test('a request refused by a failed server\'s own backoff does not move its re-check time', T, async () => {
+  const { m, net, clock } = list([A, B])
+  net.a.chat = () => ({ network: true })
+  net.b.chat = () => ({ network: true })
+  const t0 = clock.now()
+  await m.judge(req)
+  assert.equal(byId(m, 'sa').failed.checkAt, t0 + RECHECK_MS)
+  // Within both servers' 2 s backoff: every next request is refused without a send.
+  for (let i = 0; i < 3; i++) {
+    await clock.advance(500)
+    assert.equal((await m.judge(req)).kind, 'down')
+  }
+  assert.equal(byId(m, 'sa').failed.checkAt, t0 + RECHECK_MS)
+  assert.equal(byId(m, 'sb').failed.checkAt, t0 + RECHECK_MS)
+  // And the engine's health check inside the backoff neither.
+  await m.health()
+  assert.equal(byId(m, 'sa').failed.checkAt, t0 + RECHECK_MS)
 })

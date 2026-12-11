@@ -17,14 +17,14 @@ test('the page: state on hello, the key set and cleared but never posted back', 
   page.send({ op: 'setKey', key: 'sk-very-secret', url: page.posted[0].state.config.url })
   await until(() => page.posted.length === 2, 'saved')
   assert.equal(page.posted[1].state.keySet, true)
-  assert.equal(w.ctx.secretsMap.get('apiKey'), 'sk-very-secret')
+  assert.equal(JSON.parse(w.ctx.secretsMap.get('serverKey:s0')).key, 'sk-very-secret')
   // Tied to the server saved now (the default local one here); the page is told which, never the key.
-  assert.equal(w.ctx.secretsMap.get('apiKeyOrigin'), 'http://127.0.0.1:8000')
+  assert.equal(JSON.parse(w.ctx.secretsMap.get('serverKey:s0')).origin, 'http://127.0.0.1:8000')
   assert.equal(page.posted[1].state.keyServer, 'http://127.0.0.1:8000')
   page.send({ op: 'clearKey' })
   await until(() => page.posted.length === 3, 'cleared')
   assert.equal(page.posted[2].state.keySet, false)
-  assert.equal(w.ctx.secretsMap.has('apiKeyOrigin'), false)
+  assert.equal(w.ctx.secretsMap.has('serverKey:s0'), false)
   assert.ok(!JSON.stringify(page.posted).includes('sk-very-secret'))
 })
 
