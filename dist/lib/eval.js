@@ -76,6 +76,8 @@ function createEval(deps) {
     const eff = job.effective || deps.effective()
     const tag = deps.tag ? deps.tag() : null
     const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, passed: [], wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
+    // Calls that failed for want of the model (down, timed out, refused), not for an answer that did not validate.
+    let outages = 0
     const groups = new Set(eff && eff.ok ? eff.groups.map((g) => g.id) : [])
     const ids = deps.cases.ids()
     job.total = ids.length
@@ -101,8 +103,10 @@ function createEval(deps) {
         } catch (e) {
           r = { error: why(e) }
         }
-        if (r.error) err++
-        else if (r.ok) pass++
+        if (r.error) {
+          err++
+          if (r.error !== 'unusable') outages++
+        } else if (r.ok) pass++
       }
       if (err === job.runs) {
         result.errors.push(id)
@@ -129,10 +133,11 @@ function createEval(deps) {
     const nowEff = deps.effective()
     if (!nowEff || nowEff.text !== eff.text || (deps.tag && deps.tag() !== tag)) return null
     if (tag !== null) result.tag = tag
-    // A case that failed with an error (the model went away partway) is a hole in the result: the last good result
-    // stays rather than one that counts fewer cases and reads as a change.
-    if (result.errors.length > 0) {
-      log.warn(`eval: ${result.errors.length} errors; the last result is kept`)
+    // A call the model was not there for (it went away partway) is a hole in the result, even one call of a 3-run
+    // (it turns a right case flaky): the last good result stays. An answer that never validates is the case's own
+    // result ("without a usable answer"), never a reason to keep an older one, or one such case would freeze it.
+    if (outages > 0) {
+      log.warn(`eval: ${outages} calls without the model; the last result is kept`)
       return result
     }
     const last = job.runs === 3 ? await deps.storage.get(LAST3_KEY).catch(() => undefined) : undefined

@@ -237,3 +237,31 @@ test('a run with an error partway keeps the last good result; a model change dur
   assert.equal(await ev.wait(), null)
   assert.deepEqual(storage.map.get(LAST_KEY), good)
 })
+
+test('one call without the model in a 3-run keeps the last result; a case whose answer never validates is still written', T, async () => {
+  const eff = merge(DEFAULT_TEXT, null)
+  const clock = fakeClock()
+  const cases = createCases({ dir: tempDir(), content: contentFor('r1'), clock })
+  await cases.add(seed())
+  await cases.add(seed({ note: 'second' }))
+  const storage = fakeAppStorage()
+  const model = fakeModel(() => verdict({ group: 'today' }))
+  const ev = createEval({ cases, model, effective: () => eff, tag: () => 't', idle: () => true, storage, clock })
+  ev.start({ runs: 3, reason: 'cli' })
+  assert.equal((await ev.wait()).right, 2)
+  const good = storage.map.get(LAST_KEY)
+  // The model is gone for one call of six: not written (that case would read as flaky).
+  let n = 0
+  model.judge = async () => (++n === 2 ? { ok: false, kind: 'down' } : { ok: true, json: verdict({ group: 'today' }), ms: 5 })
+  ev.start({ runs: 3, reason: 'cli' })
+  await ev.wait()
+  assert.deepEqual(storage.map.get(LAST_KEY), good)
+  // One case's answer never validates: that is its result, and the run is written.
+  let k = 0
+  model.judge = async () => (++k === 1 ? { ok: true, json: { nonsense: true }, ms: 5 } : { ok: true, json: verdict({ group: 'today' }), ms: 5 })
+  ev.start({ runs: 1, reason: 'cli' })
+  const r = await ev.wait()
+  assert.equal(r.errors.length + r.counted, 2)
+  assert.notDeepEqual(storage.map.get(LAST_KEY), good, 'written')
+  assert.equal(storage.map.get(LAST_KEY).errors.length, 1)
+})
