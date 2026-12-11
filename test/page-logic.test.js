@@ -32,3 +32,15 @@ test('sendsToText: follows the provider on screen, and the backend\'s answer onl
   assert.equal(P.sendsToText({ selected: 'other', saved: { provider: 'claude', url: saved.url }, describe: { sendsTo: 'Anthropic' }, url: saved.url }), 'Save to see where your items go.')
   assert.equal(P.sendsToText({ selected: undefined, saved, describe: {}, url: '' }), '')
 })
+
+test('errorTarget: each op\'s error beside its control, the poll\'s at the top', () => {
+  assert.equal(P.errorTarget('state'), 'error')
+  assert.equal(P.errorTarget('saved'), 'modelResult')
+  assert.equal(P.errorTarget('savedPolicy'), 'policyResult')
+  assert.equal(P.errorTarget('test'), 'testResult')
+  assert.equal(P.errorTarget('recheck'), 'corrResult')
+  assert.equal(P.errorTarget('openCase'), 'corrResult')
+  assert.equal(P.errorTarget('savedIns'), 'insResult')
+  assert.equal(P.errorTarget('toString'), 'error')
+  assert.equal(P.errorTarget(undefined), 'error')
+})

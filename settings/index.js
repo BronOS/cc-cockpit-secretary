@@ -14,6 +14,11 @@
   const P = window.SecretaryPage
 
   const send = (m) => ccPanel.post(m)
+  // A result line's text; `err` colours it as a failure.
+  const say = (id, text, err = false) => {
+    $(id).textContent = text
+    $(id).classList.toggle('err', err)
+  }
   const radio = (name) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value
 
   function options(select, values, current) {
@@ -243,7 +248,11 @@
 
   ccPanel.onMessage((m) => {
     if (!m || typeof m !== 'object') return
-    $('error').textContent = m.error ? String(m.error) : ''
+    // An error goes beside the control that asked (logic.js errorTarget) and stays until that control's next answer;
+    // the 10 s poll clears only the top box, which holds the poll's own failures.
+    const target = P.errorTarget(m.op)
+    if (m.error && target !== 'testResult') say(target, target === 'error' || target === 'policyResult' ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    else if (!m.error && (target === 'error' || target === 'policyResult' || target === 'modelResult')) say(target, '')
     if (m.state) {
       const first = !state
       state = m.state
@@ -254,16 +263,16 @@
       renderPolicy()
       renderCorrections()
     }
-    if (m.op === 'recheck' && m.result) $('corrResult').textContent = m.result.started ? 'Started.' : `Not started: ${m.result.why}`
-    if (m.op === 'openCase' && !m.error) $('corrResult').textContent = ''
+    if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
+    if (m.op === 'openCase' && !m.error) say('corrResult', '')
     if (m.op === 'test') {
-      $('testResult').textContent = P.testText(m)
+      say('testResult', P.testText(m), !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
       $('test').disabled = false
     }
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
         drafts[level] = null
-        $('insResult').textContent = `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`
+        say('insResult', `Saved as version ${m.result.version}. Groups in force: ${m.result.groups.join(', ')}.`)
         renderIns()
       } else {
         const list = $('insErrors')
@@ -273,7 +282,7 @@
           li.textContent = e
           list.appendChild(li)
         }
-        $('insResult').textContent = 'Not saved.'
+        say('insResult', 'Not saved.', true)
       }
     }
   })
@@ -284,7 +293,7 @@
     el.addEventListener('change', () => {
       drafts[level] = $('text').value
       level = radio('level')
-      $('insResult').textContent = ''
+      say('insResult', '')
       renderIns()
     })
   }
@@ -295,7 +304,7 @@
   })
   $('test').addEventListener('click', () => {
     $('test').disabled = true
-    $('testResult').textContent = 'Testing…'
+    say('testResult', 'Testing…')
     send({ op: 'test', config: config() })
   })
   $('setKey').addEventListener('click', () => {

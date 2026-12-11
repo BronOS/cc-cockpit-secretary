@@ -42,7 +42,17 @@
     return describe && describe.sendsTo ? `Your items are sent to ${describe.sendsTo}.` : 'Your items stay on this computer.'
   }
 
-  const api = { refillModel, testText, sendsToText }
+  /**
+   * Where a reply's error is shown: beside the control that sent it, not at the top of the page (out of sight once the
+   * person scrolled to the instructions). The top box keeps the errors of `hello` and the poll (op `state`). Model
+   * Save, Set key and Clear key all answer `saved`, so they share the line beside Save.
+   */
+  const ERROR_TARGETS = Object.freeze({ state: 'error', saved: 'modelResult', savedPolicy: 'policyResult', test: 'testResult', recheck: 'corrResult', openCase: 'corrResult', savedIns: 'insResult' })
+  function errorTarget(op) {
+    return Object.prototype.hasOwnProperty.call(ERROR_TARGETS, op) ? ERROR_TARGETS[op] : 'error'
+  }
+
+  const api = { refillModel, testText, sendsToText, errorTarget }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
