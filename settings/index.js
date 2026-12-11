@@ -9,6 +9,9 @@
   let level = 'global'
   let dirty = { global: false, project: false }
   let drafts = { global: null, project: null }
+  // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
+  let ownSave = false
+  const P = window.SecretaryPage
 
   const send = (m) => ccPanel.post(m)
   const radio = (name) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value
@@ -237,7 +240,8 @@
     if (m.state) {
       const first = !state
       state = m.state
-      if (first || m.op === 'saved') renderModel()
+      if (P.refillModel({ first, op: m.op, ownSave })) renderModel()
+      if (m.op === 'saved') ownSave = false
       if (first) renderIns()
       renderStatus()
       renderPolicy()
@@ -283,7 +287,10 @@
     })
   }
   $('trial').addEventListener('change', () => send({ op: 'savePolicy', patch: { trial: $('trial').checked } }))
-  $('save').addEventListener('click', () => send({ op: 'saveModel', config: config() }))
+  $('save').addEventListener('click', () => {
+    ownSave = true
+    send({ op: 'saveModel', config: config() })
+  })
   $('test').addEventListener('click', () => {
     $('test').disabled = true
     $('testResult').textContent = 'Testing…'
