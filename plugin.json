@@ -33,6 +33,12 @@
             "description": "The folder with playbooks/<name>.md (and an optional base.md) that the \"# Autopilot\" list of the instructions names. ~ is your home folder; the path must be absolute or start with ~. Autopilot's own folder works as it is. Empty: no playbooks, so no sessions.",
             "default": "~/.config/cc-cockpit-autopilot",
             "maxLength": 1000
+          },
+          "readToRest": {
+            "type": "boolean",
+            "title": "Already read items always go to Rest",
+            "description": "A read item is placed in Rest without asking the model. A new message makes it unread, and it is judged again. Rest is the group named Rest in your instructions (never the filed one); with none, this does nothing.",
+            "default": false
           }
         }
       },

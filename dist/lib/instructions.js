@@ -219,7 +219,17 @@ function validate(text, level, other) {
   return { ok: true, errors: [] }
 }
 
+/**
+ * The group "Already read items always go to Rest" places read items in: the one named Rest, in any case (its id is
+ * `rest`: ids are the names in lower case), and never the special group (filed). Null when there is none: the setting
+ * then does nothing and says so. By its name, not by its place in the list: the groups are free text.
+ */
+function restGroupOf(effective) {
+  const g = effective && Array.isArray(effective.groups) ? effective.groups.find((x) => x.id === 'rest' && !x.special) : null
+  return g ? g.id : null
+}
+
 /** A group's display name: its id with the first letter upper case and dashes as spaces ("needs-reply" → "Needs reply"). */
 const groupName = (id) => (id.charAt(0).toUpperCase() + id.slice(1)).replace(/-/g, ' ')
 
-module.exports = { DEFAULT_TEXT, MAX_BYTES, MAX_GROUPS, GROUP_ID, PLAYBOOK, slugOf, parse, merge, validate, sectionsOf, groupName }
+module.exports = { DEFAULT_TEXT, MAX_BYTES, MAX_GROUPS, GROUP_ID, PLAYBOOK, slugOf, parse, merge, validate, sectionsOf, groupName, restGroupOf }

@@ -535,6 +535,16 @@
       : "Off: Secretary marks read, files and starts sessions as your instructions ask, for items that arrive after the switch, on the sources allowed below. Inbox's Undo takes an action back."
   }
 
+  /**
+   * The Instructions card's warning for "Already read items always go to Rest" (a switch in the form above): on, but no
+   * group is named Rest, so it does nothing. '' when there is nothing to say (off, or a Rest group exists).
+   */
+  function restWarning(status) {
+    const r = status && status.readRest
+    if (!r || !r.on || r.rest) return ''
+    return 'Already read items always go to Rest is on, but no group is named Rest, so it does nothing. Add a group named Rest under # Groups, or turn the setting off.'
+  }
+
   /** The Saved corrections card's head line. `when` formats a time (shortTime in the page). */
   function corrSummary(c, when) {
     if (!c) return ''
@@ -564,7 +574,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, drawnTwin, clearTarget, takeAnswer, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, drawnTwin, clearTarget, takeAnswer, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, restWarning, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

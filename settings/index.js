@@ -360,6 +360,10 @@
     const h = P.heroStatus(state.status, state.describe)
     $('heroStatus').textContent = h.text
     $('heroDot').className = `state-dot ${h.dot}`
+    // The read rule's warning, written only when it changes: rewriting a live region on every poll repeats it.
+    const rw = P.restWarning(state.status)
+    if ($('restWarnText').textContent !== rw) $('restWarnText').textContent = rw
+    $('restWarn').hidden = !rw
     const t = P.heroToday(state.status)
     $('heroToday').textContent = t.text
     $('heroWaiting').hidden = !t.waiting

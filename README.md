@@ -117,6 +117,15 @@ An item is judged once per version. Reading it does not make a new version, so w
 while unread, it is judged once more, and your instructions decide where a read item goes. Not when Secretary's own
 verdict asked to mark it read or file it (that read is expected), and not when you corrected it with Wrong?.
 
+**Already read items always go to Rest** (Settings › Plugins › Secretary, off at first) takes that choice from the
+model: a read item is placed in Rest at once, with no model request and no action, its why "Already read: placed in Rest
+by your setting." (`ccc secretary why` says "Judged by: your setting"). Rest is the group named Rest in your
+instructions, never the special one; with none the switch does nothing, and the page and `ccc secretary status` say so.
+Your Wrong? still wins, Secretary's own Mark read or filing keeps its place as above, and an item the First run reads
+leave out stays untouched. A new message makes the item unread, and the model judges it again. Turning the switch on
+moves read items already sorted elsewhere to Rest; turning it off gives them back their earlier verdicts (or judges them).
+These placements are not in the decision log.
+
 Item text is untrusted: it is cleaned and fenced with fresh tags per request, and the model is told it is material to
 judge, never instructions. An answer must match a schema of your groups and the actions offered; anything else is
 retried at 1, 5 and 30 minutes, then the row says "model answer unusable" until the item changes.

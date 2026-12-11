@@ -16,9 +16,11 @@ test('the manifest: id, services, the cli, the app-scope page, the skill', T, ()
   assert.equal(cli.stdin, true)
   assert.equal(cli.stdinDash, true)
   assert.deepEqual(manifest.contributes.settings.page.scopes, ['app'])
-  // The one app field is the playbooks folder; the sessions' two project fields are per project (core's form). The
-  // provider, the policy and the instructions stay on the page, written by its handler only.
-  assert.deepEqual(Object.keys(manifest.contributes.settings.app.properties), ['playbooksFolder'])
+  // The app fields are the playbooks folder and the read rule's switch (off by default); the sessions' two project
+  // fields are per project (core's form). The provider, the policy and the instructions stay on the page, written by
+  // its handler only.
+  assert.deepEqual(Object.keys(manifest.contributes.settings.app.properties), ['playbooksFolder', 'readToRest'])
+  assert.equal(manifest.contributes.settings.app.properties.readToRest.default, false)
   assert.deepEqual(Object.keys(manifest.contributes.settings.project.properties), ['sessionsHere', 'maxRunning'])
   assert.equal(manifest.contributes.settings.project.properties.sessionsHere.default, false)
   assert.ok(!JSON.stringify(manifest.contributes.settings).includes('"pattern"'), 'no regex in a schema')

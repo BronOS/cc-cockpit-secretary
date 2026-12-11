@@ -408,6 +408,13 @@ function makeWindow(opts = {}) {
   if (opts.instructions) appStorage.map.set('ins', { text: opts.instructions, at: 0, v: 1 })
   const ctx = fakeCtx({ appStorage, storage: opts.storage || fakeAppStorage(), set, exec: claude.exec, dataDir: tempDir(), projectDir: opts.projectDir || '/projects/demo', used: opts.used })
   if (opts.sessions) ctx.sessions = opts.sessions
+  // The schema settings as core gives them: a frozen snapshot replaced on a save, and the listeners told after it.
+  const settingsListeners = []
+  ctx.settings = Object.freeze({ app: Object.freeze({ ...(opts.settings || {}) }), project: Object.freeze({}) })
+  ctx.onSettingsChange = (fn) => {
+    settingsListeners.push(fn)
+    return () => settingsListeners.splice(settingsListeners.indexOf(fn), 1)
+  }
   let n = 0
   const sec = start(ctx, { clock, fetch: server.fetch, rand: () => `${String(++n).padStart(12, '0')}` })
   const w = {
@@ -447,6 +454,11 @@ function makeWindow(opts = {}) {
       return snap
     },
     dispose: () => sec.dispose(),
+    /** A save of the app's schema settings (Settings › Plugins or `ccc plugin config`). */
+    setSettings(app) {
+      ctx.settings = Object.freeze({ app: Object.freeze({ ...app }), project: Object.freeze({}) })
+      for (const fn of [...settingsListeners]) fn(ctx.settings)
+    },
   }
   windows.push(w)
   return w

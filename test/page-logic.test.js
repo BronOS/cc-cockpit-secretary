@@ -155,6 +155,11 @@ test('heroStatus and heroToday: the Trial card\'s lines from engine.status()', (
   assert.deepEqual(P.heroToday({ collected: true, today: { placed: 412, did: 0, would: 12 }, pending: 3, failed: 0 }), { text: 'Today: 412 sorted, 0 acted on, 12 it would have acted on, 3 waiting to be read.', waiting: false })
   assert.deepEqual(P.heroToday({ collected: false, today: { placed: 0, did: 0, would: 0 }, pending: 0, failed: 2 }), { text: 'Today: 0 sorted, 0 acted on, 0 it would have acted on, 2 with no usable answer.', waiting: true })
   assert.match(P.trialHelp(true), /^On: /)
+  // The read rule's warning: only while it is on with no group named Rest.
+  assert.equal(P.restWarning({ readRest: { on: false, rest: null } }), '')
+  assert.equal(P.restWarning({ readRest: { on: true, rest: 'rest' } }), '')
+  assert.equal(P.restWarning({}), '')
+  assert.match(P.restWarning({ readRest: { on: true, rest: null } }), /no group is named Rest/)
   assert.match(P.trialHelp(false), /^Off: /)
 })
 

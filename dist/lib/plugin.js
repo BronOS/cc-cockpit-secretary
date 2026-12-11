@@ -170,6 +170,12 @@ function start(ctx, opts = {}) {
     log,
   })
   const history = createHistory({ store, ledger, memory: (source, id) => (provider ? provider.memoryOf(source, id) : null) })
+  /**
+   * "Already read items always go to Rest": a schema switch (app scope, `ctx.settings` is replaced on a save, so read
+   * fresh). Not a basis part and not part of the saved corrections' tag: the re-check measures the model's answers, and
+   * the rule is applied outside the model (engine.js).
+   */
+  const readRest = () => !!(ctx.settings && ctx.settings.app && ctx.settings.app.readToRest === true)
   engine = createEngine({
     emit: (event, data) => ctx.services.emit(ANNOTATE, event, data),
     sources: () => sources,
@@ -184,6 +190,7 @@ function start(ctx, opts = {}) {
     instructions: async () => effective,
     modelKey,
     firstRun: () => cfg.firstRun,
+    readRest,
     projectDir: ctx.projectDir || '',
     lookups,
     clock,
@@ -303,7 +310,8 @@ function start(ctx, opts = {}) {
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     // A servers edit alone keeps the basis: rebasis then only resets the engine's model state (a server fixed on the page
     // is asked at once, not after the old one's backoff) and wakes it.
-    if (after !== before || serversSig() !== serversBefore) await engine.rebasis()
+    // The read rule's switch too: a flip re-places at once (read items to Rest, or back to their model verdicts).
+    if (after !== before || serversSig() !== serversBefore || readRest() !== engine.ruleOn()) await engine.rebasis()
     // The saved corrections are re-checked once after a Save, in the window that saved: with Claude these are real
     // turns, and every open project window re-checking every change spent them many times over. Other windows show
     // their last result as stale (its tag is not today's) with Re-check beside it. Compared with the tag from before
@@ -417,6 +425,14 @@ function start(ctx, opts = {}) {
     stopped = true
     if (timer !== null) clock.clearTimeout(timer)
   })
+
+  // A save of the schema settings (the read rule's switch): re-placed now, not at the next minute.
+  if (typeof ctx.onSettingsChange === 'function') {
+    const off = ctx.onSettingsChange(() => {
+      if (!stopped) void refresh().catch((e) => log.warn(`settings: ${why(e)}`))
+    })
+    disposers.push(off)
+  }
 
   // ---- instructions, for the CLI and the page ----
 
