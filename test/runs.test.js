@@ -159,3 +159,56 @@ test('a restart: a mark with no record, or a record not matched to its tab yet, 
   await r2.load()
   assert.equal(r2.runTabOf('tab-1'), 'restoring')
 })
+
+test('a restart that leaves a restored run unmatched: every tab seen during the grace that no record claimed stays refused until it closes', T, async () => {
+  const storage = fakeStorage()
+  let t = NOW
+  await storage.set(RUNS.KEY, [{ source: SRC, itemId: 'A', tabId: 'tab-1', sessionId: 's1', rule: 'down', openedAt: NOW - 1000, runId: 'r0123456789ab' }])
+  await storage.set(RUNS.OPENING_KEY, [{ runId: 'r0123456789ac', at: NOW - 1000 }])
+  const runs = RUNS.createRuns({ storage, now: () => t })
+  await runs.load()
+  // During the grace: tab-5 is the restored run (same session), tab-7 and tab-8 are tabs no record claims.
+  const list = [{ tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }, { tabId: 'tab-7', sessionId: 'x', status: 'waiting' }, { tabId: 'tab-8', sessionId: 'y', status: 'waiting' }]
+  await runs.reconcile(list)
+  // The grace ends with the orphan mark unmatched: the tabs seen then stay refused, a new tab does not.
+  t = NOW + RUNS.RESTORE_GRACE_MS
+  const tab9 = { tabId: 'tab-9', sessionId: 'z', status: 'waiting' }
+  const out = await runs.reconcile([...list, tab9])
+  assert.equal(out.orphans, 1)
+  assert.equal(runs.runTabOf('tab-5'), 'run')
+  assert.equal(runs.runTabOf('tab-7'), 'suspect')
+  assert.equal(runs.runTabOf('tab-8'), 'suspect')
+  assert.equal(runs.runTabOf('tab-9'), false, 'opened after the grace: not one from before the restart')
+  // tab-7 closes: only it is free of the refusal (a new tab with that id would be a new tab).
+  await runs.reconcile([list[0], list[2], tab9])
+  await runs.reconcile([list[0], { ...list[1] }, list[2], tab9])
+  assert.equal(runs.runTabOf('tab-7'), false)
+  assert.equal(runs.runTabOf('tab-8'), 'suspect')
+})
+
+test('a restart where every restored run was matched leaves no suspect', T, async () => {
+  const storage = fakeStorage()
+  let t = NOW
+  await storage.set(RUNS.KEY, [{ source: SRC, itemId: 'A', tabId: 'tab-1', sessionId: 's1', rule: 'down', openedAt: NOW - 1000, runId: 'r0123456789ab' }])
+  const runs = RUNS.createRuns({ storage, now: () => t })
+  await runs.load()
+  const list = [{ tabId: 'tab-7', sessionId: 'x', status: 'waiting' }]
+  await runs.reconcile(list)
+  assert.equal(runs.runTabOf('tab-7'), 'restoring')
+  await runs.reconcile([...list, { tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }])
+  assert.equal(runs.runTabOf('tab-7'), false, 'all matched: the tab seen meanwhile is the person\'s')
+  t = NOW + RUNS.RESTORE_GRACE_MS
+  await runs.reconcile([...list, { tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }])
+  assert.equal(runs.runTabOf('tab-7'), false)
+  // A restored record whose tab never came back counts as unmatched: the tabs seen during the grace stay refused.
+  const s2 = fakeStorage()
+  let t2 = NOW
+  await s2.set(RUNS.KEY, [{ source: SRC, itemId: 'A', tabId: 'tab-1', rule: 'down', openedAt: NOW - 1000, runId: 'r0123456789ab' }])
+  const r2 = RUNS.createRuns({ storage: s2, now: () => t2 })
+  await r2.load()
+  await r2.reconcile(list)
+  t2 = NOW + RUNS.RESTORE_GRACE_MS
+  const o2 = await r2.reconcile(list)
+  assert.equal(o2.dropped.length, 1)
+  assert.equal(r2.runTabOf('tab-7'), 'suspect')
+})

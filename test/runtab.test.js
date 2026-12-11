@@ -143,6 +143,12 @@ test('the run\'s mark cannot be stored before opening: no tab, the claim release
   assert.equal(w.ctx.started.length, 0)
 })
 
+test('the refusal texts name a suspect tab and a restart in progress', T, async () => {
+  const { runTabRefusal } = require('../dist/lib/runtab')
+  assert.match(runTabRefusal('suspect', 'set the instructions'), /could not be matched.*until it closes/)
+  assert.match(runTabRefusal('restoring', 'set the instructions'), /try again in a minute/)
+})
+
 test('isRunTab fails closed: an unreadable or malformed record list, a memory that throws', T, async () => {
   const bad = (v) => ({ get: async () => v })
   assert.equal(await createRunTab(bad({ tabId: 'tab-1' }))('tab-1'), 'unreadable', 'not a list')

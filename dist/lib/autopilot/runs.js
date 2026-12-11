@@ -46,6 +46,8 @@ const KEY = 'runs'
 // run id. One left at a start means a tab may be open whose record never reached storage.
 const OPENING_KEY = 'runs-opening'
 const MARKS_MAX = 50
+// Tabs a restart could not rule out as run tabs, kept at most (a window has far fewer tabs).
+const SUSPECTS_MAX = 500
 const RUNS_MAX = 200
 const QUEUE_MAX = 50
 const FRESH_MS = 30000
@@ -111,6 +113,11 @@ function createRuns({ storage, now = Date.now }) {
   const startedAt = now()
   // Stored opening marks (OPENING_KEY); `orphan` on one an earlier host run left with no saved record.
   let marks = []
+  // Tabs seen while restoring that no record claimed: any may be a run tab that could not be matched. Cleared when
+  // every restored run was matched; kept (each until its tab closes) when the grace ended with one unmatched
+  // (`unresolved`), fail closed.
+  const suspects = new Set()
+  let unresolved = false
   // An open() that resolved with no tab id (an app that does not give one): that tab cannot be told from the
   // person's, so every Claude tab is treated as a run tab until the host restarts (runTabOf).
   let blind = false
@@ -189,6 +196,8 @@ function createRuns({ storage, now = Date.now }) {
         if (!tab) {
           const grace = loaded.has(k) ? t - startedAt < RESTORE_GRACE_MS : t - rec.openedAt < FRESH_MS
           if (seen.has(k) || !grace) {
+            // A restored run never matched to a tab: its tab, if open, is one of the suspects.
+            if (loaded.has(k) && !seen.has(k)) unresolved = true
             records.delete(k)
             pending.delete(k)
             seen.delete(k)
@@ -219,8 +228,17 @@ function createRuns({ storage, now = Date.now }) {
           out.endedEarly.push({ key: k, ...rec })
         }
       }
+      // Suspects: while restoring, every tab no record holds; then only the open ones, and none once all was matched.
+      const held = new Set([...records.values()].map((r) => r.tabId))
+      const open = new Set(sessions.map((s) => s.tabId))
+      if (restoring()) {
+        for (const s of sessions) if (typeof s.tabId === 'string' && s.tabId && !held.has(s.tabId) && suspects.size < SUSPECTS_MAX) suspects.add(s.tabId)
+      }
+      for (const id of [...suspects]) if (!open.has(id) || held.has(id)) suspects.delete(id)
+      if (!restoring() && !unresolved && !marks.some((m) => m.orphan)) suspects.clear()
       // The grace is over: an orphan mark's tab, if any, cannot be named any more; dropped (logged by the caller).
       if (t - startedAt >= RESTORE_GRACE_MS && marks.some((m) => m.orphan)) {
+        unresolved = true
         out.orphans = marks.filter((m) => m.orphan).length
         marks = marks.filter((m) => !m.orphan)
         // A failed write only leaves them for the next load (orphans again for its grace); never lose `out`.
@@ -277,13 +295,15 @@ function createRuns({ storage, now = Date.now }) {
      * stops, even when the record's save failed: 'run' for a recorded tab; 'opening' while any open() is in flight
      * (its tab id is not known yet, and its prompt may run before open() resolves), for every tab; 'unknown' after an
      * open that gave no tab id, for every tab; 'restoring' while restored runs are not matched to their tabs yet (see
-     * `restoring`), for every tab; false otherwise. A project's tabs all live in its one window, so this
+     * `restoring`), for every tab; 'suspect' for a tab seen then that no record claimed, when the grace ended with a
+     * restored run unmatched (until that tab closes); false otherwise. A project's tabs all live in its one window, so this
      * host opened every run tab a `ccc` call here can come from.
      */
     runTabOf(tabId) {
       if (blind) return 'unknown'
       if (opening.size) return 'opening'
       if (restoring()) return 'restoring'
+      if (suspects.has(tabId) && (unresolved || restoring())) return 'suspect'
       for (const rec of records.values()) if (rec.tabId === tabId) return 'run'
       return false
     },
