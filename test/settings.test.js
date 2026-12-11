@@ -28,7 +28,7 @@ test('the page: state on hello, the key set and cleared but never posted back', 
   assert.ok(!JSON.stringify(page.posted).includes('sk-very-secret'))
 })
 
-test('the page: a model save is checked, Test saves first and judges one made-up item', T, async () => {
+test('the page: a model save is checked; Test tries the fields as shown without saving them', T, async () => {
   const w = makeWindow()
   await w.sec.ready
   const page = w.ctx.openPage('app')
@@ -41,7 +41,8 @@ test('the page: a model save is checked, Test saves first and judges one made-up
   const t = page.posted[1].test
   assert.equal(t.health.state, 'ready')
   assert.equal(t.judge.ok, true)
-  assert.equal(w.appStorage.map.get('model').provider, 'other')
+  assert.equal(w.appStorage.map.get('model').provider, 'claude', 'nothing saved by Test')
+  assert.equal(page.posted[1].state.config.provider, 'claude')
   assert.equal(w.server.chats.length, 1)
   assert.match(w.server.chats[0].messages[1].content, /Lunch on Friday/)
 })

@@ -64,13 +64,16 @@ function start(ctx, opts = {}) {
   let texts = { global: DEFAULT_TEXT, project: '' }
   let effective = merge(DEFAULT_TEXT, '')
 
-  const model = createModel(() => cfg, {
+  const modelDeps = {
     exec: (argv, o) => ctx.exec(argv, o),
     fetch: opts.fetch || ((...a) => globalThis.fetch(...a)),
     secrets: ctx.secrets,
     clock,
     log,
     dataDir: ctx.dataDir,
+  }
+  const model = createModel(() => cfg, {
+    ...modelDeps,
     // The stored settings, read at each request: a save in another window takes effect before this one's refresh.
     fresh: () => store.getModel(),
     changed: () => void refresh(),
@@ -647,16 +650,17 @@ function start(ctx, opts = {}) {
         })
       }
       if (op === 'test') {
-        // The fields as shown are saved first, so Test checks what the person sees.
+        // The fields as shown, tried without saving them: Test must not switch every window's provider. The key stays
+        // tied to the saved server, so a typed new server is tried without it.
         return void reply('test', async () => {
+          let tried = model
           if (isObj(own(m, 'config'))) {
-            const next = configOf({ ...cfg, ...m.config })
+            const next = configOf({ ...configOf(await store.getModel()), ...m.config })
             const bad = next.provider === 'other' ? urlProblem(next.url) : null
             if (bad) return { error: bad }
-            await store.setModel(next)
-            await refresh()
+            tried = createModel(() => next, { ...modelDeps, fresh: () => next, changed: () => {} })
           }
-          return { ...(await test()), ...(await state()) }
+          return { ...(await test(tried)), ...(await state()) }
         })
       }
       if (op === 'recheck') {
@@ -688,7 +692,7 @@ function start(ctx, opts = {}) {
   }
 
   /** The page's Test: the health check, then one tiny made-up item judged with the instructions in force. */
-  async function test() {
+  async function test(model) {
     const t0 = clock.now()
     const health = await model.health()
     if (health.state !== 'ready') return { test: { health: { state: health.state, reason: health.reason || '' } } }
