@@ -37,6 +37,8 @@ const { PROMPT_VERSION, CHARS_PER_TOKEN, systemOf, userOf, freshTags, zone } = r
 const { dayOf, h, keyOf, realClock, why, withTimeout } = require('./util')
 
 const RETRY_MS = Object.freeze([60000, 5 * 60000, 30 * 60000])
+/** A failed read of a source's first-sight time is tried again after this. */
+const BASELINE_RETRY_MS = 30000
 const CONTENT_MS = 25000
 const CONTENT_GAP_MS = 2000
 const SOURCE_NULLS = 3
@@ -88,6 +90,7 @@ function createEngine(deps) {
   const baselines = new Map()
   /** Items this project judged or took a verdict for (this window, or found in the store at first sight). */
   const judgedHere = new Set()
+  const baselineRetry = new Set()
   /** key -> the first rev this window saw for the item (a later rev is a change: judged whatever its time) */
   const firstSeen = new Map()
   const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
@@ -248,7 +251,16 @@ function createEngine(deps) {
     if (view && view.loaded && !baselines.has(pluginId)) {
       const b = await deps.store.baseline(deps.projectDir, pluginId)
       if (disposed) return
-      baselines.set(pluginId, b)
+      if (typeof b === 'number') baselines.set(pluginId, b)
+      else if (!baselineRetry.has(pluginId)) {
+        // A failed read is not this source's answer for the window's life (nothing older would ever be judged): tried
+        // again shortly, and meanwhile only items judged here before are.
+        baselineRetry.add(pluginId)
+        clock.setTimeout(() => {
+          baselineRetry.delete(pluginId)
+          if (!disposed) reconcile(pluginId).catch(() => {})
+        }, BASELINE_RETRY_MS)
+      }
     }
     const fresh = new Map()
     const firstSight = []

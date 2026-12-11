@@ -422,3 +422,19 @@ test('first run "new" after a restart: an item judged because it changed keeps i
   assert.equal(server.chats.length, 1, 'from the cache')
 })
 
+test('a failed read of the first-sight time is tried again, not kept for the window\'s life', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  appStorage.fail = (op, k) => k.startsWith('b:')
+  // b is newer than the time the store will take once it can be read; nothing changes in the source meanwhile.
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() + 120000)])
+  const w = makeWindow({ clock, appStorage, sources: [src], model: { firstRun: 'new' } })
+  await w.collect()
+  await clock.advance(5000)
+  assert.equal(w.server.chats.length, 0)
+  appStorage.fail = null
+  for (let i = 0; i < 20; i++) await clock.advance(2000)
+  assert.equal(w.server.chats.length, 1, 'the new item is judged once the time is read')
+  assert.deepEqual(w.labels('mail', 'b'), ['sec:today'])
+  assert.equal(w.last('mail', 'a'), undefined)
+})
