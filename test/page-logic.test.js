@@ -137,6 +137,10 @@ test('logRows: would-do, sessions and done in one list, newest first, each actio
   assert.deepEqual(rows[5].acts, [{ text: 'Would start night-incident', kind: 'auto' }, { text: 'Not allowed: mark read', kind: 'refused' }, { text: 'Cap reached', kind: 'cap' }])
   assert.deepEqual([rows[6].group, rows[6].acts], ['filed', [{ text: 'Would file', kind: 'would' }]], 'an older host: ids as they are')
   assert.deepEqual(P.logRows(undefined, [null, 7]), [])
+  // A filing names where it goes, beside the keep group it waits in (QA V1).
+  const filing = [{ at: 1, title: 'Digest', group: 'fyi', groupName: 'FYI', would: ['markRead', 'file'], wouldLabels: ['Mark read', 'File'], refused: [] }]
+  assert.deepEqual(P.logRows(filing, [], { groupNames: { filed: 'Filed' }, special: 'filed' })[0].acts, [{ text: 'Would mark read', kind: 'would' }, { text: 'Would file to Filed', kind: 'would' }])
+  assert.deepEqual(P.logRows(filing, [], { groupNames: {}, special: null })[0].acts[1], { text: 'Would file', kind: 'would' }, 'no special group: nothing to name')
 })
 
 test('heroStatus and heroToday: the Trial card\'s lines from engine.status()', () => {

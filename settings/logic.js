@@ -175,7 +175,11 @@
    * done, undone or plain, for its colour. Group names and action labels come from the host beside the ids; an older
    * host's ids are shown as they are.
    */
-  function logRows(recent, done) {
+  function logRows(recent, done, ins) {
+    // A filing names where it goes ("Would file to Filed"): a filing waits in its keep group ("FYI") until it is filed,
+    // and a bare "Would file" beside "FYI" read as if the two disagreed (QA V1; names.js actionWords says the same).
+    // `ins`: the state's instructions ({ groupNames, special }); without it a filing is a bare "Would file".
+    const fileTo = ins && ins.special ? groupName(ins.special, ins.groupNames) : null
     const rows = []
     for (const r of Array.isArray(recent) ? recent : []) {
       if (!r || typeof r !== 'object') continue
@@ -183,9 +187,10 @@
         rows.push({ at: r.at, title: String(r.title || ''), why: String(r.note || ''), group: '', acts: [{ text: `Started ${r.playbook}`, kind: 'auto' }] })
         continue
       }
-      const labels = Array.isArray(r.wouldLabels) ? r.wouldLabels : Array.isArray(r.would) ? r.would : []
-      const acts = labels.map((l) => {
-        const t = `would ${low(l)}`
+      const ids = Array.isArray(r.would) ? r.would : []
+      const labels = Array.isArray(r.wouldLabels) ? r.wouldLabels : ids
+      const acts = labels.map((l, i) => {
+        const t = ids[i] === 'file' && fileTo ? `would file to ${fileTo}` : `would ${low(l)}`
         return { text: cap(t), kind: noteKind(t) }
       })
       for (const n of Array.isArray(r.refused) ? r.refused : []) acts.push({ text: cap(String(n)), kind: noteKind(n) })
