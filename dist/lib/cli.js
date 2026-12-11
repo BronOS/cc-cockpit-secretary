@@ -226,7 +226,10 @@ function statusText(s) {
   lines.push(`Items: ${s.engine.items} in the feeds, ${s.engine.judged} judged, ${s.engine.pending} not judged yet, ${s.engine.failed} gave no usable answer; queue ${s.engine.queue}`)
   lines.push(`Today: ${s.engine.today.placed} placed, ${s.engine.today.did} acted on, ${s.engine.today.would} with something it would do${s.engine.medianMs !== null ? `; ${(s.engine.medianMs / 1000).toFixed(1)} s per item` : ''}`)
   const c = s.engine.counters
-  lines.push(`Since start: ${c.requests} requests, ${c.cacheHits} from the cache, ${c.invalid} unusable answers, ${c.timeouts} timeouts`)
+  // A window's own counters: another window, or this one before a restart, may have asked for the verdicts it took
+  // from the cache. The app-wide line says how many requests were made today.
+  lines.push(`This window since it started: ${c.requests} requests, ${c.cacheHits} verdicts taken from the cache (asked by another window or before a restart), ${c.invalid} unusable answers, ${c.timeouts} timeouts`)
+  if (typeof s.requestsToday === 'number') lines.push(`Model requests today, all windows: ${s.requestsToday}`)
   if (s.engine.lastError) lines.push(`Last error: ${s.engine.lastError.category}${s.engine.lastError.code !== null ? ` ${s.engine.lastError.code}` : ''}`)
   return lines.join('\n')
 }
@@ -257,7 +260,7 @@ const sessionLine = (e) => `${time(e.at)}  ${oneLine(e.title || e.id || '', 60)}
 const logLine = (e) =>
   e.kind === 'session'
     ? sessionLine(e)
-    : `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (${e.keep})` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
+    : `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (shown in ${e.keep} until filed)` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
 
 function policyText(p) {
   const lines = []

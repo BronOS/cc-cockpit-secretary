@@ -251,3 +251,13 @@ test('the provider: a sync at start and on snapshot, pending rows with no group,
   assert.match(snap.status.text, /^trial/)
   assert.deepEqual(await w.ctx.provided['inbox-placement'].describe(), { label: 'Secretary', features: [] })
 })
+
+test('a read item that offers Mark unread: the model is never offered it, and the row never says "would markUnread"', T, async () => {
+  const clock = fakeClock()
+  const read = item('a', 'r1', clock.now() - MIN, { read: true, actions: [{ id: 'open', label: 'Open' }, { id: 'markUnread', label: 'Mark unread' }] })
+  const { w, server } = await live({ group: 'fyi', keep: 'fyi', actions: [] }, { clock, items: [read], trial: true })
+  const schema = server.chats[0].response_format.json_schema.schema
+  assert.ok(!JSON.stringify(schema).includes('markUnread'))
+  assert.doesNotMatch(server.chats[0].messages[1].content, /markUnread/)
+  assert.equal(w.placement('mail', 'a').notes, undefined)
+})

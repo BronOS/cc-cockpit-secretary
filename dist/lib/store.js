@@ -187,6 +187,16 @@ function createStore(app, project, opts = {}) {
     return { record, first, firstAt: firstOfRev }
   }
 
+  /**
+   * Today's judging requests across every window and project (`d:<day>:req`, pruned with the other day keys): a
+   * window's own counters start at 0 and miss what another window or the run before a restart asked.
+   */
+  const countRequest = () => app.increment(`d:${dayOf(clock.now())}:req`)
+  async function requestsToday() {
+    const n = await app.get(`d:${dayOf(clock.now())}:req`)
+    return typeof n === 'number' ? n : 0
+  }
+
   /** The item went from unread to read at `rev` after a verdict judged it unread (history's "handled"). */
   async function noteRead(source, id, rev) {
     const rec = await getItem(source, id)
@@ -366,7 +376,19 @@ function createStore(app, project, opts = {}) {
     const job = logChain.then(async () => {
       const raw = await project.get('log').catch(() => undefined)
       const list = Array.isArray(raw) ? raw : []
-      await project.set('log', [...list, ...entries].slice(-KEEP.log))
+      // A decision is logged once per (item, rev, basis): each start shows the verdicts it takes from the cache again,
+      // and with the judge time kept they would come back as exact copies.
+      const idOf = (e) => (isObj(e) && e.kind !== 'session' && typeof e.basis === 'string' ? JSON.stringify([e.source, e.id, e.rev, e.basis]) : null)
+      const seen = new Set(list.map(idOf).filter(Boolean))
+      const fresh = entries.filter((e) => {
+        const k = idOf(e)
+        if (!k) return true
+        if (seen.has(k)) return false
+        seen.add(k)
+        return true
+      })
+      if (!fresh.length) return
+      await project.set('log', [...list, ...fresh].slice(-KEEP.log))
     })
     logChain = job.catch(() => {})
     return job
@@ -431,7 +453,7 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
+  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

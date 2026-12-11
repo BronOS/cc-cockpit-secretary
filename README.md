@@ -11,7 +11,9 @@ summary, the reason, notes, **Wrong?** and **Undo**. It also provides `inbox-ann
 Settings › Secretary, "What Secretary may do":
 
 - **Trial mode** (on at first): nothing is acted on; each row says what would have been done ("would mark read",
-  "would file").
+  "would file to Filed"). An item the model would file stays in its keep group (the answer's second choice, FYI say)
+  until it is filed, so its row reads "FYI" with "would file to Filed": filing is exactly the special group, and the
+  model is never offered a separate "file" action.
 - With Trial mode off, Secretary **marks read** and **files** what your instructions ask, on each source whose **Act on
   its items** is on. Only news: an item's first verdict, for items that arrived after the source was first seen here
   and judged after the switch. A re-judge (after an instructions edit) only re-places. Nothing in the first group gets a

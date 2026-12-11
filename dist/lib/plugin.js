@@ -36,6 +36,7 @@ const { createCases } = require('./cases')
 const { createEval } = require('./eval')
 const { createImprove } = require('./improve')
 const { jiraKeysOf } = require('./engine')
+const { namedEntry, groupNames, actionWords } = require('./names')
 const { isObj, own, realClock, why, withTimeout } = require('./util')
 
 const fsp = require('node:fs/promises')
@@ -384,7 +385,8 @@ function start(ctx, opts = {}) {
 
   const status = async () => {
     const p = actor.policy()
-    return { provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
+    const requestsToday = await store.requestsToday().catch(() => null)
+    return { requestsToday, provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
   }
   /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
   const explainOf = (source, id) => {
@@ -411,7 +413,8 @@ function start(ctx, opts = {}) {
         status,
         instructions,
         explain: (source, id) => explainOf(source, id),
-        readLog: () => store.readLog(),
+        // Group names as the instructions write them and actions in words (the stored log keeps ids).
+        readLog: async () => (await store.readLog()).map((e) => namedEntry(e, effective)),
         policy: async () => policyView(),
         isRunTab,
         stop: (runId, tabId) => sessions.stop(runId, tabId),
@@ -513,12 +516,13 @@ function start(ctx, opts = {}) {
       const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
       const isStart = (e) => e.kind === 'session' && e.step === 'start'
+      const groupName = groupNames(effective)
       const recent = (await store.readLog()).filter((e) => isStart(e) || (e.would && e.would.length) || (e.refused && e.refused.length)).slice(-30).reverse()
       return {
         state: {
           policy: policyView(),
-          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : { at: e.at, title: e.title, group: e.keep && e.group === effective.special ? e.keep : e.group, would: e.would || [], refused: (e.refused || []).map((r) => r.note), why: e.why })),
-          done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, undone: r.undone !== undefined })),
+          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : { at: e.at, title: e.title, group: groupName(e.keep && e.group === effective.special ? e.keep : e.group), would: (e.would || []).map((a) => actionWords(a, effective.special ? groupName(effective.special) : null)), refused: (e.refused || []).map((r) => r.note), why: e.why })),
+          done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: actionWords(r.action), undone: r.undone !== undefined })),
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,

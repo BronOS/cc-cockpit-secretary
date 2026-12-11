@@ -31,7 +31,8 @@
 const { annotationOf } = require('./annotate')
 const { schemaOf, checkAnswer } = require('./answer')
 const { contentOf } = require('./content')
-const { offerOf } = require('./offer')
+const { offerOf, OFFERED, isPlaybookAction } = require('./offer')
+const mayOffer = (id) => OFFERED.has(id) || isPlaybookAction(id)
 const { PROMPT_VERSION, CHARS_PER_TOKEN, systemOf, userOf, freshTags, zone } = require('./prompt')
 const { dayOf, h, keyOf, realClock, why, withTimeout } = require('./util')
 
@@ -479,6 +480,11 @@ function createEngine(deps) {
   function apply(key, v, outcome) {
     const it = items.get(key)
     if (!it || it.rev !== v.rev) return
+    // A model verdict's picks are only actions the offer can ever hold: the basis does not cover the offer, so a cached
+    // verdict judged under a wider one (Mark unread on a read item, before the offer became an allow-list) would still
+    // show and log "would mark unread". Not the item's offer now: a Mark read Secretary did takes Mark read out of it,
+    // and the row must keep the pick (its Wrong? "Should not mark read" undoes it). The person's verdict is kept as is.
+    if (v.by !== 'person' && Array.isArray(v.actions) && v.actions.some((a) => !mayOffer(a))) v = { ...v, actions: v.actions.filter(mayOffer) }
     results.set(key, v)
     const q = queue.get(key)
     if (q && q.rev === v.rev) queue.delete(key)
@@ -496,7 +502,9 @@ function createEngine(deps) {
       const o = outcome || { did: [], would: picks, refused: [] }
       if (o.would.length) today.would++
       if (o.did.length) today.did++
-      pendingLog.push({ at: clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would: o.would, did: o.did, refused: o.refused, by: v.by })
+      // The time the model judged it (a verdict taken from the cache keeps its own), not the moment this window showed
+      // it: a start that takes 90 cached verdicts would otherwise log them all at one time.
+      pendingLog.push({ at: typeof v.at === 'number' && v.at > 0 ? v.at : clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would: o.would, did: o.did, refused: o.refused, by: v.by })
       scheduleLog()
     }
   }
@@ -566,6 +574,7 @@ function createEngine(deps) {
   /** One model call and its check; null when it failed (the queue entry is already rescheduled). */
   async function ask(q, userText, sent) {
     counters.requests++
+    if (deps.store.countRequest) deps.store.countRequest().catch(() => {})
     const res = await deps.model.judge({ system: systemOf(eff.text), user: userText, schema: schemaOf(sent) })
     if (!res.ok) {
       if (res.kind === 'timeout') {
