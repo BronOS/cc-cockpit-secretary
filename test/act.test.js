@@ -24,13 +24,13 @@ async function live(v, opts = {}) {
   return { w, src, clock, appStorage, server }
 }
 
-test('Trial off: an action the instructions ask for is run, recorded and undoable; the row says nothing more', T, async () => {
+test('Trial off: an action the instructions ask for is run, recorded and undoable; the row says what was done', T, async () => {
   const { w, src } = await live({ group: 'fyi', keep: 'fyi', actions: ['markRead'] })
   assert.deepEqual(src.acts, [{ id: 'a', action: 'markRead' }])
   const p = w.placement('mail', 'a')
   assert.equal(p.state, 'judged')
   assert.equal(p.group, 'fyi')
-  assert.equal(p.notes, undefined)
+  assert.deepEqual(p.notes, ['marked read'])
   assert.deepEqual(p.rowActions.map((a) => a.id), ['wrong', 'undo'])
   assert.ok([...w.appStorage.map.keys()].some((k) => k.startsWith(`u:${dayOf(w.clock.now())}:`)))
   assert.equal(w.appStorage.map.get(`d:${dayOf(w.clock.now())}:act`), 1)
@@ -46,6 +46,7 @@ test('Trial on (the default): nothing runs; the row says would', T, async () => 
 test('filing: the row goes to the special group, today counts it, Undo takes it back to keep with a correction', T, async () => {
   const { w, src, clock } = await live({ group: 'filed', keep: 'fyi', actions: [] })
   assert.equal(w.placement('mail', 'a').group, 'filed')
+  assert.deepEqual(w.placement('mail', 'a').notes, ['filed to Filed'], 'the group by its name as written')
   const sync = w.lastSync()
   assert.equal(sync.data.groups.find((g) => g.id === 'filed').today, 1)
   assert.equal(sync.data.groups[0].badge, true)

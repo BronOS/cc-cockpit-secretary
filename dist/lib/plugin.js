@@ -196,12 +196,12 @@ function start(ctx, opts = {}) {
     cases,
     model,
     effective: () => effective,
-    // Nothing waits to be judged and the model is not known to be down. After a Save its state reads "unknown"
+    // Nothing due to be judged and the model is not known to be down. After a Save its state reads "unknown"
     // until the next request (the live queue may be empty: corrected rows are not re-judged), so "ready" would wait
-    // for ever.
+    // for ever. An item waiting out its retry is not due: one answer that never validates held a run for ~36 minutes.
     idle: () => {
       const s = engine.status()
-      return s.queue === 0 && s.model.state !== 'down' && s.model.state !== 'misconfigured'
+      return s.due === 0 && s.model.state !== 'down' && s.model.state !== 'misconfigured'
     },
     storage: evalStorage,
     clock,

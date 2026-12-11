@@ -20,6 +20,7 @@ const { sourceRule } = require('./policy')
 const { isPlaybookAction, AUTOPILOT, offerOf } = require('./offer')
 const { actionHash } = require('./ledger')
 const { realClock, why, withTimeout, keyOf } = require('./util')
+const { groupNames } = require('./names')
 
 const ACT_MS = 20000
 const PAUSED_TEXT = 'Secretary paused automatic actions for today: the daily limit of 100 items is reached. Sorting and summaries go on.'
@@ -259,8 +260,20 @@ function createActor(deps) {
   function notesFor(entry, ourBasis) {
     const d = decided.get(entry.key)
     const base = d && d.rev === entry.it.rev ? d.notes : entry.verdict ? preview(entry.it, entry.verdict).notes : []
-    const other = deps.ledger.liveFor(entry.it.source, entry.it.id, entry.it.rev).some((r) => r.action === 'markRead' && r.basis && ourBasis && r.basis !== String(ourBasis).slice(0, 8))
-    return notesOf([...(other ? ['marked read by another project'] : []), ...base])
+    const recs = deps.ledger.liveFor(entry.it.source, entry.it.id, entry.it.rev)
+    const isOther = (r) => !!(r.basis && ourBasis && r.basis !== String(ourBasis).slice(0, 8))
+    const other = recs.some((r) => r.action === 'markRead' && isOther(r))
+    // What Secretary did to this rev, said on the row beside its Undo (an acted row showed Undo with nothing saying
+    // what it would undo). The person's own filing from Wrong? is not Secretary's (basis "person").
+    const e = deps.effective ? deps.effective() : null
+    const name = groupNames(e)
+    const done = []
+    for (const r of recs) {
+      if (isOther(r) || r.basis === 'person') continue
+      if (r.action === 'markRead') done.push('marked read')
+      else if (r.action === 'file' && e && e.special) done.push(`filed to ${name(e.special)}`)
+    }
+    return notesOf([...(other ? ['marked read by another project'] : []), ...done, ...base])
   }
 
   /**

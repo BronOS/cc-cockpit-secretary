@@ -154,3 +154,16 @@ test('the watch asks Jira nothing before Inbox collects this window', T, async (
   await w.sec.watch.tick()
   assert.ok(jira.calls.slice(before).includes('issue:CP-5'))
 })
+
+test('a re-check does not wait for an item waiting out its retry', T, async () => {
+  const x = await setup()
+  await wrong(x, 'a', { group: 'today' })
+  await until(() => x.w.sec.cases.count() === 1, 'saved')
+  // Item c's answers never validate from now on: it waits 1, 5 and 30 minutes between tries.
+  x.server.chat = (body) => (/Title: Title c\n/.test(body.messages[1].content) ? chatAnswer('not a verdict') : byTitle(body))
+  const set = await x.w.run(['instructions', 'set', '-'], { stdin: DEFAULT_TEXT + '\n# Notes\nmore\n' })
+  assert.equal(set.code, 0, set.stderr)
+  await settle(x)
+  assert.ok(x.w.sec.engine.status().queue >= 1, 'c still queued for its retry')
+  assert.match((await x.w.run(['eval', 'status'])).stdout, /one run: 1 of 1 still right/)
+})
