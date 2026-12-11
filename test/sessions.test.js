@@ -821,14 +821,17 @@ test('the paste check re-reads the pending entry after its await: a newer rev is
   const u = await running()
   u.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }]
   await u.push([down('b')])
+  // Rev c through the feed, as a real change comes: its onFeed job runs after this delivery, on the same queue.
   u.feed.onContent = () => {
     u.feed.onContent = null
-    u.s.runs.setPending(SRC, 'A', down('c'))
+    u.feed.items = [down('c')]
+    u.s.onFeed(SRC)
   }
   await u.set('tab-1', { status: 'waiting' })
-  assert.ok(!u.log().some((e) => /^update rev b delivered/.test(e.note || '')), 'rev b is not pasted')
-  assert.equal(u.sess.sent.length, 0)
-  assert.equal(rec(u).pending, 'c', 'rev c waits for its own turn')
+  const notes = u.log().map((e) => e.note || '')
+  assert.ok(!notes.some((n) => /^update rev b delivered/.test(n)), 'rev b is not pasted')
+  assert.equal(notes.filter((n) => /^update rev c delivered/.test(n)).length, 1, 'rev c is pasted once, on its own turn: ' + JSON.stringify(notes))
+  assert.equal(u.sess.sent.length, 1)
   // The tab was typed in while the read was awaited: nothing is pasted.
   const v = await running()
   await v.push([down('b')])

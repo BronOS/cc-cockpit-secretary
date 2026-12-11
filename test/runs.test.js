@@ -114,6 +114,19 @@ test('opening marks: stored before open, gone once a saved record carries the ru
   storage.set = set
   await runs.markOpening('r0123456789ae')
   assert.deepEqual(storage.map.get(RUNS.OPENING_KEY).map((m) => m.runId), ['r0123456789ae'])
+  // The records saved but the mark's removal failed: not a failed save (a leftover the next load drops).
+  storage.set = async (k, v) => {
+    if (k === RUNS.OPENING_KEY) throw new Error('disk full')
+    return set(k, v)
+  }
+  await runs.record({ source: SRC, itemId: 'B', tabId: 'tab-2', rule: 'down', rev: 'a', openedAt: NOW, runId: 'r0123456789ae', mode: 'investigate' })
+  assert.equal(storage.map.get(RUNS.KEY).length, 2)
+  storage.set = set
+  const again = RUNS.createRuns({ storage, now: () => NOW })
+  await again.load()
+  assert.equal(again.runTabOf('tab-9'), 'restoring', 'its records not matched yet')
+  await again.reconcile([{ tabId: 'tab-1', status: 'waiting', typed: false }, { tabId: 'tab-2', status: 'waiting', typed: false }])
+  assert.equal(again.runTabOf('tab-9'), false, 'the leftover mark is settled by its record: no orphan')
 })
 
 test('a restart: a mark with no record, or a record not matched to its tab yet, refuses every tab until matched or the grace ends', T, async () => {
@@ -132,6 +145,7 @@ test('a restart: a mark with no record, or a record not matched to its tab yet, 
   t = NOW + RUNS.RESTORE_GRACE_MS
   const out = await runs.reconcile([{ tabId: 'tab-5', sessionId: 's1', status: 'waiting', typed: false }])
   assert.equal(out.orphans, 1)
+  assert.equal(out.adopted.length, 0, 'adopted earlier; the lists still come back')
   assert.equal(runs.runTabOf('tab-5'), 'run')
   assert.equal(runs.runTabOf('tab-9'), false)
   assert.deepEqual(storage.map.get(RUNS.OPENING_KEY), [])

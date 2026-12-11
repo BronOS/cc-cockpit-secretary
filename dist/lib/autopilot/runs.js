@@ -123,7 +123,9 @@ function createRuns({ storage, now = Date.now }) {
     const left = marks.filter((m) => !recorded.has(m.runId))
     if (left.length === marks.length) return
     marks = left
-    await saveMarks()
+    // The records are saved: a mark that fails to go is only a leftover, which the next load drops (its record carries
+    // the run id). Never a failed save for the caller.
+    await saveMarks().catch(() => {})
   }
   /**
    * Restored runs not matched to a tab yet (a restart gives tabs new ids; reconcile adopts them by sessionId), or a
@@ -221,7 +223,8 @@ function createRuns({ storage, now = Date.now }) {
       if (t - startedAt >= RESTORE_GRACE_MS && marks.some((m) => m.orphan)) {
         out.orphans = marks.filter((m) => m.orphan).length
         marks = marks.filter((m) => !m.orphan)
-        await saveMarks()
+        // A failed write only leaves them for the next load (orphans again for its grace); never lose `out`.
+        await saveMarks().catch(() => {})
       }
       if (dirty) await save()
       return out
