@@ -93,3 +93,21 @@ test('Jira unavailable: nothing changes, counted', T, async () => {
   assert.equal(x.watch.counters.failed, 1)
   assert.equal(x.server.chats.length, 1)
 })
+
+test('a change\'s facts go to the judge\'s lookup before the re-judge; a call that never answers ends the tick', T, async () => {
+  const x = await setup()
+  const remembered = []
+  const watch = createWatch({ engine: x.w.sec.engine, jira: () => x.jira, lookups: { remember: (k, f) => remembered.push([k, f.done]) }, clock: x.clock })
+  await watch.tick()
+  x.jira.set('CP-5', { done: true, status: 'Done' })
+  await watch.tick()
+  assert.deepEqual(remembered, [['CP-5', true]])
+  const { CALL_MS } = require('../dist/lib/watch')
+  const hung = createWatch({ engine: x.w.sec.engine, jira: () => ({ pluginId: x.jira.pluginId, handle: { issue: () => new Promise(() => {}) } }), clock: x.clock })
+  let ended = false
+  const t = hung.tick().then(() => (ended = true))
+  await x.clock.advance(CALL_MS + 1)
+  await t
+  assert.equal(ended, true)
+  assert.equal(hung.counters.failed, 1)
+})

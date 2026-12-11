@@ -154,3 +154,13 @@ test('Jira field values are quoted, and a display name cannot carry its own "(yo
   const r = await lk.issue('CP-1', row(), true)
   assert.deepEqual(r.facts.slice(0, 2), [`status "Done 'really'"`, 'assignee "Oleg"'])
 })
+
+test('remember: the watch\'s fresh facts replace the cached ones', T, async () => {
+  const jira = fakeJira({ 'CP-1': { status: 'In Progress' } })
+  const { lk } = unit({ jira })
+  assert.match((await lk.issue('CP-1', row(), true)).facts[0], /In Progress/)
+  jira.set('CP-1', { status: 'Done', done: true })
+  assert.match((await lk.issue('CP-1', row(), true)).facts[0], /In Progress/, 'cached for 5 minutes')
+  lk.remember('CP-1', { status: 'Done', done: true })
+  assert.match((await lk.issue('CP-1', row(), true)).facts[0], /"Done" \(done\)/)
+})
