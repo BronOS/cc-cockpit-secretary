@@ -61,7 +61,9 @@ function createProvider(deps) {
     if (special) out.push(v.group === special ? { id: 'not:file', label: 'Should not be filed' } : { id: 'file', label: 'Should be filed' })
     for (const a of v.actions) {
       const id = `not:${a}`
-      if (CHOICE_ID.test(id)) out.push({ id, label: oneLine(`Should not ${String(labelOf(a)).toLowerCase()}`, 60) })
+      // A playbook pick reads as the row's own "would start <name>" does, never its raw id.
+      const words = a.startsWith('autopilot:') ? `start ${a.slice(10)}` : String(labelOf(a)).toLowerCase()
+      if (CHOICE_ID.test(id)) out.push({ id, label: oneLine(`Should not ${words}`, 60) })
     }
     return out.slice(0, 6)
   }

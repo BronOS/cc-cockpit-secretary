@@ -97,3 +97,17 @@ test('wrongChoices keep their label after a mark read; gone rows are cleared; me
   await turns(50)
   assert.deepEqual(x.w.placement$('cleared').at(-1), { keys: [{ source: 'mail', id: 'a' }] })
 })
+
+test('the Wrong? choice for a playbook pick reads "Should not start <playbook>"', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'now', keep: 'now', actions: ['autopilot:night-incident'] }))
+  const instructions = '# Groups\n- Now: x\n- Rest: y\n\n# Autopilot\n- night-incident: an alert at night\n'
+  const w = makeWindow({ clock, sources: [src], server, instructions })
+  await w.collect()
+  await clock.advance(3000)
+  const p = w.placement('mail', 'a')
+  assert.deepEqual(p.notes, ['would start night-incident'])
+  assert.deepEqual(p.wrongChoices, [{ id: 'not:autopilot:night-incident', label: 'Should not start night-incident' }])
+})
