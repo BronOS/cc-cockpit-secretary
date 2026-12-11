@@ -77,8 +77,10 @@ async function startHeld(t, item) {
   const release = t.sess.holdOpen()
   t.feed.items = [item]
   const started = t.s.start({ source: SRC, item, name: 'down' })
-  // The start reads real files before it opens: wait (bounded, no timers) for the opening entry.
-  for (let i = 0; i < 200 && !t.s.runs.runOf(SRC, item.id); i++) await turns(5)
+  // The start reads real files before it opens: wait for the opening entry, bounded by real time (a count of turns
+  // ran out under CPU load).
+  const end = Date.now() + 5000
+  while (!t.s.runs.runOf(SRC, item.id) && Date.now() < end) await turns(5)
   return { release, started }
 }
 
