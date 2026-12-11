@@ -23,7 +23,7 @@ const { INVISIBLE } = require('./util')
 
 // Part of every verdict's basis: bump it with any change of FRAME or of the user message's wording (a test pins
 // the frame's hash, so a change without a bump fails).
-const PROMPT_VERSION = 's6'
+const PROMPT_VERSION = 's7'
 const CHARS_PER_TOKEN = 3
 const BUDGET_TOKENS = 32000
 const LOOKUP_KEEP = 8000

@@ -93,7 +93,7 @@ test('the frame is pinned to its prompt version', T, () => {
   const { FRAME } = require('../dist/lib/prompt')
   const hash = require('node:crypto').createHash('sha256').update(FRAME).digest('hex').slice(0, 16)
   // A change of the frame changes every verdict's meaning: bump PROMPT_VERSION, then update this pair.
-  assert.deepEqual([PROMPT_VERSION, hash], ['s6', 'ef20c2de4bbe782a'])
+  assert.deepEqual([PROMPT_VERSION, hash], ['s7', 'ef20c2de4bbe782a'])
 })
 
 // Cases from the prompt trials, kept as fixtures: what code puts in front of the model for them. The model's own

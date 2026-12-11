@@ -195,9 +195,12 @@ function createLookups(deps) {
     if (facts === 'unavailable') fields.push('Jira: unavailable')
     else {
       const f = (k, max = 120) => oneLine(String(own(facts, k) || ''), max)
-      fields.push(`status ${f('status') || 'unknown'}${facts.done === true ? ' (done)' : ''}`, `assignee ${f('assignee') || 'nobody'}${facts.mine === true ? ' (you)' : ''}`)
-      if (f('priority')) fields.push(`priority ${f('priority')}`)
-      if (f('type')) fields.push(`type ${f('type')}`)
+      // Values as Jira holds them, which people set (a display name, a status name): quoted, with no "(you)" of their
+      // own, so only code's marks ("(done)", "(you)") stand outside the quotes.
+      const q = (s) => `"${s.replace(/\(\s*you\s*\)/gi, '').replace(/["\u201c\u201d]/g, "'").replace(/\s+/g, ' ').trim()}"`
+      fields.push(`status ${f('status') ? q(f('status')) : 'unknown'}${facts.done === true ? ' (done)' : ''}`, `assignee ${f('assignee') ? q(f('assignee')) : 'nobody'}${facts.mine === true ? ' (you)' : ''}`)
+      if (f('priority')) fields.push(`priority ${q(f('priority'))}`)
+      if (f('type')) fields.push(`type ${q(f('type'))}`)
       lines.push(`Summary: ${f('summary', 300)}`)
       if (!structuredOnly) lines.push('Description and latest comments:', await longText(j, key))
     }

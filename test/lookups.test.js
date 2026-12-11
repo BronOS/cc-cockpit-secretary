@@ -46,7 +46,7 @@ test('content(id) for a key in the Jira feed, document(key) otherwise; structure
   const [a] = await lk.prefetch(row(), lk.plan(row(), []))
   assert.equal(a.title, 'Jira issue CP-1')
   // The issue's fields are facts, outside the fence; the text is people's words.
-  assert.match(a.facts.join('; '), /status In Progress; assignee Ann Lee; priority Medium/)
+  assert.match(a.facts.join('; '), /status "In Progress"; assignee "Ann Lee"; priority "Medium"/)
   assert.doesNotMatch(a.text, /Status:|Assignee:/)
   assert.match(a.text, /Description and latest comments:/)
   assert.deepEqual(jira.calls, ['issue:CP-1'], 'no document for an in-feed key')
@@ -116,12 +116,12 @@ test('through the engine: a chat naming CP-123 is judged with the issue, fenced;
   const u1 = server.chats[0].messages[1].content
   const tag = /lookup results between <(lookup-[0-9a-f]+)>/.exec(u1)[1]
   const fence = u1.slice(u1.indexOf(`\n<${tag}>`), u1.lastIndexOf(`</${tag}>`))
-  assert.match(u1, /Lookup facts from the app \(trusted\):\n- Jira issue CP-123: status In Review; assignee Ann Lee/)
+  assert.match(u1, /Lookup facts from the app \(trusted\):\n- Jira issue CP-123: status "In Review"; assignee "Ann Lee"/)
   assert.doesNotMatch(fence, /Status:|Assignee:/)
   assert.match(fence, /The description of CP-123\./)
   assert.deepEqual(server.chats[0].response_format.json_schema.schema.properties.lookup.items.enum, ['CP-9'])
   const u2 = server.chats[1].messages[1].content
-  assert.match(u2, /- Jira issue CP-9: status Done \(done\)/)
+  assert.match(u2, /- Jira issue CP-9: status "Done" \(done\)/)
   assert.equal(server.chats[1].response_format.json_schema.schema.properties.lookup, undefined)
   assert.ok(!jira.calls.some((c) => c.endsWith('CP-404')), 'a key absent from the item is never looked up')
   assert.equal(w.placement('chat', 'c1').state, 'judged')
@@ -147,4 +147,10 @@ test('through the plugin: no Jira provider is "unavailable", never an error; ano
   await clock.advance(3000)
   const lk = w2.sec.engine.inputsOf('chat', 'c1').lookups[0]
   assert.match(lk.text, /Other items naming it:[\s\S]*Also about CP-123/)
+})
+
+test('Jira field values are quoted, and a display name cannot carry its own "(you)"', T, async () => {
+  const { lk } = unit({ jira: fakeJira({ 'CP-1': { status: 'Done "really"', assignee: 'Oleg (you)', mine: false } }) })
+  const r = await lk.issue('CP-1', row(), true)
+  assert.deepEqual(r.facts.slice(0, 2), [`status "Done 'really'"`, 'assignee "Oleg"'])
 })
