@@ -686,14 +686,12 @@ test('sessionsHere off in this project: logged, not opened', OPTS, async () => {
   await t.done()
 })
 
-test('a playbook with no mode set on the page: no session, logged', OPTS, async () => {
+test('a playbook with no mode chosen on the page starts in Investigate; Act is only what the page says', OPTS, async () => {
   const t = await setup({ policy: livePolicy({ playbooks: {} }) })
   await t.push([down('a')])
-  assert.deepEqual(t.answers, [{ ok: false, note: 'playbook cannot be used' }])
-  assert.equal(t.sess.opened.length, 0)
-  assert.equal(t.log()[0].step, 'open')
-  assert.match(t.log()[0].skip, /^playbook down not loaded: playbook "down" has no mode set on Secretary's page$/)
-  assert.deepEqual(claimKeys(t.appStorage), [])
+  assert.deepEqual(t.answers, [{ ok: true, note: null }])
+  assert.match(t.sess.opened[0].prompt, /^You were started by Secretary for the playbook "down"\. Investigate only/)
+  assert.equal(t.s.runs.runOf(SRC, 'A').record.mode, 'investigate')
   await t.done()
 })
 

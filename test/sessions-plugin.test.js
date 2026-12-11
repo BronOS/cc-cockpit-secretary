@@ -77,11 +77,14 @@ test('sessionsHere off in this project: no tab, the row and the log say why', T,
   assert.match(e.skip, /off in this project \(sessionsHere\): not opened/)
 })
 
-test("a playbook with no mode chosen on Secretary's page starts nothing", T, async () => {
+test("a playbook with no mode chosen on Secretary's page starts in Investigate; the card shows it so", T, async () => {
   const { w } = await liveWindow({ live: { mode: null } })
-  assert.equal(w.sess.opened.length, 0)
-  assert.deepEqual(w.placement('chat', 'night').notes, ['playbook cannot be used'])
-  assert.match((await w.sessionLog())[0].skip, /has no mode set/)
+  assert.equal(w.sess.opened.length, 1)
+  assert.match(w.sess.opened[0].prompt, /Investigate only; change nothing\./)
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await H.until(() => page.posted.length === 1, 'state')
+  assert.equal(page.posted[0].state.playbooks.list[0].mode, 'investigate')
 })
 
 test('the person answered last: no session', T, async () => {

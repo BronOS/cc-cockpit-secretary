@@ -323,7 +323,7 @@ function start(ctx, opts = {}) {
   )
 
   /**
-   * The Playbooks card: the files in the folder and each one's mode from the policy (null: not set, no session).
+   * The Playbooks card: the files in the folder and each one's mode from the policy (Investigate when none was chosen).
    * A name the instructions cannot use (the policy's pattern) or a link is listed so the person sees why it never runs.
    * `sessionsHere` is this window's project's setting, edited in This Project's settings, shown here as a hint.
    */
@@ -339,7 +339,7 @@ function start(ctx, opts = {}) {
       folder: typeof raw === 'string' ? raw : DEFAULT_FOLDER,
       problem: f.problem,
       sessionsHere: here,
-      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && p.playbooks[r.name] ? p.playbooks[r.name].mode : null })),
+      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && p.playbooks[r.name] ? p.playbooks[r.name].mode : 'investigate' })),
     }
   }
 

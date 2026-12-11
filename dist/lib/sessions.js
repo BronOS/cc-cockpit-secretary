@@ -9,7 +9,8 @@
 //   ledger take for (item, rev, pick)) comes here through `start()`. A rule's ref becomes the playbook's name.
 // - The gates of this part, in order, each logged when it refuses: the policy read again (Trial, the source's
 //   switch: a queued item meets them again when its slot frees), `sessionsHere` in this project, the playbook loaded
-//   with its mode set on Secretary's page (base.md and the playbook read with Autopilot's size and link checks),
+//   (base.md and the playbook read with Autopilot's size and link checks; its mode from Secretary's page, Investigate
+//   when none was chosen: the source's switch, off by default, is what keeps a session from starting unasked),
 //   today's app-wide 20 sessions (`d:<day>:sess`), the playbook's perDay and cooldown and the 10-an-hour flood stop,
 //   the person not the last to answer (the newest part of `content(id)` marked `self`), the app-wide claim, then
 //   `maxRunning` (a queue of 50). Every refusal fails closed: no tab.
@@ -245,12 +246,12 @@ function createSessions(deps) {
       return refuse('gate', `${off.why}: not opened`, off.note)
     }
     const pick = p.playbooks[name]
-    const loaded = await loadForSession(fs, folder().folder, name, pick ? pick.mode : null).catch((e) => ({ ok: false, problem: `reading the playbook failed: ${why(e)}` }))
+    const mode = pick ? pick.mode : 'investigate'
+    const loaded = await loadForSession(fs, folder().folder, name, mode).catch((e) => ({ ok: false, problem: `reading the playbook failed: ${why(e)}` }))
     if (!loaded.ok) {
       await dequeue(source, item.id)
       return refuse('open', `playbook ${name} not loaded: ${folder().problem || loaded.problem}`, 'playbook cannot be used')
     }
-    const mode = pick.mode
     const pb = loaded.playbook
     let today
     try {

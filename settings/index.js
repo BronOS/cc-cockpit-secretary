@@ -148,15 +148,15 @@
     for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.action}${r.undone ? ' (undone)' : ''}`)
   }
 
-  // A mode per playbook, into the policy through the same handler as the switches. No mode, no session: the card shows
-  // "Not set" until the person picks one. A link or a name the instructions cannot use is listed with why it never runs.
+  // A mode per playbook, into the policy through the same handler as the switches; Investigate until the person picks
+  // Act. A link or a name the instructions cannot use is listed with why it never runs.
   function renderPlaybooks() {
     const pb = state.playbooks || { available: false, list: [], folder: '' }
     const notes = [`Folder: ${pb.folder || '(none)'}, its playbooks/<name>.md (the folder is set above).`]
     if (pb.problem) notes.push(pb.problem)
     if (!pb.available) notes.push('This cc-cockpit cannot open sessions for Secretary: a playbook pick only says "would start".')
     else if (!pb.sessionsHere) notes.push('Sessions are off in this project: turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
-    notes.push('A session starts only for a playbook with a mode: Investigate reads and reports; Act may also do what the playbook lists under "Allowed actions".')
+    notes.push('Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".')
     $('pbNote').textContent = notes.join(' ')
     const box = $('playbooks')
     box.textContent = ''
@@ -181,18 +181,14 @@
         continue
       }
       const sel = document.createElement('select')
-      for (const [value, label] of [['', 'Not set: no session'], ['investigate', 'Investigate'], ['act', 'Act']]) {
+      for (const [value, label] of [['investigate', 'Investigate'], ['act', 'Act']]) {
         const o = document.createElement('option')
         o.value = value
         o.textContent = label
-        // The policy keeps a mode once chosen (no way back to none): "Not set" is only shown while it is.
-        if (!value && r.mode) o.disabled = true
         sel.appendChild(o)
       }
-      sel.value = r.mode || ''
-      sel.addEventListener('change', () => {
-        if (sel.value) send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } })
-      })
+      sel.value = r.mode || 'investigate'
+      sel.addEventListener('change', () => send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } }))
       row.appendChild(sel)
       box.appendChild(row)
     }

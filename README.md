@@ -40,10 +40,10 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   - Trial mode is off.
   - The source's **Start Autopilot sessions** is on.
   - **Start Autopilot sessions here** is on in this project (This Project › Secretary).
-  - The playbook has a mode on the page's Playbooks card. **Investigate** reads and reports; **Act** may also do what
-    the playbook lists under `## Allowed actions`. A playbook with no mode starts nothing.
   - The item is news, and you did not answer it last.
   - The limits allow it: 20 sessions a day across all projects, the playbook's perDay and cooldown, and 10 an hour.
+- **Mode**: each playbook has one on the page's Playbooks card. **Investigate** (the default) reads and reports; **Act**
+  may also do what the playbook lists under `## Allowed actions`.
 - **One tab per item across all windows.** A second window logs "running in another window". Each window runs at most
   **Sessions running at once** (default 3); more wait in a queue of 50.
 - **Every start is told with a notice.**
