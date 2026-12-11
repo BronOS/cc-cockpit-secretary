@@ -165,3 +165,13 @@ test('an instructions Save carries the version it edited; one made elsewhere sin
   await until(() => page.posted.length === 5, 'saved')
   assert.equal(page.posted[4].result.ok, true)
 })
+
+test('an Other model on another server is another judge: the basis changes with the URL', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const b1 = w.sec.engine.basis()
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'saveModel', config: { provider: 'other', url: 'http://127.0.0.2:8000/v1' } })
+  await until(() => page.posted.length === 1, 'saved')
+  assert.notEqual(w.sec.engine.basis(), b1)
+})

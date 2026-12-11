@@ -79,7 +79,13 @@ function start(ctx, opts = {}) {
     changed: () => void refresh(),
   })
 
-  const modelKey = () => (cfg.provider === 'claude' ? `claude:${cfg.claudeModel}:${cfg.claudeEffort}` : `other:${cfg.model}`)
+  // The server is part of an Other model's key: two servers that both call their model "default" are two judges, and
+  // must not share verdicts or failed marks.
+  const modelKey = () => {
+    if (cfg.provider === 'claude') return `claude:${cfg.claudeModel}:${cfg.claudeEffort}`
+    const base = baseUrl(cfg.url)
+    return `other:${base ? new URL(base).origin : '-'}:${cfg.model}`
+  }
 
   let sources = null
   const ledger = createLedger(ctx.appStorage, { clock, log })
