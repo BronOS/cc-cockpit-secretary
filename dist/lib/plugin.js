@@ -362,14 +362,15 @@ function start(ctx, opts = {}) {
       if (level === 'project') return texts.project
       return effective.ok ? effective.text : `${effective.text}\n\n# Problems (nothing is judged until they are fixed)\n${effective.errors.map((e) => `- ${e}`).join('\n')}`
     },
-    async set(level, text) {
+    /** `by`: 'page' only from the settings page's handler; every other caller (`ccc`) is 'cli'. */
+    async set(level, text, by = 'cli') {
       if (typeof text !== 'string') return { ok: false, errors: ['no text'] }
       if (Buffer.byteLength(text) > MAX_BYTES) return { ok: false, errors: [`over ${MAX_BYTES / 1024} KB`] }
       if (level === 'project' && !projectStorage) return { ok: false, errors: ['this window has no project storage'] }
       const empty = level === 'project' && !text.trim()
       const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
       if (!v.ok) return { ok: false, errors: v.errors }
-      const version = await store.setIns(level, empty ? '' : text)
+      const version = await store.setIns(level, empty ? '' : text, by)
       await refresh()
       // The saved corrections are re-checked once, at the lowest priority (after the live re-judge this Save starts);
       // a newer Save replaces the run. Never awaited: the answer is the save's.
@@ -377,10 +378,10 @@ function start(ctx, opts = {}) {
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
-    async revert(level, n) {
+    async revert(level, n, by = 'cli') {
       const v = await store.version(level, n)
       if (!v) return { ok: false, errors: [`no version ${n}`] }
-      return instructions.set(level, v.text)
+      return instructions.set(level, v.text, by)
     },
   }
 
@@ -619,14 +620,14 @@ function start(ctx, opts = {}) {
       if (op === 'saveIns') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
-          const r = await instructions.set(level, own(m, 'text'))
+          const r = await instructions.set(level, own(m, 'text'), 'page')
           return { result: r, ...(await state()) }
         })
       }
       if (op === 'revert') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
-          const r = await instructions.revert(level, Number(own(m, 'n')))
+          const r = await instructions.revert(level, Number(own(m, 'n')), 'page')
           return { result: r, ...(await state()) }
         })
       }

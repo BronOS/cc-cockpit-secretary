@@ -363,26 +363,70 @@ function createStore(app, project, opts = {}) {
   }
 
   /** Store a level's text (already validated) and a version; drop versions past 20. Returns the version number. */
-  async function setIns(lv, text) {
+  /** `by`: 'page' for a save from the settings page (the person), 'cli' for any other (a Claude tab's `ccc`). */
+  async function setIns(lv, text, by = 'cli') {
     const s = level(lv)
     if (!s) throw new Error('no project storage')
     const at = clock.now()
     const n = await nextVersion(s)
-    await s.set(`ins:v:${n}`, { text, at })
+    await s.set(`ins:v:${n}`, { text, at, by: by === 'page' ? 'page' : 'cli' })
     await s.set('ins', { text, at, v: n })
-    if (n > KEEP.versions) await s.delete(`ins:v:${n - KEEP.versions}`).catch(() => {})
+    if (n > KEEP.versions) await retire(s, n - KEEP.versions, n).catch((e) => log.warn(`store: versions: ${why(e)}`))
     return n
   }
 
+  const pinsOf = async (s) => {
+    const raw = await s.get('ins:pinned')
+    return Array.isArray(raw) ? raw.filter((p) => isObj(p) && Number.isInteger(p.n) && p.n > 0 && (p.why === 'page' || p.why === 'day')) : []
+  }
+
+  /**
+   * Version `m` leaves the rolling 20 (`top` is the newest). Twenty saves from a Claude tab (an Improve tab that read an
+   * outsider's case, a run tab) must not erase the person's text, so two kinds stay past the 20: the newest version
+   * saved on the page, and the last version of each day (the newest 30 days). Pins live in `ins:pinned`.
+   */
+  async function retire(s, m, top) {
+    const raw = await s.get(`ins:v:${m}`)
+    let pins = await pinsOf(s)
+    if (isObj(raw)) {
+      const next = await s.get(`ins:v:${m + 1}`)
+      if (!isObj(next) || dayOf(num(next.at)) !== dayOf(num(raw.at))) pins.push({ n: m, why: 'day' })
+      if (raw.by === 'page') {
+        let newerPage = false
+        for (let k = m + 1; k <= top && !newerPage; k++) {
+          const r = await s.get(`ins:v:${k}`)
+          if (isObj(r) && r.by === 'page') newerPage = true
+        }
+        if (!newerPage) pins = [...pins.filter((p) => p.why !== 'page'), { n: m, why: 'page' }]
+      }
+    }
+    const days = pins.filter((p) => p.why === 'day').sort((a, b) => b.n - a.n).slice(0, 30)
+    const page = pins.filter((p) => p.why === 'page').sort((a, b) => b.n - a.n).slice(0, 1)
+    const keep = [...days, ...page]
+    const keepN = new Set(keep.map((p) => p.n))
+    for (const p of pins) if (!keepN.has(p.n)) await s.delete(`ins:v:${p.n}`).catch(() => {})
+    if (!keepN.has(m)) await s.delete(`ins:v:${m}`).catch(() => {})
+    await s.set('ins:pinned', keep)
+  }
+
   /** The kept versions of a level, newest first: `{ n, at, bytes }`. */
+  /** The kept versions of a level, newest first: `{ n, at, bytes, by, kept? }` (`kept`: 'page' or 'day', past the 20). */
   async function versions(lv) {
     const s = level(lv)
     if (!s) return []
     const top = num(await s.get('ins:n'))
     const out = []
+    const row = (n, raw, kept) => ({ n, at: num(raw.at), bytes: Buffer.byteLength(raw.text), by: raw.by === 'page' ? 'page' : 'cli', ...(kept ? { kept } : {}) })
     for (let n = top; n > Math.max(0, top - KEEP.versions); n--) {
       const raw = await s.get(`ins:v:${n}`)
-      if (isObj(raw) && typeof raw.text === 'string') out.push({ n, at: num(raw.at), bytes: Buffer.byteLength(raw.text) })
+      if (isObj(raw) && typeof raw.text === 'string') out.push(row(n, raw))
+    }
+    // One row per kept version; a version both page-saved and the last of its day shows as 'page'.
+    const why = new Map()
+    for (const p of await pinsOf(s).catch(() => [])) if (p.n <= top - KEEP.versions && why.get(p.n) !== 'page') why.set(p.n, p.why)
+    for (const n of [...why.keys()].sort((a, b) => b - a)) {
+      const raw = await s.get(`ins:v:${n}`)
+      if (isObj(raw) && typeof raw.text === 'string') out.push(row(n, raw, why.get(n)))
     }
     return out
   }

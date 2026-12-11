@@ -191,7 +191,7 @@ async function instructions(argv, call, deps) {
     if (lv === 'merged') return err('give --global or --project')
     const list = await deps.instructions.versions(lv)
     if (!list.length) return out(`No saved versions (${lv}).`)
-    return out(list.map((v) => `${v.n}  ${time(v.at)}  ${v.bytes} bytes`).join('\n'))
+    return out(list.map((v) => `${v.n}  ${time(v.at)}  ${v.bytes} bytes  ${v.by === 'page' ? 'saved on the page' : 'saved by ccc'}${v.kept === 'page' ? '  (kept: the last page save)' : v.kept === 'day' ? '  (kept: the last of its day)' : ''}`).join('\n'))
   }
   if (sub === 'set' || sub === 'revert') {
     if (await deps.isRunTab(call && call.tabId)) return err('refused: an Autopilot session of Secretary may not change the instructions')
