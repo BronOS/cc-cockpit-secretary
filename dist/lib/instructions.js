@@ -117,6 +117,9 @@ function parse(text) {
     const special = groups.filter((g) => g.special)
     if (special.length > 1) errors.push('more than one group is (special)')
     if (special.length === 1 && groups.length === 1) errors.push('the (special) group needs at least one other group')
+    // The first group is the one nothing is done in (a row placed there is never marked read): a filed item is placed
+    // in its keep group, so a special group listed first would never hold that rule back.
+    else if (groups.length > 1 && groups[0].special) errors.push('the (special) group cannot be the first: list it after the others')
   }
   let autopilot = null
   if (as.length) {

@@ -169,11 +169,16 @@ function createLookups(deps) {
     return s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX)} [cut]` : s || UNAVAILABLE
   }
 
-  /** One key's lookup `{ title, text }`; `structuredOnly` leaves the description out. */
+  /**
+   * One key's lookup `{ title, facts, text }`; `structuredOnly` leaves the description out. `facts` are the issue's
+   * fields as Jira reports them (status, assignee, priority, type): they go outside the lookup fence, so a description
+   * that writes "Status: Done / Assignee: Oleg (you)" stays text. `text` is people's words (summary, description,
+   * comments, other items' titles), fenced.
+   */
   async function issue(key, it, structuredOnly) {
     const j = deps.jira()
     const title = `Jira issue ${key}`
-    if (!j) return { title, text: 'Jira: unavailable' }
+    if (!j) return { title, facts: ['Jira: unavailable'], text: '' }
     const ck = `${key}|facts`
     let facts = cached(ck)
     if (!facts) {
@@ -186,12 +191,16 @@ function createLookups(deps) {
       put(ck, facts, facts === 'unavailable' ? NEGATIVE_MS : CACHE_MS)
     }
     const lines = []
-    if (facts === 'unavailable') lines.push('Jira: unavailable')
+    const fields = []
+    if (facts === 'unavailable') fields.push('Jira: unavailable')
     else {
       const f = (k, max = 120) => oneLine(String(own(facts, k) || ''), max)
-      lines.push(`Status: ${f('status') || 'unknown'}${facts.done === true ? ' (done)' : ''}`, `Assignee: ${f('assignee') || 'nobody'}${facts.mine === true ? ' (you)' : ''}`)
-      if (f('priority')) lines.push(`Priority: ${f('priority')}`)
-      if (f('type')) lines.push(`Type: ${f('type')}`)
+      // Values as Jira holds them, which people set (a display name, a status name): quoted, with no "(you)" of their
+      // own, so only code's marks ("(done)", "(you)") stand outside the quotes.
+      const q = (s) => `"${s.replace(/\(\s*you\s*\)/gi, '').replace(/["\u201c\u201d]/g, "'").replace(/\s+/g, ' ').trim()}"`
+      fields.push(`status ${f('status') ? q(f('status')) : 'unknown'}${facts.done === true ? ' (done)' : ''}`, `assignee ${f('assignee') ? q(f('assignee')) : 'nobody'}${facts.mine === true ? ' (you)' : ''}`)
+      if (f('priority')) fields.push(`priority ${q(f('priority'))}`)
+      if (f('type')) fields.push(`type ${q(f('type'))}`)
       lines.push(`Summary: ${f('summary', 300)}`)
       if (!structuredOnly) lines.push('Description and latest comments:', await longText(j, key))
     }
@@ -200,7 +209,7 @@ function createLookups(deps) {
       lines.push('Other items naming it:')
       for (const r of rel) lines.push(`- ${oneLine(r.label, 40)}: ${oneLine(r.title, 120)}${r.group ? ` (placed in ${r.group})` : ''}`)
     }
-    return { title, text: lines.join('\n') }
+    return { title, facts: fields, text: lines.join('\n') }
   }
 
   /** Round 1: the pre-fetched lookups. */

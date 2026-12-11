@@ -14,7 +14,7 @@
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
-const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET } = require('./model')
+const { createModel, configOf, baseUrl, urlProblem, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET, KEY_ORIGIN } = require('./model')
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { createLedger } = require('./ledger')
@@ -70,6 +70,9 @@ function start(ctx, opts = {}) {
     clock,
     log,
     dataDir: ctx.dataDir,
+    // The stored settings, read at each request: a save in another window takes effect before this one's refresh.
+    fresh: () => store.getModel(),
+    changed: () => void refresh(),
   })
 
   const modelKey = () => (cfg.provider === 'claude' ? `claude:${cfg.claudeModel}:${cfg.claudeEffort}` : `other:${cfg.model}`)
@@ -205,11 +208,14 @@ function start(ctx, opts = {}) {
     log,
   })
   const improve = createImprove({ sessions: ctx.sessions, cases, storage: evalStorage, clock, log })
-  /** Wrong?'s case, saved in the background; with "Improve with Claude" ticked, a Claude tab opens on it (unselected). */
+  /**
+   * Wrong?'s case, saved in the background; with "Improve with Claude" ticked, a Claude tab opens on it, focused: it
+   * reads the outsider's case and may save, so the person is put in front of it.
+   */
   const savedCases = {
     add: async (seed) => {
       const id = await cases.add(seed)
-      if (id && seed.improve) await improve.open(id, { focus: false })
+      if (id && seed.improve) await improve.open(id, { focus: true })
       return id
     },
   }
@@ -275,6 +281,7 @@ function start(ctx, opts = {}) {
   })()
   const ready = (async () => {
     await base
+    store.setLive(() => engine.liveItems())
     void store.prune()
     if (set) {
       sources = createSources(set, {
@@ -363,14 +370,15 @@ function start(ctx, opts = {}) {
       if (level === 'project') return texts.project
       return effective.ok ? effective.text : `${effective.text}\n\n# Problems (nothing is judged until they are fixed)\n${effective.errors.map((e) => `- ${e}`).join('\n')}`
     },
-    async set(level, text) {
+    /** `by`: 'page' only from the settings page's handler; every other caller (`ccc`) is 'cli'. */
+    async set(level, text, by = 'cli') {
       if (typeof text !== 'string') return { ok: false, errors: ['no text'] }
       if (Buffer.byteLength(text) > MAX_BYTES) return { ok: false, errors: [`over ${MAX_BYTES / 1024} KB`] }
       if (level === 'project' && !projectStorage) return { ok: false, errors: ['this window has no project storage'] }
       const empty = level === 'project' && !text.trim()
       const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
       if (!v.ok) return { ok: false, errors: v.errors }
-      const version = await store.setIns(level, empty ? '' : text)
+      const version = await store.setIns(level, empty ? '' : text, by)
       await refresh()
       // The saved corrections are re-checked once, at the lowest priority (after the live re-judge this Save starts);
       // a newer Save replaces the run. Never awaited: the answer is the save's.
@@ -378,10 +386,10 @@ function start(ctx, opts = {}) {
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
-    async revert(level, n) {
+    async revert(level, n, by = 'cli') {
       const v = await store.version(level, n)
       if (!v) return { ok: false, errors: [`no version ${n}`] }
-      return instructions.set(level, v.text)
+      return instructions.set(level, v.text, by)
     },
   }
 
@@ -503,7 +511,7 @@ function start(ctx, opts = {}) {
       folder: typeof raw === 'string' ? raw : DEFAULT_FOLDER,
       problem: f.problem,
       sessionsHere: here,
-      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && p.playbooks[r.name] ? p.playbooks[r.name].mode : 'investigate' })),
+      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && own(p.playbooks, r.name) ? own(p.playbooks, r.name).mode : 'investigate' })),
     }
   }
 
@@ -525,8 +533,11 @@ function start(ctx, opts = {}) {
       // The policy as stored now: another window's save shows here at once, not at this window's next minute.
       actor.setPolicy(await readPolicy(ctx.appStorage))
       let keySet = false
+      // The origin the key is tied to (not secret), so the page can say when it is not this server's.
+      let keyServer = null
       try {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
+        keyServer = keySet ? (await ctx.secrets.get(KEY_ORIGIN)) || null : null
       } catch {}
       const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
@@ -542,6 +553,7 @@ function start(ctx, opts = {}) {
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
+          keyServer: typeof keyServer === 'string' ? keyServer : null,
           describe: model.describe(),
           instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
@@ -565,6 +577,8 @@ function start(ctx, opts = {}) {
       if (op === 'saveModel') {
         return void reply('saved', async () => {
           const next = configOf({ ...cfg, ...(isObj(own(m, 'config')) ? m.config : {}) })
+          const bad = next.provider === 'other' ? urlProblem(next.url) : null
+          if (bad) return { error: bad }
           await store.setModel(next)
           await refresh()
           return state()
@@ -577,7 +591,13 @@ function start(ctx, opts = {}) {
           if (page.scope !== 'app') return { error: 'refused' }
           const patch = own(m, 'patch')
           if (!isObj(patch)) return { error: 'bad request' }
-          actor.setPolicy(await writePolicy(ctx.appStorage, patch, clock.now()))
+          try {
+            actor.setPolicy(await writePolicy(ctx.appStorage, patch, clock.now()))
+          } catch (e) {
+            // Unreadable settings: nothing is saved (a save from the defaults would turn Act back on); the page says so.
+            if (e && e.locked) return { error: e.message }
+            throw e
+          }
           provider.refreshAll()
           return state()
         })
@@ -586,6 +606,12 @@ function start(ctx, opts = {}) {
         return void reply('saved', async () => {
           const k = own(m, 'key')
           if (typeof k !== 'string' || !k.trim() || k.length > MAX_KEY) return { error: 'the key is empty or too long' }
+          // The key is tied to the server saved now (read fresh, not this window's copy): it goes nowhere else.
+          const base = baseUrl(configOf(await store.getModel()).url)
+          if (!base) return { error: 'save the server URL first: the key is tied to it' }
+          // The old key goes first: between the two writes it would otherwise pair with the new origin.
+          await ctx.secrets.delete(KEY_SECRET).catch(() => {})
+          await ctx.secrets.set(KEY_ORIGIN, new URL(base).origin)
           await ctx.secrets.set(KEY_SECRET, k.trim())
           return state()
         })
@@ -593,6 +619,7 @@ function start(ctx, opts = {}) {
       if (op === 'clearKey') {
         return void reply('saved', async () => {
           await ctx.secrets.delete(KEY_SECRET)
+          await ctx.secrets.delete(KEY_ORIGIN).catch(() => {})
           return state()
         })
       }
@@ -600,7 +627,10 @@ function start(ctx, opts = {}) {
         // The fields as shown are saved first, so Test checks what the person sees.
         return void reply('test', async () => {
           if (isObj(own(m, 'config'))) {
-            await store.setModel(configOf({ ...cfg, ...m.config }))
+            const next = configOf({ ...cfg, ...m.config })
+            const bad = next.provider === 'other' ? urlProblem(next.url) : null
+            if (bad) return { error: bad }
+            await store.setModel(next)
             await refresh()
           }
           return { ...(await test()), ...(await state()) }
@@ -620,14 +650,14 @@ function start(ctx, opts = {}) {
       if (op === 'saveIns') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
-          const r = await instructions.set(level, own(m, 'text'))
+          const r = await instructions.set(level, own(m, 'text'), 'page')
           return { result: r, ...(await state()) }
         })
       }
       if (op === 'revert') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
-          const r = await instructions.revert(level, Number(own(m, 'n')))
+          const r = await instructions.revert(level, Number(own(m, 'n')), 'page')
           return { result: r, ...(await state()) }
         })
       }

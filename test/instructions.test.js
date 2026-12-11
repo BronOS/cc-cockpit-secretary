@@ -68,3 +68,9 @@ test('the model reads each group line under its id; other sections as written', 
   const p = merge(DEFAULT_TEXT, '# Groups\n- Mine: x\n- Later: y')
   assert.match(p.text, /# Groups\n- mine: x\n- later: y/)
 })
+
+test('the (special) group cannot be first: the first group is where nothing is done, and a filed item shows in its keep group', T, () => {
+  const p = parse('# Groups\n- Filed (special): notices\n- Now: urgent\n')
+  assert.ok(p.errors.some((e) => /cannot be the first/.test(e)))
+  assert.deepEqual(parse('# Groups\n- Now: urgent\n- Filed (special): notices\n').errors, [])
+})

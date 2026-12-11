@@ -383,3 +383,19 @@ test('a restart that takes its verdicts from the cache does not log them again',
   assert.equal(server.chats.length, 1)
   assert.equal((await b.sec.store.readLog()).length, 1)
 })
+
+test('a start prunes nothing still in its feeds: a 31-day-old record of a shown item keeps its ledger keys', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const { itemKey } = require('../dist/lib/store')
+  appStorage.map.set(itemKey('mail', 'a'), { source: 'mail', id: 'a', verdicts: [], firstAt: { r1: 1 }, read: false, jira: [], ax: ['abc123:b1'], seen: clock.now() - 31 * 86400000 })
+  appStorage.map.set('ax:abc123', 1)
+  const w = makeWindow({ clock, appStorage, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])] })
+  await w.sec.ready
+  await w.sec.store.prune()
+  await w.collect()
+  await clock.advance(3000)
+  await w.sec.store.prune()
+  assert.ok(appStorage.map.has(itemKey('mail', 'a')))
+  assert.ok(appStorage.map.has('ax:abc123'))
+})

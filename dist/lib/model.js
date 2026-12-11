@@ -81,6 +81,23 @@ function baseUrl(raw) {
   return `${u.protocol}//${u.host}${p}`
 }
 
+/**
+ * Why a URL is not saved, or null: a user name, password, query or fragment would keep a credential in the stored
+ * settings and post it back to the page (the key belongs in the keychain field), and anything not http(s) is no server.
+ */
+function urlProblem(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return 'enter the server URL'
+  let u
+  try {
+    u = new URL(raw.trim())
+  } catch {
+    return 'the URL is not an http(s) address'
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'the URL is not an http(s) address'
+  if (u.username || u.password || u.search || u.hash) return 'a URL with a user name, password, query or fragment is not saved: put the key in the API key field'
+  return null
+}
+
 /** Whether a host name is this machine: 127.0.0.0/8, ::1, localhost. */
 function isLoopback(host) {
   const x = String(host).toLowerCase().replace(/^\[|\]$/g, '')
@@ -107,6 +124,10 @@ const missingFlags = (help, flags) => flags.filter((f) => !hasFlag(help, f))
 const samplingOf = (model) => (/qwen/i.test(String(model)) ? { ...QWEN } : { ...PLAIN })
 
 const KEY_SECRET = 'apiKey'
+// The origin (scheme, host, port) the key was entered for, written beside it by the page's handler only. The key is
+// attached only to requests to that origin: a URL changed to another server, or another window still on the old one,
+// never sends it elsewhere. A key stored before this rule has no origin and is not sent until it is entered again.
+const KEY_ORIGIN = 'apiKeyOrigin'
 
 /**
  * `cfg()`: the `model` record now (read fresh: the page changes it). `deps`: `exec(argv, { stdin, cwd, timeoutMs })`
@@ -281,19 +302,54 @@ function createModel(cfg, deps) {
     }
   }
 
-  async function headers(json) {
+  /**
+   * The headers for a request to `base`: `{ headers }`, or `{ problem }` (fixed words) when a key is set but may not
+   * go there: set for another origin (or before keys were tied to one), or plain http to another machine.
+   */
+  async function headers(json, base) {
     const out = json ? { 'content-type': 'application/json' } : {}
     let key
+    let origin
     try {
       key = deps.secrets ? await deps.secrets.get(KEY_SECRET) : undefined
-    } catch {}
-    if (typeof key === 'string' && key) out.authorization = `Bearer ${key}`
-    return out
+      origin = typeof key === 'string' && key ? await deps.secrets.get(KEY_ORIGIN) : undefined
+    } catch {
+      return { problem: 'the API key could not be read' }
+    }
+    if (typeof key !== 'string' || !key) return { headers: out }
+    let u
+    try {
+      u = new URL(base)
+    } catch {
+      return { problem: 'the URL is not an http(s) address' }
+    }
+    if (typeof origin !== 'string' || origin !== u.origin) return { problem: 'the API key was entered for another server: enter it again for this one' }
+    if (u.protocol === 'http:' && !isLoopback(u.hostname)) return { problem: 'the API key is never sent over plain http to another machine: use https' }
+    out.authorization = `Bearer ${key}`
+    return { headers: out }
+  }
+
+  /** Whether the stored settings still name this server and model (another window may have saved since `cfg`). */
+  async function stillCurrent(c) {
+    if (typeof deps.fresh !== 'function') return true
+    try {
+      const f = configOf(await deps.fresh())
+      return f.provider === c.provider && baseUrl(f.url) === baseUrl(c.url) && f.model === c.model
+    } catch {
+      return false
+    }
   }
 
   async function otherJudge(c, req) {
     const base = baseUrl(c.url)
     if (!base || !c.model) return { ok: false, kind: 'refused' }
+    // Another window saved another server: this one's settings are up to a minute old, and items must not go there.
+    if (!(await stillCurrent(c))) {
+      if (typeof deps.changed === 'function') deps.changed()
+      return { ok: false, kind: 'down' }
+    }
+    const hd = await headers(true, base)
+    if (hd.problem) return { ok: false, kind: 'refused' }
     const mk = h(base, c.model)
     const t0 = clock.now()
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -309,7 +365,7 @@ function createModel(cfg, deps) {
         ...samplingOf(c.model),
         ...(withSchema ? { response_format: { type: 'json_schema', json_schema: { name: 'verdict', strict: true, schema: req.schema } } } : {}),
       }
-      const r = await request(`${base}/chat/completions`, { method: 'POST', headers: await headers(true), body: JSON.stringify(body) }, req.timeoutMs || OTHER_TIMEOUT_MS)
+      const r = await request(`${base}/chat/completions`, { method: 'POST', headers: hd.headers, body: JSON.stringify(body) }, req.timeoutMs || OTHER_TIMEOUT_MS)
       if (r.error === 'timeout') return { ok: false, kind: 'timeout' }
       if (r.error) {
         markDown('the server could not be reached')
@@ -372,7 +428,13 @@ function createModel(cfg, deps) {
       const base = baseUrl(c.url)
       if (!base) return { state: 'misconfigured', reason: 'the URL is not an http(s) address' }
       if (!c.model) return { state: 'misconfigured', reason: 'no model name set' }
-      const r = await request(`${base}/models`, { method: 'GET', headers: await headers(false) }, HEALTH_TIMEOUT_MS)
+      if (!(await stillCurrent(c))) {
+        if (typeof deps.changed === 'function') deps.changed()
+        return { state: 'down', reason: 'the settings changed in another window', retryAt: clock.now() + 1000 }
+      }
+      const hd = await headers(false, base)
+      if (hd.problem) return { state: 'misconfigured', reason: hd.problem }
+      const r = await request(`${base}/models`, { method: 'GET', headers: hd.headers }, HEALTH_TIMEOUT_MS)
       if (r.error || r.status >= 500 || r.status === 429 || r.status === 404) {
         markDown(r.error ? `the server could not be reached${r.error === 'timeout' ? ' (timed out)' : ''}` : `the server answered ${r.status}`)
         return { state: 'down', reason: downReason, retryAt: downUntil }
@@ -400,4 +462,4 @@ function createModel(cfg, deps) {
   }
 }
 
-module.exports = { KEY_SECRET, createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }
+module.exports = { KEY_SECRET, KEY_ORIGIN, urlProblem, createModel, configOf, baseUrl, isLoopback, hasFlag, missingFlags, samplingOf, CLAUDE_MODELS, CLAUDE_EFFORTS, CLAUDE_FIXED, CLAUDE_FLAGS, DEFAULTS, DEFAULT_URL, HELP_MS, BACKOFF, MAX_ANSWER_BYTES, QWEN }

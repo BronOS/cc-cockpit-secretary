@@ -47,7 +47,12 @@ function caseOf(raw) {
     pictures: Number.isInteger(own(raw, 'pictures')) ? raw.pictures : 0,
     dropped: Number.isInteger(own(raw, 'dropped')) ? raw.dropped : 0,
     history: strList(own(raw, 'history'), 6, 400),
-    lookups: Array.isArray(own(raw, 'lookups')) ? raw.lookups.filter((l) => isObj(l) && typeof l.title === 'string' && typeof l.text === 'string').slice(0, 6) : [],
+    lookups: Array.isArray(own(raw, 'lookups'))
+      ? raw.lookups
+          .filter((l) => isObj(l) && typeof l.title === 'string' && typeof l.text === 'string')
+          .slice(0, 6)
+          .map((l) => ({ title: l.title, text: l.text, ...(Array.isArray(l.facts) ? { facts: l.facts.filter((f) => typeof f === 'string').slice(0, 8) } : {}) }))
+      : [],
     kept: isObj(own(raw, 'kept')) ? { history: raw.kept.history === true, lookups: raw.kept.lookups === true } : { history: false, lookups: false },
     partial: typeof own(raw, 'partial') === 'string' ? raw.partial.slice(0, 80) : null,
     expected: { group: exp.group.slice(0, 32), file: own(exp, 'file') === true ? true : own(exp, 'file') === false ? false : null, not: strList(own(exp, 'not'), 8, 60) },
@@ -66,10 +71,20 @@ function createCases(deps) {
   const log = deps.log || { info() {}, warn() {} }
   const rand = deps.rand || (() => crypto.randomBytes(4).toString('hex'))
   const dir = path.join(deps.dir, 'cases')
+  /** The folder itself must be a real folder: a symlink there would point reads and writes somewhere else. */
+  const realDir = () => {
+    try {
+      const st = fs.lstatSync(dir)
+      return st.isDirectory() && !st.isSymbolicLink()
+    } catch {
+      return false
+    }
+  }
 
   function ids() {
     let names
     try {
+      if (!realDir()) return []
       names = fs.readdirSync(dir)
     } catch {
       return []
@@ -81,7 +96,7 @@ function createCases(deps) {
   }
 
   function read(id) {
-    if (typeof id !== 'string' || !ID.test(id)) return null
+    if (typeof id !== 'string' || !ID.test(id) || !realDir()) return null
     try {
       const fd = fs.openSync(path.join(dir, `${id}.json`), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
       try {
@@ -153,6 +168,10 @@ function createCases(deps) {
     }
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+      if (!realDir()) {
+        log.warn('cases: not saved, the cases folder is not a plain folder')
+        return null
+      }
       fs.writeFileSync(path.join(dir, `${id}.json`), text, { flag: 'wx', mode: 0o600 })
     } catch (e) {
       log.warn(`cases: not saved: ${e && e.code ? e.code : why(e)}`)

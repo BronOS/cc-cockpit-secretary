@@ -38,6 +38,11 @@ const CLAIM_STALE_MIN = 10
 const TEXT_FIELDS = ['summary', 'why', 'due']
 
 const itemKey = (source, id) => `i:${h(source, id)}`
+/**
+ * A project's sight of one rev of an item: an atomic counter (`increment`), so two windows or a lost record write can
+ * never both read "not seen". `fb:<item hash>:<rev hash>:<project>`; it goes with the item's `i:` record at prune.
+ */
+const sightKey = (source, id, rev, project) => `fb:${h(source, id)}:${h(rev).slice(0, 16)}:${project}`
 const senderKey = (address) => `s:${h(String(address).toLowerCase())}`
 const jiraKey = (key) => `k:${h(String(key).toUpperCase())}`
 const claimBase = (source, id, rev, basis) => `cl:${h(source, id, rev, basis)}:`
@@ -102,6 +107,9 @@ function recordOf(raw, source, id) {
     ax: Array.isArray(own(raw, 'ax')) ? own(raw, 'ax').filter((k) => typeof k === 'string').slice(0, 20) : [],
     readAt: readAtOf(own(raw, 'readAt')),
     seen: num(own(raw, 'seen')),
+    // Sight keys era (see putVerdict): `pre` holds the revs the record listed before it, seen by every project.
+    sk: own(raw, 'sk') === 1 ? 1 : 0,
+    pre: Array.isArray(own(raw, 'pre')) ? own(raw, 'pre').filter((r) => typeof r === 'string').slice(0, KEEP.revs) : [],
   }
 }
 
@@ -140,10 +148,34 @@ function createStore(app, project, opts = {}) {
    * `firstBy`: there any verdict of the rev counts, so nothing old acts. A model verdict never replaces the person's for the same rev: Wrong? holds
    * for its rev whatever the instructions say later.
    */
+  /**
+   * Record that `project` saw (source, id, rev) with a verdict: on a cache take, and inside `putVerdict`. Resolves
+   * the count after this sight (1: the first), or null when the store failed (a caller reads that as seen).
+   */
+  async function sight(source, id, rev, project) {
+    if (typeof project !== 'string' || !/^[0-9a-f]{8}$/.test(project) || typeof rev !== 'string') return null
+    try {
+      const n = await app.increment(sightKey(source, id, rev, project))
+      return typeof n === 'number' ? n : null
+    } catch (e) {
+      log.warn(`store: sight: ${why(e)}`)
+      return null
+    }
+  }
+
   async function putVerdict(source, id, v, still, extra = {}) {
     const key = itemKey(source, id)
     const now = clock.now()
-    const rec = (await getItem(source, id)) || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: now }
+    // A record that cannot be read is not written over (its verdicts and ledger list would go) and is never news:
+    // gates.js's rule, a key it cannot read is no action.
+    let stored
+    try {
+      stored = recordOf(await app.get(key), source, id)
+    } catch (e) {
+      log.warn(`store: get: ${why(e)}`)
+      return null
+    }
+    const rec = stored || { source, id, verdicts: [], firstAt: {}, failed: null, read: false, jira: [], ax: [], seen: now }
     if (still && !still()) return null
     const clean = verdictOf(v)
     if (!clean) return null
@@ -152,7 +184,15 @@ function createStore(app, project, opts = {}) {
     const firstBy = { ...(rec.firstBy || {}) }
     const legacy = Object.keys(firstBy).length === 0 && Object.keys(rec.firstAt).length > 0
     const mine = project ? firstBy[project] || {} : null
-    const first = project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined
+    // First only when both say so: the record (which knows revs judged before sight keys existed) and the project's
+    // atomic sight counter (which a cache take also bumps, and which a concurrent write of the record cannot lose).
+    // A record written before sight keys existed (no `sk`) cannot know which projects took a rev from the cache: the revs
+    // it lists then (`pre`) count as seen for every project (a version change re-judges them all on the first start
+    // after); revs after that are per project again.
+    const pre = rec.sk === 1 ? rec.pre || [] : stored ? Object.keys(rec.firstAt) : []
+    const recordFirst = !pre.includes(clean.rev) && (project && !legacy ? mine[clean.rev] === undefined : rec.firstAt[clean.rev] === undefined)
+    const seen = project ? await sight(source, id, clean.rev, project) : 1
+    const first = recordFirst && seen === 1
     if (project) {
       const m = { ...mine }
       if (m[clean.rev] === undefined) m[clean.rev] = clean.at || clock.now()
@@ -176,6 +216,9 @@ function createStore(app, project, opts = {}) {
       jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
       ax: rec.ax,
       ...(projects.length ? { firstBy: Object.fromEntries(projects) } : {}),
+      // Written since sight keys exist: `firstBy` and the counters together decide "first" (see recordFirst).
+      sk: 1,
+      ...(pre.length ? { pre: pre.filter((r) => revs.some(([x]) => x === r)) } : {}),
       // The read flip is history for the next verdict of another rev; that verdict's write ends it.
       ...(rec.readAt && rec.readAt.rev === clean.rev ? { readAt: rec.readAt } : {}),
       seen: now,
@@ -330,26 +373,70 @@ function createStore(app, project, opts = {}) {
   }
 
   /** Store a level's text (already validated) and a version; drop versions past 20. Returns the version number. */
-  async function setIns(lv, text) {
+  /** `by`: 'page' for a save from the settings page (the person), 'cli' for any other (a Claude tab's `ccc`). */
+  async function setIns(lv, text, by = 'cli') {
     const s = level(lv)
     if (!s) throw new Error('no project storage')
     const at = clock.now()
     const n = await nextVersion(s)
-    await s.set(`ins:v:${n}`, { text, at })
+    await s.set(`ins:v:${n}`, { text, at, by: by === 'page' ? 'page' : 'cli' })
     await s.set('ins', { text, at, v: n })
-    if (n > KEEP.versions) await s.delete(`ins:v:${n - KEEP.versions}`).catch(() => {})
+    if (n > KEEP.versions) await retire(s, n - KEEP.versions, n).catch((e) => log.warn(`store: versions: ${why(e)}`))
     return n
   }
 
+  const pinsOf = async (s) => {
+    const raw = await s.get('ins:pinned')
+    return Array.isArray(raw) ? raw.filter((p) => isObj(p) && Number.isInteger(p.n) && p.n > 0 && (p.why === 'page' || p.why === 'day')) : []
+  }
+
+  /**
+   * Version `m` leaves the rolling 20 (`top` is the newest). Twenty saves from a Claude tab (an Improve tab that read an
+   * outsider's case, a run tab) must not erase the person's text, so two kinds stay past the 20: the newest version
+   * saved on the page, and the last version of each day (the newest 30 days). Pins live in `ins:pinned`.
+   */
+  async function retire(s, m, top) {
+    const raw = await s.get(`ins:v:${m}`)
+    let pins = await pinsOf(s)
+    if (isObj(raw)) {
+      const next = await s.get(`ins:v:${m + 1}`)
+      if (!isObj(next) || dayOf(num(next.at)) !== dayOf(num(raw.at))) pins.push({ n: m, why: 'day' })
+      if (raw.by === 'page') {
+        let newerPage = false
+        for (let k = m + 1; k <= top && !newerPage; k++) {
+          const r = await s.get(`ins:v:${k}`)
+          if (isObj(r) && r.by === 'page') newerPage = true
+        }
+        if (!newerPage) pins = [...pins.filter((p) => p.why !== 'page'), { n: m, why: 'page' }]
+      }
+    }
+    const days = pins.filter((p) => p.why === 'day').sort((a, b) => b.n - a.n).slice(0, 30)
+    const page = pins.filter((p) => p.why === 'page').sort((a, b) => b.n - a.n).slice(0, 1)
+    const keep = [...days, ...page]
+    const keepN = new Set(keep.map((p) => p.n))
+    for (const p of pins) if (!keepN.has(p.n)) await s.delete(`ins:v:${p.n}`).catch(() => {})
+    if (!keepN.has(m)) await s.delete(`ins:v:${m}`).catch(() => {})
+    await s.set('ins:pinned', keep)
+  }
+
   /** The kept versions of a level, newest first: `{ n, at, bytes }`. */
+  /** The kept versions of a level, newest first: `{ n, at, bytes, by, kept? }` (`kept`: 'page' or 'day', past the 20). */
   async function versions(lv) {
     const s = level(lv)
     if (!s) return []
     const top = num(await s.get('ins:n'))
     const out = []
+    const row = (n, raw, kept) => ({ n, at: num(raw.at), bytes: Buffer.byteLength(raw.text), by: raw.by === 'page' ? 'page' : 'cli', ...(kept ? { kept } : {}) })
     for (let n = top; n > Math.max(0, top - KEEP.versions); n--) {
       const raw = await s.get(`ins:v:${n}`)
-      if (isObj(raw) && typeof raw.text === 'string') out.push({ n, at: num(raw.at), bytes: Buffer.byteLength(raw.text) })
+      if (isObj(raw) && typeof raw.text === 'string') out.push(row(n, raw))
+    }
+    // One row per kept version; a version both page-saved and the last of its day shows as 'page'.
+    const why = new Map()
+    for (const p of await pinsOf(s).catch(() => [])) if (p.n <= top - KEEP.versions && why.get(p.n) !== 'page') why.set(p.n, p.why)
+    for (const n of [...why.keys()].sort((a, b) => b - a)) {
+      const raw = await s.get(`ins:v:${n}`)
+      if (isObj(raw) && typeof raw.text === 'string') out.push(row(n, raw, why.get(n)))
     }
     return out
   }
@@ -403,12 +490,26 @@ function createStore(app, project, opts = {}) {
 
   function prune() {
     if (pruning) return pruning
+    // Not before this window knows its feeds: an empty live list would let a start prune drop what is still shown.
+    let livePairs
+    try {
+      livePairs = liveItems()
+    } catch {
+      livePairs = null
+    }
+    if (!Array.isArray(livePairs)) return Promise.resolve()
     pruning = (async () => {
       try {
         const keys = await app.keys()
         const now = clock.now()
         const minute = Math.floor(now / CLAIM_MS)
-        const groups = { i: [], s: [], k: [] }
+        const groups = { i: [], s: [], k: [], fb: [] }
+        // Items still in a feed of this window keep their record and ledger keys whatever their age: a re-judge of an
+        // unchanged item must still find that its rev was seen and what was done. Their `seen` is refreshed here too,
+        // so another window's prune (which does not know them) keeps them as well. Only their current rev's sight keys
+        // matter (a re-judge is always of the current rev): older ones go, so a busy chat item does not pile them up.
+        const live = new Map()
+        for (const [source, id, rev] of livePairs) live.set(itemKey(source, id), { source, id, rev: typeof rev === 'string' ? h(rev).slice(0, 16) : null })
         const today = Number(dayOf(now))
         for (const k of keys) {
           // Ledger days: `d:<yyyymmdd>:…` 3 days, `u:<yyyymmdd>:…` 14 days (compared as dates, not numbers).
@@ -421,7 +522,8 @@ function createStore(app, project, opts = {}) {
           if (k.startsWith('cl:')) {
             const m = Number(k.slice(k.lastIndexOf(':') + 1))
             if (!Number.isFinite(m) || minute - m > CLAIM_STALE_MIN) await app.delete(k).catch(() => {})
-          } else if (k.startsWith('i:')) groups.i.push(k)
+          } else if (k.startsWith('fb:')) groups.fb.push(k)
+          else if (k.startsWith('i:')) groups.i.push(k)
           else if (k.startsWith('s:')) groups.s.push(k)
           else if (k.startsWith('k:')) groups.k.push(k)
         }
@@ -430,18 +532,34 @@ function createStore(app, project, opts = {}) {
           await app.delete(k).catch(() => {})
           if (k.startsWith('i:') && isObj(v) && Array.isArray(v.ax)) for (const e of v.ax) if (typeof e === 'string') await app.delete(`ax:${e.split(':')[0]}`).catch(() => {})
         }
+        const kept = new Set()
         const sweep = async (list, cap, ageOf) => {
           const dated = []
           for (const k of list) {
+            if (live.has(k)) {
+              kept.add(k)
+              const l = live.get(k)
+              const v = await app.get(k).catch(() => undefined)
+              const rec = recordOf(v, l.source, l.id)
+              if (rec && now - rec.seen >= DAY) await app.set(k, { ...v, seen: now }).catch(() => {})
+              continue
+            }
             const v = await app.get(k).catch(() => undefined)
             const at = ageOf(v)
             if (now - at > LIFETIME) await drop(k, v)
             else dated.push([k, at, v])
           }
           dated.sort((a, b) => b[1] - a[1])
+          for (const [k] of dated.slice(0, cap)) kept.add(k)
           for (const [k, , v] of dated.slice(cap)) await drop(k, v)
         }
         await sweep(groups.i, KEEP.items, (v) => (isObj(v) ? num(v.seen) : 0))
+        // A sight key goes with its item's record; a live item keeps only its current rev's.
+        for (const k of groups.fb) {
+          const [, item, rev] = k.split(':')
+          const l = live.get(`i:${item}`)
+          if (!kept.has(`i:${item}`) || (l && l.rev && rev !== l.rev)) await app.delete(k).catch(() => {})
+        }
         await sweep(groups.s, KEEP.senders, (v) => (isObj(v) ? num(v.at) : 0))
         await sweep(groups.k, KEEP.keys, (v) => (isObj(v) && Array.isArray(v.items) && v.items[0] ? num(v.items[0].at) : 0))
       } catch (e) {
@@ -453,7 +571,16 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
+  /**
+   * The (source, id, rev) of the items in this window's feeds, for prune; null until the feeds are known (no prune
+   * runs before). Set by the plugin.
+   */
+  let liveItems = () => null
+  const setLive = (fn) => {
+    if (typeof fn === 'function') liveItems = fn
+  }
+
+  return { setLive, sight, getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

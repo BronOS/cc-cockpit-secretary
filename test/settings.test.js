@@ -18,9 +18,13 @@ test('the page: state on hello, the key set and cleared but never posted back', 
   await until(() => page.posted.length === 2, 'saved')
   assert.equal(page.posted[1].state.keySet, true)
   assert.equal(w.ctx.secretsMap.get('apiKey'), 'sk-very-secret')
+  // Tied to the server saved now (the default local one here); the page is told which, never the key.
+  assert.equal(w.ctx.secretsMap.get('apiKeyOrigin'), 'http://127.0.0.1:8000')
+  assert.equal(page.posted[1].state.keyServer, 'http://127.0.0.1:8000')
   page.send({ op: 'clearKey' })
   await until(() => page.posted.length === 3, 'cleared')
   assert.equal(page.posted[2].state.keySet, false)
+  assert.equal(w.ctx.secretsMap.has('apiKeyOrigin'), false)
   assert.ok(!JSON.stringify(page.posted).includes('sk-very-secret'))
 })
 
@@ -81,4 +85,31 @@ test('the page: the policy is written by the app page only, times stamped here, 
   assert.deepEqual(saved.sources['bronos.gmail'], { act: false, sessions: true, actAt: 0, sessionsAt: w.clock.now() })
   assert.equal(page.posted[1].state.policy.trial, false)
   assert.ok(Array.isArray(page.posted[1].state.recent))
+})
+
+test('the page: a policy save while the settings are unreadable is refused with a reload hint, nothing written', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  w.appStorage.map.set('policy', 'garbage')
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'savePolicy', patch: { trial: false } })
+  await until(() => page.posted.length === 1, 'answer')
+  assert.match(page.posted[0].error, /could not be read, so nothing was saved: reload the page/)
+  assert.equal(w.appStorage.map.get('policy'), 'garbage')
+})
+
+test('the page: a URL with a user name, password or query is not saved; nothing of it is stored or posted back', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  for (const url of ['https://me:pw@host.example/v1', 'https://host.example/v1?key=sk-1', 'https://host.example/v1#t=1']) {
+    const n = page.posted.length
+    page.send({ op: 'saveModel', config: { provider: 'other', url } })
+    await until(() => page.posted.length === n + 1, 'answer')
+    assert.match(page.posted[n].error, /not saved: put the key in the API key field/)
+  }
+  page.send({ op: 'test', config: { provider: 'other', url: 'https://me:pw@host.example/v1' } })
+  await until(() => page.posted.length === 4, 'test answer')
+  assert.match(page.posted[3].error, /not saved/)
+  assert.ok(!JSON.stringify(w.appStorage.map.get('model') || {}).includes('pw'))
 })

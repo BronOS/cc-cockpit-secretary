@@ -89,7 +89,7 @@ test('Other: URLs, loopback and sendsTo', T, () => {
 test('Other: the request shape, the qwen sampling, the key, redirect refused', T, async () => {
   const srv = fakeServer()
   srv.chat = () => chatAnswer(verdict())
-  const m = createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'Qwen4-test' }, { fetch: srv.fetch, secrets: { get: async (k) => (k === 'apiKey' ? 'sk-test' : undefined) }, clock: fakeClock() })
+  const m = createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'Qwen4-test' }, { fetch: srv.fetch, secrets: { get: async (k) => ({ apiKey: 'sk-test', apiKeyOrigin: 'http://127.0.0.1:8000' })[k] }, clock: fakeClock() })
   const r = await m.judge(req)
   assert.equal(r.ok, true)
   const call = srv.calls[0]
@@ -171,4 +171,45 @@ test('Other: health reads /models, the context it reports, and names a bad key',
   assert.equal((await m.health()).state, 'misconfigured')
   assert.equal((await createModel({ provider: 'other', url: 'ftp://x', model: 'm' }, { fetch: srv.fetch }).health()).state, 'misconfigured')
   assert.equal((await createModel({ provider: 'other', url: 'http://127.0.0.1:8000/v1', model: '' }, { fetch: srv.fetch }).health()).state, 'misconfigured')
+})
+
+test('the key goes only to the origin it was entered for, never over plain http to another machine', T, async () => {
+  const secretsFor = (origin) => ({ get: async (k) => ({ apiKey: 'sk-test', apiKeyOrigin: origin })[k] })
+  const run = async (url, origin) => {
+    const srv = fakeServer()
+    srv.chat = () => chatAnswer(verdict())
+    const m = createModel({ provider: 'other', url, model: 'm' }, { fetch: srv.fetch, secrets: secretsFor(origin), clock: fakeClock() })
+    const r = await m.judge(req)
+    const h = await m.health()
+    return { r, h, sent: srv.calls.filter((c) => c.init.headers && c.init.headers.authorization).length, calls: srv.calls.length }
+  }
+  // The URL changed to another server: nothing is sent there, the key least of all, and the status says why.
+  const moved = await run('https://evil.example/v1', 'https://openrouter.example')
+  assert.deepEqual([moved.r.ok, moved.r.kind, moved.calls], [false, 'refused', 0])
+  assert.equal(moved.h.state, 'misconfigured')
+  assert.match(moved.h.reason, /entered for another server/)
+  // A key stored before keys were tied to a server (no origin) is not sent either.
+  assert.equal((await run('https://openrouter.example/api/v1', undefined)).calls, 0)
+  // Plain http to another machine, even the key's own origin: refused.
+  const lan = await run('http://192.168.1.10:8000/v1', 'http://192.168.1.10:8000')
+  assert.equal(lan.calls, 0)
+  assert.match(lan.h.reason, /never sent over plain http/)
+  // Its own https origin: sent.
+  const ok = await run('https://openrouter.example/api/v1', 'https://openrouter.example')
+  assert.equal(ok.r.ok, true)
+  assert.ok(ok.sent >= 1)
+})
+
+test('another window saved another server: this window sends nothing to the old one and refreshes', T, async () => {
+  const srv = fakeServer()
+  srv.chat = () => chatAnswer(verdict())
+  let stored = { provider: 'other', url: 'https://y.example/v1', model: 'm' }
+  let changed = 0
+  const m = createModel({ provider: 'other', url: 'https://x.example/v1', model: 'm' }, { fetch: srv.fetch, clock: fakeClock(), fresh: async () => stored, changed: () => changed++ })
+  const r = await m.judge(req)
+  assert.equal(r.ok, false)
+  assert.equal(srv.calls.length, 0)
+  assert.equal(changed, 1)
+  stored = { provider: 'other', url: 'https://x.example/v1', model: 'm' }
+  assert.equal((await m.judge(req)).ok, true)
 })

@@ -1,6 +1,7 @@
 'use strict'
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
+const { DEFAULT_TEXT } = require('../dist/lib/instructions')
 const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, item, chatAnswer, verdict, turns, cleanup, goLive } = require('./helpers')
 
 afterEach(cleanup)
@@ -110,4 +111,29 @@ test('the Wrong? choice for a playbook pick reads "Should not start <playbook>"'
   const p = w.placement('mail', 'a')
   assert.deepEqual(p.notes, ['would start night-incident'])
   assert.deepEqual(p.wrongChoices, [{ id: 'not:autopilot:night-incident', label: 'Should not start night-incident' }])
+})
+
+test('a project that placed another project\'s cached verdict does not act on its re-judge after an instructions edit', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  goLive(appStorage, clock, ['mail'], '/projects/other')
+  const s1 = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const s2 = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  // Before the edit nothing is marked read; after it, the digest is.
+  server.chat = (body) => chatAnswer(verdict(/mark the digest read/.test(body.messages[0].content) ? { group: 'fyi', keep: 'fyi', actions: ['markRead'] } : { group: 'fyi', keep: 'fyi', actions: [] }))
+  const w1 = makeWindow({ clock, appStorage, sources: [s1], server })
+  await w1.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  const w2 = makeWindow({ clock, appStorage, sources: [s2], server, projectDir: '/projects/other' })
+  await w2.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  assert.equal(server.chats.length, 1, 'the other project took the verdict from the cache')
+  // Only the other project still has the item, so its window re-judges.
+  w1.set.emit('mail', 'gone', { ids: ['a'] })
+  assert.equal((await w2.run(['instructions', 'set', '-', '--global'], { stdin: DEFAULT_TEXT + '\n# Notes\nmark the digest read\n' })).code, 0)
+  for (let i = 0; i < 10; i++) await clock.advance(3000)
+  assert.equal(server.chats.length, 2, 'the re-judge ran')
+  assert.deepEqual([...s1.acts, ...s2.acts], [], 'a re-judge only re-places')
 })

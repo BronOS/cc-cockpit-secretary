@@ -44,10 +44,15 @@ test('flip times are stamped by the handler, never taken from the patch', T, () 
   assert.deepEqual(d.playbooks, { 'ok-one': { mode: 'act' } })
 })
 
-test('a save over an unreadable record starts from the defaults with Trial on', T, async () => {
+test('a save over an unreadable record, or while the read fails, is refused and writes nothing', T, async () => {
   const app = fakeAppStorage()
   app.map.set('policy', 'garbage')
-  const p = await writePolicy(app, { sources: { 'a.b': { act: true } } }, 10)
-  assert.equal(p.ok, true)
-  assert.equal(p.trial, true)
+  await assert.rejects(writePolicy(app, { trial: false }, 10), /could not be read, so nothing was saved/)
+  assert.equal(app.map.get('policy'), 'garbage')
+  // A good record whose read fails once: the person's Act switches are not overwritten by the defaults.
+  await app.set('policy', { v: 1, trial: true, sources: { 'a.b': { act: false } } })
+  app.fail = (op) => op === 'get'
+  await assert.rejects(writePolicy(app, { trial: false }, 20))
+  app.fail = null
+  assert.deepEqual(app.map.get('policy'), { v: 1, trial: true, sources: { 'a.b': { act: false } } })
 })
