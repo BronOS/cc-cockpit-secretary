@@ -1,7 +1,7 @@
 'use strict'
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
-const { makeWindow, turns, until, cleanup } = require('./helpers')
+const { makeWindow, turns, until, cleanup, chatAnswer, verdict } = require('./helpers')
 
 afterEach(cleanup)
 const T = { timeout: 5000 }
@@ -174,4 +174,18 @@ test('an Other model on another server is another judge: the basis changes with 
   page.send({ op: 'saveModel', config: { provider: 'other', url: 'http://127.0.0.2:8000/v1' } })
   await until(() => page.posted.length === 1, 'saved')
   assert.notEqual(w.sec.engine.basis(), b1)
+})
+
+test('Test right after the server comes up: no backoff carried from the window\'s model', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  w.server.health = () => ({ network: true })
+  w.server.chat = () => ({ network: true })
+  assert.equal((await w.sec.model.health()).state, 'down')
+  w.server.health = () => ({ status: 200, json: { data: [{ id: 'qwen-test', context_length: 262144 }] } })
+  w.server.chat = () => chatAnswer(verdict())
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'test' })
+  await until(() => page.posted.length === 1, 'test')
+  assert.equal(page.posted[0].test.health.state, 'ready')
 })
