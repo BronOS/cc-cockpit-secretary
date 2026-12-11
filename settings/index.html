@@ -97,6 +97,8 @@
       .ins-body textarea { display: block; box-sizing: border-box; width: 100%; min-height: 18rem; resize: vertical; font-family: var(--cc-font-mono, monospace); font-size: 12px; line-height: 1.55; }
       .ins-body .result { margin: 0; }
       .errors { margin: 0; padding-left: calc(var(--cc-space-3) + 1em); }
+      .theirs { flex: 1 1 100%; max-height: 10em; margin: 0; overflow: auto; padding: 6px var(--cc-space-2); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-s, 4px); background: var(--cc-bg); color: var(--cc-fg-muted); font: 12px/1.5 var(--cc-font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .theirs:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 1px; }
       .stale { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: center; padding: 6px var(--cc-space-3); border-radius: var(--cc-radius-m); background: color-mix(in srgb, var(--cc-status-needs-permission) 12%, transparent); color: var(--cc-fg); font-size: 12px; }
 
       /* ---- 3. What Secretary may do: a grid whose switches line up in columns (.cc-settings-grid); the column
@@ -199,6 +201,7 @@
           <p class="cc-settings-desc">Which model reads your items.</p>
         </div>
         <div class="cc-settings-card">
+          <p class="card-foot" id="configNote" role="status" hidden>The saved model settings could not be read, so these fields are this window's copy. Save model stores them again.</p>
           <div class="cc-settings-row">
             <div class="cc-settings-row-text">
               <span class="cc-settings-label" id="lProvider">Provider</span>
@@ -293,8 +296,9 @@
           </div>
           <div class="ins-body">
             <div class="stale" id="insStale" role="status" hidden>
-              <span>Changed elsewhere since you opened it; Save replaces that version.</span>
+              <span id="insStaleText"></span>
               <button type="button" id="loadSaved">Load the saved text</button>
+              <pre class="theirs" id="insTheirs" tabindex="0" aria-label="The saved text"></pre>
             </div>
             <label class="visually-hidden" for="text">Instructions text</label>
             <textarea id="text" spellcheck="false" aria-describedby="scopeHelp"></textarea>

@@ -17,6 +17,31 @@
    * The line beside Test for its reply. An error reply (`{ op: 'test', error }`, the backend's catch) has no `test`:
    * it gets its own line, and the page re-enables Test for every reply (it stayed disabled and "Testing…" before).
    */
+  /**
+   * Whether Test would try other values than the saved ones: Test uses the fields as shown, unsaved (it must not switch
+   * every window's provider), so its result names that. First run reads only at a switch-on, so it does not count.
+   */
+  function testUnsaved(fields, saved) {
+    if (!fields || !saved) return false
+    if (fields.provider !== saved.provider) return true
+    const t = (v) => String(v || '').trim()
+    if (fields.provider === 'claude') return fields.claudeModel !== saved.claudeModel || fields.claudeEffort !== saved.claudeEffort
+    return t(fields.url) !== t(saved.url) || t(fields.model) !== t(saved.model)
+  }
+
+  /**
+   * The banner over an instructions box whose saved text changed elsewhere while the person edited it. `by`: who saved
+   * the newer version (versions[0].by: 'cli' is `ccc`, Claude or a script; 'page' another window's page). `refused`:
+   * this page's Save or Revert was refused for it (the host's `changed: true`), so nothing was saved; otherwise a
+   * poll found it first. The person's text stays in the box either way, and their next Save replaces the newer one.
+   */
+  function staleText(by, refused) {
+    const who = by === 'cli' ? 'Changed with ccc' : 'Changed in another window'
+    return refused
+      ? `${who} since you opened it, so nothing was saved. The saved text is below: Save again to replace it with yours, or load it.`
+      : `${who} since you opened it; the saved text is below. Save replaces it with yours.`
+  }
+
   function testText(m, names) {
     if (m.error) return `Test failed: ${String(m.error)}`
     const t = m.test
@@ -29,8 +54,8 @@
 
   /**
    * The server's base URL and whether its host is this computer: the same rules as the host's model.js `baseUrl` and
-   * `isLoopback` (a page test runs both on the same inputs), so the line below says what Save or Test will do. Those
-   * make the URL live at once: queued items and the instructions go to that host right away, so the page must say
+   * `isLoopback` (a page test runs both on the same inputs), so the line below says what Save will do. Save makes the
+   * URL live at once: queued items and the instructions go to that host right away, so the page must say
    * where before the click, not after it (security review S4, D10, D22).
    */
   function baseUrl(raw) {
@@ -317,7 +342,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)

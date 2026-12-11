@@ -223,3 +223,21 @@ test('versionText: who saved a version and why an old one is kept', () => {
   // An older host sends neither field.
   assert.deepEqual(P.versionText({ n: 3, at }, now), { text: 'Version 3, 09:02', title: P.fullTime(at) })
 })
+
+test('testUnsaved: Test tried other values than the saved ones', () => {
+  const saved = { provider: 'other', url: 'http://127.0.0.1:8000/v1', model: 'q', claudeModel: 'haiku', claudeEffort: 'low', firstRun: 'new' }
+  assert.equal(P.testUnsaved({ ...saved }, saved), false)
+  assert.equal(P.testUnsaved({ ...saved, url: ' http://127.0.0.1:8000/v1 ', firstRun: 'all' }, saved), false, 'spaces and First run do not count')
+  assert.equal(P.testUnsaved({ ...saved, model: 'other' }, saved), true)
+  assert.equal(P.testUnsaved({ ...saved, url: 'https://openrouter.ai/api/v1' }, saved), true)
+  assert.equal(P.testUnsaved({ ...saved, provider: 'claude' }, saved), true)
+  assert.equal(P.testUnsaved({ ...saved, provider: 'claude', claudeModel: 'opus' }, { ...saved, provider: 'claude' }), true)
+  assert.equal(P.testUnsaved({ ...saved, provider: 'claude', url: 'x' }, { ...saved, provider: 'claude' }), false, 'Claude ignores the URL')
+  assert.equal(P.testUnsaved(saved, null), false)
+})
+
+test('staleText: who changed the instructions, and whether this Save was refused for it', () => {
+  assert.equal(P.staleText('page', false), 'Changed in another window since you opened it; the saved text is below. Save replaces it with yours.')
+  assert.equal(P.staleText('cli', true), 'Changed with ccc since you opened it, so nothing was saved. The saved text is below: Save again to replace it with yours, or load it.')
+  assert.match(P.staleText(undefined, true), /^Changed in another window/)
+})
