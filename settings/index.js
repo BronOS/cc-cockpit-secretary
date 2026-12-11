@@ -302,6 +302,10 @@
     if (m.state) {
       const first = !state
       state = m.state
+      if (first) {
+        $('loading').hidden = true
+        $('main').hidden = false
+      }
       if (P.refillModel({ first, op: m.op, ownSave })) renderModel()
       if (m.op === 'saved') {
         if (modelAsk) say('modelResult', SAVED_TEXT[modelAsk])

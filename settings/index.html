@@ -33,7 +33,10 @@
   </head>
   <body>
     <div id="error" class="cc-error-line" role="alert"></div>
-    <div id="main">
+    <!-- Until the first state arrives the controls are empty (no provider picked, no choices): a Save then would send an
+      empty config, so they stay hidden behind a loading line. -->
+    <div id="loading" class="cc-empty"><span class="cc-spinner"></span><p>Loading Secretary's settings…</p></div>
+    <div id="main" hidden>
       <section class="cc-settings-group">
         <h2>Model</h2>
         <div class="cc-settings-card">
