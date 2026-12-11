@@ -23,13 +23,15 @@
   // one shown when it comes back (the person may have switched meanwhile). Replies come in the order sent.
   const insAsks = []
   const LEVEL_NAME = { global: 'All projects', project: 'This project' }
-  // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
+  // Set from the reply's own ask: only the answer to Save model refills the model fields (logic.js refillModel).
   let ownSave = false
-  // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
-  let modelAsk = null
-  // Whether the last Test tried fields that differ from the saved ones (Test does not save them).
-  let testOnScreen = false
-  const SAVED_TEXT = { save: 'Saved.', setKey: 'Key set.', clearKey: 'Key cleared.' }
+  // What each `saved` in flight answers, oldest first: Save model, or a server's Set key or Clear key (all three answer
+  // `saved`). A key's answer goes on that server's own line, found from the row that asked, not from the reply.
+  const savedAsks = []
+  // The one Test in flight: the row that asked and whether it tried fields that differ from the saved ones. Held as the
+  // row itself: the reply echoes no id for a server not saved yet, and its index is stale once the list is reordered.
+  let testing = null
+  const KEY_TEXT = { setKey: 'Key set.', clearKey: 'Key cleared.' }
   // Which card sent the last savePolicy (the Trial switch, a source's switch, a playbook's mode): its error shows there.
   let policyTarget = 'policyResult'
   const P = window.SecretaryPage
@@ -53,31 +55,6 @@
     }
   }
 
-  function showProvider() {
-    const p = radio('provider')
-    $('claude').hidden = $('helpClaude').hidden = p !== 'claude'
-    $('other').hidden = $('helpOther').hidden = p !== 'other'
-    showSendsTo()
-  }
-
-  // Where item text goes, for the provider and URL as they are on screen now (logic.js sendsToText).
-  // The key's badge ("Set for 127.0.0.1:8000") and, when the key will not be sent to the URL on screen, why (logic.js keyLine).
-  function showKey() {
-    if (!state) return
-    const k = P.keyLine({ keySet: state.keySet, keyServer: state.keyServer, selected: radio('provider'), url: $('url').value, savedUrl: state.config && state.config.url })
-    $('keyState').textContent = k.badge
-    $('keyState').className = `cc-badge ${k.tone}`
-    $('keyNote').textContent = k.note
-  }
-  function showSendsTo() {
-    if (!state) return
-    $('sendsTo').textContent = P.sendsToText({ selected: radio('provider'), url: $('url').value })
-    // The key's note depends on the same provider and URL.
-    showKey()
-  }
-
-  // The fields are filled from the backend only on the first state and after a model save: the 10 s poll and every
-  // other reply refresh the status lines alone, so nothing the person is typing is overwritten.
   // The model fields: filled from the stored settings on the first state, after the page's own Save, after a refused
   // Save, and on a poll when nobody edited them (logic.js refillModel, modelSync). `modelSeen` is the stored version
   // they were filled from (sent as Save's base), `modelShown` what they held then, `modelMine` the person's values a
@@ -97,23 +74,274 @@
     $('modelStaleText').textContent = P.modelStaleText(modelRestored)
     $('restoreModel').hidden = modelRestored
   }
-  function fillModel(c) {
-    for (const el of document.querySelectorAll('input[name="provider"]')) el.checked = el.value === c.provider
-    options($('claudeModel'), state.choices.claudeModels, c.claudeModel)
-    options($('claudeEffort'), state.choices.claudeEfforts, c.claudeEffort)
-    $('url').value = c.url
-    $('model').value = c.model
-    $('firstRun').value = c.firstRun
-    showProvider()
+
+  // ---- The servers (the Model card's list). The list is built only by fillModel (the refills above); everything a
+  // state changes (badges, warnings, the key's badge, the top line) is written into the rows in place by renderServers,
+  // matched by the host's id, so the 10 s poll never takes focus off a field or closes the entry the person opened.
+  // A row's own words (name, summary, where items go) follow its fields as typed (refreshEntry).
+  const list = () => $('servers')
+  const entries = () => [...list().querySelectorAll(':scope > .entry')]
+  const part = (li, name) => li.querySelector(`[data-part="${name}"]`)
+  let rowSeq = 0
+  const maxServers = () => (state && state.limits && state.limits.maxServers) || 5
+  // A row's saved twin and its state, by the host's id (a new row has neither): never by position, so an unsaved move
+  // keeps each server's key and warning on its own row.
+  const savedOf = (li) => (li.dataset.id && state && state.config && Array.isArray(state.config.servers) ? state.config.servers.find((e) => e.id === li.dataset.id) : null) || null
+  const stateOf = (li) => (li.dataset.id && state && Array.isArray(state.servers) ? state.servers.find((e) => e.id === li.dataset.id) : null) || null
+
+  function fields(li) {
+    const f = {
+      type: li.dataset.type,
+      name: part(li, 'name').value.trim(),
+      url: part(li, 'url').value.trim(),
+      model: part(li, 'model').value.trim(),
+      claudeModel: part(li, 'claudeModel').value,
+      claudeEffort: part(li, 'claudeEffort').value,
+    }
+    // Only an id the host gave: a new row goes without one and the host mints it.
+    return li.dataset.id ? { id: li.dataset.id, ...f } : f
+  }
+  const nameOf = (li) => fields(li).name || P.defaultName(fields(li))
+
+  function buildEntry(e) {
+    const li = $('entryTpl').content.firstElementChild.cloneNode(true)
+    const key = `srv${++rowSeq}`
+    li.dataset.key = key
+    if (typeof e.id === 'string' && e.id) li.dataset.id = e.id
+    li.dataset.type = e.type === 'claude' ? 'claude' : 'other'
+    // Per-row ids, so each label, description and group names its own row's control.
+    for (const n of li.querySelectorAll('[data-part]')) n.id = `${key}-${n.dataset.part}`
+    for (const n of li.querySelectorAll('[data-for]')) n.htmlFor = `${key}-${n.dataset.for}`
+    for (const n of li.querySelectorAll('[data-describedby]')) n.setAttribute('aria-describedby', n.dataset.describedby.split(' ').map((x) => `${key}-${x}`).join(' '))
+    const seg = li.querySelector('.seg')
+    seg.setAttribute('aria-labelledby', `${key}-lType`)
+    for (const r of seg.querySelectorAll('input')) {
+      r.name = `${key}-type`
+      r.checked = r.value === li.dataset.type
+    }
+    const body = li.querySelector('.entry-body')
+    body.id = `${key}-body`
+    li.querySelector('.entry-toggle').setAttribute('aria-controls', body.id)
+    part(li, 'name').value = e.name || ''
+    part(li, 'url').value = e.url || ''
+    part(li, 'model').value = e.model || ''
+    options(part(li, 'claudeModel'), state.choices.claudeModels, e.claudeModel)
+    options(part(li, 'claudeEffort'), state.choices.claudeEfforts, e.claudeEffort)
+    refreshEntry(li)
+    return li
   }
 
-  // The key's badge, the Trial card (the mode as stored, so a refused save snaps it back; the status and Today lines,
+  // A row's words from its fields as typed: its name (or the default name the host would show), the closed entry's
+  // summary, where its items go, and the names on its move buttons.
+  function refreshEntry(li) {
+    const f = fields(li)
+    const name = f.name || P.defaultName(f)
+    li.querySelector('.entry-name').textContent = name
+    li.querySelector('.entry-sum').textContent = P.entrySummary(f)
+    li.querySelector('.sends-to').textContent = P.sendsToText({ selected: f.type, url: f.url })
+    const base = f.type === 'other' ? P.baseUrl(f.url) : null
+    part(li, 'name').placeholder = f.type === 'claude' ? 'Claude' : base ? new URL(base).host : 'Such as omarchy VM'
+    for (const [cls, label] of [['up', `Move ${name} up`], ['down', `Move ${name} down`], ['remove', `Remove ${name}`]]) {
+      const b = li.querySelector(`.moves .${cls}`)
+      b.title = label
+      b.setAttribute('aria-label', label)
+    }
+    showEntryKey(li)
+  }
+
+  // A row's key: its own state's keySet and keyServer and its saved twin's URL (logic.js keyLine), red when the server
+  // refused it. A row not saved yet has no key to set: the host ties a key to a saved server.
+  function showEntryKey(li) {
+    const sv = stateOf(li)
+    const saved = savedOf(li)
+    const f = fields(li)
+    const k = P.keyLine({ keySet: !!(sv && sv.keySet), keyServer: sv ? sv.keyServer : null, selected: f.type, url: f.url, savedUrl: saved ? saved.url : '', refused: !!(sv && sv.state === 'failed' && sv.failed && sv.failed.kind === 'auth') })
+    const badge = li.querySelector('.key-state')
+    badge.textContent = k.badge
+    badge.className = `cc-badge ${k.tone} key-state`
+    const note = saved ? k.note : 'Save the model first: a key is tied to a saved server.'
+    if (part(li, 'keyNote').textContent !== note) part(li, 'keyNote').textContent = note
+    part(li, 'key').hidden = li.querySelector('.set-key').hidden = !saved
+    // Clear only when there is a key to clear (a disabled Clear read as broken).
+    li.querySelector('.clear-key').hidden = !(sv && sv.keySet)
+  }
+
+  function setOpen(li, open) {
+    li.querySelector('.entry-toggle').setAttribute('aria-expanded', String(open))
+    li.querySelector('.entry-body').hidden = !open
+  }
+  // One entry open at a time (Oleg's call): opening one closes the others.
+  function openOnly(li) {
+    for (const x of entries()) setOpen(x, x === li)
+  }
+
+  // Positions, the ends' unavailable moves and, for one server, the card without list chrome: from the list as it
+  // stands on screen.
+  function renumber() {
+    const es = entries()
+    es.forEach((li, i) => {
+      li.querySelector('.pos').textContent = String(i + 1)
+      li.querySelector('.up').setAttribute('aria-disabled', String(i === 0))
+      li.querySelector('.down').setAttribute('aria-disabled', String(i === es.length - 1))
+    })
+    const single = es.length === 1
+    list().classList.toggle('single', single)
+    // One server is not a list: its fields are the card's own rows.
+    if (single) list().setAttribute('role', 'none')
+    else list().removeAttribute('role')
+    if (single) setOpen(es[0], true)
+    else if (es.length && !es.some((li) => li.querySelector('.entry-toggle').getAttribute('aria-expanded') === 'true')) setOpen(es[0], true)
+    $('keptHelp').hidden = single
+    $('modelDesc').textContent = single
+      ? 'Which model reads your items. Add a fallback server and Secretary uses it when this one does not work.'
+      : 'Which model reads your items. Secretary tries these servers from the top and uses the first one that works.'
+    const full = es.length >= maxServers()
+    $('add').hidden = full
+    $('addFull').hidden = !full
+    $('addFull').textContent = `${maxServers()} servers is the most Secretary takes.`
+    // An Undo that would go past the most is not offered until a server is removed.
+    for (const b of list().querySelectorAll('.removed button')) b.hidden = full
+    showNow()
+  }
+
+  function fillModel(c) {
+    // The entry open before a refill stays open (by the host's id); the first one otherwise.
+    const open = entries().find((li) => li.querySelector('.entry-toggle').getAttribute('aria-expanded') === 'true')
+    const openId = open ? open.dataset.id : null
+    const servers = Array.isArray(c.servers) && c.servers.length ? c.servers : [{ type: 'other', url: '', model: '', claudeModel: state.choices.claudeModels[0], claudeEffort: state.choices.claudeEfforts[0] }]
+    list().replaceChildren(...servers.map(buildEntry))
+    const es = entries()
+    openOnly(es.find((li) => openId && li.dataset.id === openId) || es[0])
+    $('firstRun').value = c.firstRun
+    renumber()
+    renderServers()
+  }
+
+  // Each state: every row's badge, warning and key line, and the top line, matched by the host's id. Text is written
+  // only when it changed: the warnings and the top line are status regions, and the poll would read them again.
+  function renderServers() {
+    const servers = Array.isArray(state.servers) ? state.servers : []
+    const inUse = servers.find((x) => x.state === 'inUse') || null
+    const inUseAt = inUse ? servers.indexOf(inUse) : -1
+    const now = Date.now()
+    for (const li of entries()) {
+      const sv = stateOf(li)
+      const saved = savedOf(li)
+      const base = saved && saved.type === 'other' ? P.baseUrl(saved.url) : null
+      const host = base ? new URL(base) : null
+      const b = P.serverBadge(sv)
+      li.dataset.status = !b ? '' : sv.state === 'inUse' ? 'inuse' : 'warn'
+      const st = li.querySelector('.state')
+      const was = st.firstElementChild
+      if (!b) st.textContent = ''
+      else if (!was || was.textContent !== b.text || !was.classList.contains(b.tone)) st.replaceChildren(el('span', `cc-badge ${b.tone}`, b.text))
+      const text = P.serverWarn(sv, { now, host: host ? host.host : null, loopback: !!host && P.isLoopback(host.hostname), inUse: inUse ? inUse.name : null, above: inUseAt >= 0 && servers.indexOf(sv) < inUseAt })
+      const w = li.querySelector('.entry-warn')
+      if (li.querySelector('.warn-text').textContent !== text) li.querySelector('.warn-text').textContent = text
+      w.hidden = !text
+      showEntryKey(li)
+    }
+    showNow()
+  }
+
+  // The top line over the list: which saved server is in use and what is wrong with the others (logic.js modelNow).
+  // Not with one server on screen: its own warning says it, and the Trial card says whether the model works.
+  let nowShown = ''
+  function showNow() {
+    if (!state) return
+    const single = entries().length <= 1
+    $('now').hidden = single
+    if (single) return
+    const n = P.modelNow({ servers: state.servers, status: state.status, now: Date.now() })
+    const key = JSON.stringify(n)
+    if (key === nowShown) return
+    nowShown = key
+    $('nowDot').className = `state-dot ${n.dot}`
+    $('nowWho').textContent = n.who
+    $('nowWhy').textContent = n.why
+    $('now').classList.toggle('down', n.dot === 'down')
+  }
+
+  // Move the existing row (focus and typed values stay; moveBefore keeps the focus where the browser has it), animated
+  // where the browser can and never with reduced motion, then say it once on the page's one status line.
+  const place = (node, before) => (typeof list().moveBefore === 'function' ? list().moveBefore(node, before) : list().insertBefore(node, before))
+  function reorder(update) {
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!still && typeof list().startViewTransition === 'function') list().startViewTransition(update)
+    else if (!still && typeof document.startViewTransition === 'function') document.startViewTransition(update)
+    else update()
+  }
+  function move(li, dir, btn) {
+    const es = entries()
+    const i = es.indexOf(li)
+    const j = i + dir
+    if (i < 0 || j < 0 || j >= es.length) return
+    reorder(() => {
+      if (dir < 0) place(li, es[j])
+      else place(es[j], li)
+      renumber()
+      if (document.activeElement !== btn) btn.focus()
+    })
+    $('announce').textContent = P.moveText(nameOf(li), j + 1, es.length)
+    say('modelResult', 'The new order is used once you save the model.')
+  }
+  // Remove: the row goes and an Undo takes its place, until the next Save or refill.
+  function remove(li) {
+    const name = nameOf(li)
+    const row = el('li', 'removed')
+    const undo = el('button', 'cc-ghost', 'Undo')
+    undo.type = 'button'
+    undo.setAttribute('aria-label', `Undo: put ${name} back`)
+    row.append(el('span', '', `Removed ${name}.`), undo)
+    list().insertBefore(row, li)
+    li.remove()
+    undo.addEventListener('click', () => {
+      list().insertBefore(li, row)
+      row.remove()
+      // Back closed when another entry is open: one at a time.
+      if (entries().some((x) => x !== li && x.querySelector('.entry-toggle').getAttribute('aria-expanded') === 'true')) setOpen(li, false)
+      renumber()
+      refreshEntry(li)
+      if (entries().length === 1) li.querySelector('.seg input:checked').focus()
+      else li.querySelector('.entry-toggle').focus()
+      $('announce').textContent = `${name} is back.`
+    })
+    renumber()
+    undo.focus()
+    $('announce').textContent = `Removed ${name}. Undo is where it was.`
+    say('modelResult', 'The change is used once you save the model.')
+  }
+  function addServer() {
+    if (entries().length >= maxServers()) return
+    const li = buildEntry({ type: 'other', url: '', model: '', name: '', claudeModel: state.choices.claudeModels[0], claudeEffort: state.choices.claudeEfforts[0] })
+    list().append(li)
+    renumber()
+    openOnly(li)
+    renderServers()
+    part(li, 'url').focus()
+    $('announce').textContent = `Server ${entries().length} added at the end.`
+    say('modelResult', '')
+  }
+  // A server's own result line (Test, Set key, Clear key).
+  const sayEntry = (li, text, err = false) => {
+    const r = li.querySelector('.entry-result')
+    r.textContent = text
+    r.classList.toggle('err', err)
+  }
+  function testEntry(li) {
+    if (testing) return
+    const f = fields(li)
+    testing = { li, unsaved: P.entryUnsaved(f, state && state.config && state.config.servers) }
+    for (const b of list().querySelectorAll('.test')) b.disabled = true
+    sayEntry(li, 'Testing…')
+    send({ op: 'test', entry: f, index: entries().indexOf(li) })
+  }
+
+  // The servers' states, the Trial card (the mode as stored, so a refused save snaps it back; the status and Today lines,
   // logic.js heroStatus / heroToday) and where items go: every state.
   function renderStatus() {
     $('configNote').hidden = !state.configUnread
-    // Clear only when there is a key to clear (a disabled Clear read as broken).
-    $('clearKey').hidden = !state.keySet
-    showSendsTo()
+    renderServers()
     const trial = !!state.policy.trial
     $('trial').checked = trial
     $('hero').classList.toggle('live', !trial)
@@ -410,8 +638,9 @@
     send({ op: 'savePolicy', patch })
   }
 
+  // The whole list as on screen, in its order (removed rows are not in it), and First run: what Save model sends.
   function config() {
-    return { provider: radio('provider'), claudeModel: $('claudeModel').value, claudeEffort: $('claudeEffort').value, url: $('url').value.trim(), model: $('model').value.trim(), firstRun: $('firstRun').value }
+    return { servers: entries().map(fields), firstRun: $('firstRun').value }
   }
 
   ccPanel.onMessage((m) => {
@@ -420,10 +649,15 @@
     // the 10 s poll clears only the top box, which holds the poll's own failures.
     const target = m.op === 'savedPolicy' ? policyTarget : P.errorTarget(m.op)
     const box = ['error', 'trialResult', 'policyResult', 'pbResult'].includes(target)
-    // A Save refused because the text changed elsewhere says so in its banner, not as a bare error line.
-    // A Save refused because it changed elsewhere says so in its note or banner, not as a bare error line.
-    if (m.error && target !== 'testResult' && !(m.changed && (m.op === 'savedIns' || m.op === 'saved'))) say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
-    else if (!m.error && (box || target === 'modelResult')) say(target, '')
+    // A `saved` answers the oldest ask in flight: Save model, or one server's Set key or Clear key. Only Save model's
+    // answer refills the fields (a key's would throw away a URL typed but not saved yet).
+    const ask = m.op === 'saved' ? savedAsks.shift() || { what: 'save' } : null
+    const keyAsk = ask && ask.what !== 'save' ? ask : null
+    if (ask) ownSave = ask.what === 'save'
+    // A Save refused because it changed elsewhere says so in its note or banner, not as a bare error line. A Test's and
+    // a key's answer go on that server's own line (below).
+    if (m.error && target !== null && !keyAsk && !(m.changed && (m.op === 'savedIns' || m.op === 'saved'))) say(target, box ? String(m.error) : `Failed: ${String(m.error)}`, true)
+    else if (!m.error && target !== null && !keyAsk && (box || target === 'modelResult')) say(target, '')
     // A switch the backend refused shows what the person clicked: the next state must draw the stored value again.
     if (m.op === 'savedPolicy' && m.error) {
       built.sources = built.playbooks = null
@@ -431,9 +665,14 @@
     }
     if (m.op === 'saved' && m.error) {
       ownSave = false
-      modelAsk = null
       // Refused for settings saved in another window: keep the person's values to put back, before the refill below.
-      if (m.changed && m.state) modelMine = config()
+      if (!keyAsk && m.changed && m.state) modelMine = config()
+      // A server's field the host refused (`index`, in the order sent): open that server so its fields are in sight.
+      const bad = !keyAsk && Number.isInteger(m.index) ? entries()[m.index] : null
+      if (bad) {
+        openOnly(bad)
+        bad.scrollIntoView({ block: 'nearest' })
+      }
     }
     if (m.state) {
       const first = !state
@@ -442,7 +681,7 @@
         $('loading').hidden = true
         $('main').hidden = false
       }
-      if (m.op === 'saved' && m.error && m.changed) {
+      if (m.op === 'saved' && m.error && m.changed && !keyAsk) {
         modelRestored = false
         renderModel()
         // Beside Save too: the note sits at the top of the card, out of sight from the button at its foot.
@@ -453,9 +692,11 @@
       } else if (P.modelSync({ base: state.configBase, seen: modelSeen, edited: JSON.stringify(config()) !== modelShown }) === 'redraw') renderModel()
       showModelStale()
       if (m.op === 'saved' && !m.error) {
-        if (modelAsk) say('modelResult', SAVED_TEXT[modelAsk])
+        if (keyAsk) {
+          const li = keyAsk.li.isConnected ? keyAsk.li : entries().find((x) => x.dataset.id === keyAsk.id)
+          if (li) sayEntry(li, KEY_TEXT[keyAsk.what])
+        } else say('modelResult', P.savedServersText((state.servers || []).map((x) => x.name)))
         ownSave = false
-        modelAsk = null
       }
       if (first) renderIns()
       // A save answers through its own branch below; any other state may carry text saved elsewhere.
@@ -463,6 +704,13 @@
       renderStatus()
       renderPolicy()
       renderCorrections()
+    }
+    // A key's refusal on its own server's row, found by id after the state above: a refusal for a row another window
+    // changed (`changed: true`) carries the state, which may have redrawn the list.
+    if (keyAsk && m.error) {
+      const li = keyAsk.li.isConnected ? keyAsk.li : entries().find((x) => x.dataset.id === keyAsk.id)
+      if (li) sayEntry(li, `Failed: ${String(m.error)}`, true)
+      else say('modelResult', `Failed: ${String(m.error)}`, true)
     }
     if (m.op === 'recheck' && m.result) say('corrResult', m.result.started ? 'Started.' : `Not started: ${m.result.why}`, !m.result.started)
     if (m.op === 'openCase' && !m.error) say('corrResult', '')
@@ -480,9 +728,14 @@
       else say('insResult', '')
     }
     if (m.op === 'test') {
-      const text = P.testText(m, state && state.instructions && state.instructions.groupNames)
-      say('testResult', testOnScreen && !m.error ? `Tested with the values on screen (not saved). ${text}` : text, !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
-      $('test').disabled = false
+      // Every reply re-enables Test, an error's too; the result goes on the row that asked, wherever it is now.
+      const t = testing
+      testing = null
+      for (const b of list().querySelectorAll('.test')) b.disabled = false
+      if (t && t.li.isConnected) {
+        const text = P.testText(m, state && state.instructions && state.instructions.groupNames)
+        sayEntry(t.li, t.unsaved && !m.error ? `Tested with the values on screen (not saved). ${text}` : text, !!m.error || !(m.test && m.test.health && m.test.health.state === 'ready'))
+      }
     }
     if (m.op === 'savedIns' && m.result) {
       if (m.result.ok) {
@@ -510,11 +763,44 @@
     }
   })
 
-  for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', showProvider)
-  $('url').addEventListener('input', showSendsTo)
-  // "Saved." describes the fields as saved: an edit after it takes it away.
-  for (const id of ['url', 'model', 'claudeModel', 'claudeEffort', 'firstRun']) $(id).addEventListener('input', () => say('modelResult', ''))
-  for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', () => say('modelResult', ''))
+  // The servers' controls, one listener for the whole list (rows come and go). An edit takes "Saved." away: it
+  // describes the fields as saved.
+  list().addEventListener('click', (e) => {
+    const li = e.target.closest('.entry')
+    const b = e.target.closest('button')
+    if (!li || !b) return
+    if (b.classList.contains('entry-toggle')) {
+      if (b.getAttribute('aria-expanded') === 'true') setOpen(li, false)
+      else openOnly(li)
+    } else if (b.classList.contains('up') && b.getAttribute('aria-disabled') !== 'true') move(li, -1, b)
+    else if (b.classList.contains('down') && b.getAttribute('aria-disabled') !== 'true') move(li, 1, b)
+    else if (b.classList.contains('remove') && entries().length > 1) remove(li)
+    else if (b.classList.contains('test')) testEntry(li)
+    else if (b.classList.contains('set-key')) {
+      const k = part(li, 'key').value
+      if (!k.trim()) return
+      // The saved URL goes with the key (logic.js keyTarget); a row with no saved server to tie it to says so instead.
+      const t = P.keyTarget(fields(li), savedOf(li))
+      if (t.why) return void sayEntry(li, t.why, true)
+      part(li, 'key').value = ''
+      savedAsks.push({ what: 'setKey', li, id: li.dataset.id })
+      send({ op: 'setKey', id: li.dataset.id, key: k, url: t.url })
+    } else if (b.classList.contains('clear-key') && li.dataset.id) {
+      savedAsks.push({ what: 'clearKey', li, id: li.dataset.id })
+      send({ op: 'clearKey', id: li.dataset.id })
+    }
+  })
+  const edited = (e) => {
+    const li = e.target.closest('.entry')
+    if (!li || e.target.dataset.part === 'key') return
+    if (e.target.type === 'radio' && e.target.checked) li.dataset.type = e.target.value
+    refreshEntry(li)
+    say('modelResult', '')
+  }
+  list().addEventListener('input', edited)
+  list().addEventListener('change', edited)
+  $('add').addEventListener('click', addServer)
+  $('firstRun').addEventListener('input', () => say('modelResult', ''))
   for (const el of document.querySelectorAll('input[name="level"]')) {
     el.addEventListener('change', () => {
       drafts[level] = $('text').value
@@ -533,27 +819,8 @@
   })
   $('trial').addEventListener('change', () => policy('trialResult', { trial: $('trial').checked }))
   $('save').addEventListener('click', () => {
-    ownSave = true
-    modelAsk = 'save'
+    savedAsks.push({ what: 'save' })
     send({ op: 'saveModel', config: config(), base: modelSeen })
-  })
-  $('test').addEventListener('click', () => {
-    $('test').disabled = true
-    testOnScreen = P.testUnsaved(config(), state && state.config)
-    say('testResult', 'Testing…')
-    send({ op: 'test', config: config() })
-  })
-  $('setKey').addEventListener('click', () => {
-    const k = $('key').value
-    $('key').value = ''
-    if (k.trim()) {
-      modelAsk = 'setKey'
-      send({ op: 'setKey', key: k })
-    }
-  })
-  $('clearKey').addEventListener('click', () => {
-    modelAsk = 'clearKey'
-    send({ op: 'clearKey' })
   })
   $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
   // Show the rest of the log, and put the keyboard on the first row it adds (the button is gone then).

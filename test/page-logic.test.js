@@ -65,7 +65,8 @@ test('errorTarget: each op\'s error beside its control, the poll\'s at the top',
   assert.equal(P.errorTarget('state'), 'error')
   assert.equal(P.errorTarget('saved'), 'modelResult')
   assert.equal(P.errorTarget('savedPolicy'), 'policyResult')
-  assert.equal(P.errorTarget('test'), 'testResult')
+  // A server's Test answers on that server's own line (the row that asked), never at the top.
+  assert.equal(P.errorTarget('test'), null)
   assert.equal(P.errorTarget('recheck'), 'corrResult')
   assert.equal(P.errorTarget('openCase'), 'corrResult')
   assert.equal(P.errorTarget('savedIns'), 'insResult')
@@ -178,7 +179,7 @@ test('the page: every id index.js reaches is in index.html; logic.js loads first
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((x) => x[1]))
   // A missing id throws inside onMessage, which can leave the page on "Loading…" for good.
   const used = new Set([...js.matchAll(/\$\('([^']+)'\)/g)].map((x) => x[1]))
-  for (const op of ['state', 'saved', 'savedPolicy', 'test', 'recheck', 'openCase', 'savedIns']) used.add(P.errorTarget(op))
+  for (const op of ['state', 'saved', 'savedPolicy', 'recheck', 'openCase', 'savedIns']) used.add(P.errorTarget(op))
   for (const m of js.matchAll(/(?:say|policy)\('([A-Za-z]+)'/g)) used.add(m[1])
   for (const id of used) assert.ok(ids.has(id), `#${id} is in index.html`)
   assert.deepEqual([...html.matchAll(/<script src="([^"]+)"/g)].map((x) => x[1]), ['/__sdk/panel.js', 'logic.js', 'index.js'])
@@ -297,4 +298,96 @@ test('servers: the key line is per row: one row\'s plain-http warning or wrong s
   assert.match(P.keyLine(vm).note, /unencrypted over plain http/)
   assert.deepEqual([P.keyLine(cloud).tone, P.keyLine(cloud).note], ['green', ''])
   assert.equal(P.keyLine({ keySet: false }).badge, 'Not set')
+})
+
+// ---- The Model card's server list (settings/index.js renderServers, showNow)
+const hm = (h, m) => new Date(2026, 11, 11, h, m).getTime()
+const NOW = hm(10, 0)
+const sv = (name, state, failed) => ({ id: name, type: 'other', name, label: 'q', sendsTo: null, state, ...(failed ? { failed } : {}) })
+
+test('servers: a closed entry\'s summary is its model and where items go, from the fields as typed', () => {
+  assert.equal(P.entrySummary({ type: 'other', url: 'http://192.168.64.5:8000/v1', model: 'unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' }), 'Qwen4-35B-A3B-GGUF:UD-Q4_K_M, sent to 192.168.64.5:8000')
+  assert.equal(P.entrySummary({ type: 'other', url: ' http://127.0.0.1:8000/v1 ', model: 'qwen' }), 'qwen, on this computer')
+  assert.equal(P.entrySummary({ type: 'other', url: 'http://127.0.0.1:8000/v1', model: '' }), 'No model name yet, on this computer')
+  assert.equal(P.entrySummary({ type: 'other', url: '', model: 'q' }), 'No URL yet')
+  assert.equal(P.entrySummary({ type: 'other', url: 'ftp://x', model: 'q' }), 'The URL is not usable yet')
+  assert.equal(P.entrySummary({ type: 'claude', claudeModel: 'haiku', claudeEffort: 'low', url: 'http://x/v1' }), 'haiku, low effort, sent to Anthropic')
+})
+
+test('servers: the badge says In use or what failed, nothing for a server on standby or a new row', () => {
+  assert.deepEqual(P.serverBadge(sv('a', 'inUse')), { text: 'In use', tone: 'green' })
+  assert.deepEqual(P.serverBadge(sv('a', 'failed', { kind: 'unreachable' })), { text: 'Not reachable', tone: 'amber' })
+  assert.deepEqual(P.serverBadge(sv('a', 'failed', { kind: 'auth' })), { text: 'Wrong key', tone: 'amber' })
+  assert.deepEqual(P.serverBadge(sv('a', 'failed', { kind: 'something new' })), { text: 'Not working', tone: 'amber' })
+  assert.equal(P.serverBadge(sv('a', 'standby')), null)
+  assert.equal(P.serverBadge(null), null)
+})
+
+test('servers: a failed server\'s warning in the host\'s words, with its since-time and what Secretary does meanwhile', () => {
+  const opts = {}
+  const down = sv('omarchy VM', 'failed', { kind: 'unreachable', reason: 'the server could not be reached', since: hm(9, 40), checkAt: NOW + 40000 })
+  assert.equal(P.serverWarn(down, { now: NOW, host: '192.168.64.5:8000', inUse: 'Mac (local)', above: true, opts }),
+    'Not reachable since 09:40: nothing answered at 192.168.64.5:8000. Secretary tries it again every minute and goes back to it as soon as it answers.')
+  // On this computer: ask whether the server runs; below the one in use, no "goes back to it".
+  assert.equal(P.serverWarn(down, { now: NOW, host: '127.0.0.1:8000', loopback: true, inUse: 'Claude', above: false }),
+    'Not reachable since 09:40: nothing answered at 127.0.0.1:8000. Is the server running on this computer? Secretary tries it again every minute.')
+  const key = sv('omarchy VM', 'failed', { kind: 'auth', reason: 'the server refused the API key (401)', since: hm(9, 40), checkAt: NOW + 30000 })
+  assert.equal(P.serverWarn(key, { now: NOW, host: '192.168.64.5:8000', inUse: 'Mac (local)', above: true }),
+    'The server refused the API key (401) at 09:40. Paste the right key below and press Set key. Secretary uses Mac (local) meanwhile and tries this server again every minute.')
+  // A next try further off than two minutes (the host backs off a flapping server) is named by its time.
+  const flap = sv('x', 'failed', { kind: 'server', reason: 'the server answered 503', since: hm(9, 40), checkAt: hm(10, 8) })
+  assert.equal(P.serverWarn(flap, { now: NOW }), 'Answering with errors since 09:40: the server answered 503. Secretary tries it again at 10:08.')
+  const claude = { ...sv('Claude', 'failed', { kind: 'unavailable', reason: 'Claude reported an error (a plan limit or signed out?)', since: hm(10, 5) }), type: 'claude' }
+  assert.equal(P.serverWarn(claude, { now: NOW }), 'Not available since 10:05: Claude reported an error (a plan limit or signed out?). Secretary tries it again every minute.')
+  assert.equal(P.serverWarn(sv('x', 'failed', { kind: 'timeout', reason: 'did not answer in time', since: hm(9, 40) }), { now: NOW }), 'Not answering in time since 09:40. Secretary tries it again every minute.')
+  // A setup problem waits for the person: no retry promised.
+  assert.equal(P.serverWarn(sv('x', 'failed', { kind: 'setup', reason: 'no model name set', since: hm(9, 40) }), { now: NOW }), 'Not set up: no model name set.')
+  assert.equal(P.serverWarn(sv('x', 'inUse'), { now: NOW }), '')
+  assert.equal(P.serverWarn(sv('x', 'standby'), { now: NOW }), '')
+})
+
+test('servers: the top line names the server in use and what is wrong with the others', () => {
+  const ready = { model: { state: 'ready' } }
+  assert.deepEqual(P.modelNow({ servers: [sv('omarchy VM', 'inUse'), sv('Mac (local)', 'standby'), sv('Claude', 'standby')], status: ready, now: NOW }),
+    { dot: 'ok', who: 'Using omarchy VM.', why: 'If it stops working, Secretary moves on to Mac (local) at once, then to Claude.' })
+  assert.deepEqual(P.modelNow({ servers: [sv('omarchy VM', 'failed', { kind: 'unreachable', since: hm(9, 40) }), sv('Mac (local)', 'inUse'), sv('Claude', 'standby')], status: ready, now: NOW }),
+    { dot: 'amber', who: 'Using Mac (local).', why: 'omarchy VM not reachable since 09:40.' })
+  assert.equal(P.modelNow({ servers: [sv('omarchy VM', 'failed', { kind: 'auth', since: hm(9, 40) }), sv('Mac (local)', 'inUse')], status: ready, now: NOW }).why, 'omarchy VM has refused the API key since 09:40.')
+  // Every server failed and the engine says the model is down: nothing works.
+  const all = [sv('a', 'failed', { kind: 'unreachable', since: hm(9, 40) }), sv('b', 'failed', { kind: 'unreachable', since: hm(10, 5) }), sv('c', 'failed', { kind: 'unavailable', since: hm(10, 5) })]
+  assert.deepEqual(P.modelNow({ servers: all, status: { model: { state: 'down' } }, now: NOW }),
+    { dot: 'down', who: 'No server works.', why: 'New items wait as "Not judged yet" and are read as soon as one of the three answers.' })
+  // Every server failed but the engine is not down (a timeout, an item's 4xx): the next item tries them again.
+  assert.deepEqual(P.modelNow({ servers: all.slice(0, 2), status: ready, now: NOW }),
+    { dot: 'amber', who: 'Trying a again.', why: 'a not reachable since 09:40; b not reachable since 10:05.' })
+  // Another window's list, not run here yet: every server on standby.
+  assert.equal(P.modelNow({ servers: [sv('a', 'standby'), sv('b', 'standby')], status: ready, now: NOW }).who, 'Trying a first.')
+  assert.deepEqual(P.modelNow({ servers: [sv('a', 'standby'), sv('b', 'inUse')], status: ready, now: NOW }), { dot: 'ok', who: 'Using b.', why: '' })
+  assert.equal(P.modelNow({ servers: [], status: ready, now: NOW }).who, '')
+})
+
+test('servers: a refused key is red on its own row; the plain-http note stays', () => {
+  const vm = { keySet: true, keyServer: 'http://192.168.64.5:8000', selected: 'other', url: 'http://192.168.64.5:8000/v1', savedUrl: 'http://192.168.64.5:8000/v1' }
+  assert.deepEqual(P.keyLine({ ...vm, refused: true }), { badge: 'Refused by 192.168.64.5:8000', tone: 'red', note: P.keyLine(vm).note })
+  assert.deepEqual(P.keyLine({ keySet: false, refused: true }), { badge: 'Not set', tone: 'grey', note: '' })
+})
+
+test('servers: a move is said once, and Save says the order it saved', () => {
+  assert.equal(P.moveText('omarchy VM', 2, 3), 'omarchy VM moved to 2 of 3.')
+  assert.equal(P.savedServersText(['omarchy VM', 'Mac (local)', 'Claude']), 'Saved. Secretary tries omarchy VM, then Mac (local), then Claude.')
+  assert.equal(P.savedServersText(['Mac']), 'Saved.')
+})
+
+test('servers: Set key sends the row\'s saved URL, never the field being typed; an unsaved row sends nothing', () => {
+  const saved = { id: 'sa', type: 'other', name: 'VM', url: 'http://192.168.64.5:8000/v1', model: 'q' }
+  // The URL sent is the saved twin's, as stored (not trimmed or rebuilt from the field).
+  assert.deepEqual(P.keyTarget({ ...saved, url: ' http://192.168.64.5:8000/v1 ' }, saved), { url: 'http://192.168.64.5:8000/v1' })
+  assert.deepEqual(P.keyTarget({ ...saved, name: 'Renamed', model: 'other' }, saved), { url: saved.url }, 'a name or model edit keeps the server')
+  // The URL field edited: the key would be tied to the saved server, not the one typed, so nothing is sent.
+  assert.match(P.keyTarget({ ...saved, url: 'https://openrouter.ai/api/v1' }, saved).why, /^Save model first: the key goes with the saved URL/)
+  assert.equal(P.keyTarget({ ...saved, url: 'https://openrouter.ai/api/v1' }, saved).url, undefined)
+  // A new row (no id), or a twin that is not this row's.
+  assert.match(P.keyTarget({ type: 'other', url: saved.url }, saved).why, /^Save model first: a key is tied to a saved server/)
+  assert.match(P.keyTarget({ ...saved, id: 'sb' }, saved).why, /^Save model first/)
+  assert.match(P.keyTarget(saved, null).why, /^Save model first/)
 })

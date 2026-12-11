@@ -62,9 +62,7 @@
       .cc-settings-card code { white-space: nowrap; }
       .cc-settings-control.wide { flex: 0 1 26rem; min-width: 0; }
       .cc-settings-control.wide input { flex: 1; width: 100%; min-width: 0; }
-      #url, #model { font-family: var(--cc-font-mono, monospace); font-size: 12px; }
-      .cc-settings-control.radios { gap: var(--cc-space-4); }
-      .opt { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; cursor: pointer; }
+      .mono { font-family: var(--cc-font-mono, monospace); font-size: 12px; }
       .cc-settings-label .cc-badge { margin-left: 2px; font-weight: 500; }
       .cc-settings-row.footer { background: color-mix(in srgb, var(--cc-fg) 2.5%, transparent); }
       /* A version's name can be long ("Version 2, Mon 09:02, by ccc (kept: the last of its day)"): the picker shrinks
@@ -78,6 +76,73 @@
       .cc-error-line.in-card + * { border-top: 0; }
       .card-foot { margin: 0; padding: 10px var(--cc-space-4); color: var(--cc-fg-muted); font-size: 12px; line-height: 1.5; }
       .empty { padding: var(--cc-space-3) var(--cc-space-4); color: var(--cc-fg-muted); font-size: 12px; }
+
+      /* ---- 1b. Model: an ordered list of servers, tried from the top (the servers mock-up Oleg approved). Every rule
+         is under .model-card, so the other cards keep theirs. ---- */
+      .model-card .cc-settings-control.wide { flex: 0 1 22rem; }
+      .model-card .warn:empty { display: none; }
+      /* The top line: which server reads items now, and what is wrong with the ones before it. */
+      .model-card .now { display: flex; flex-wrap: wrap; gap: 2px var(--cc-space-2); align-items: baseline; line-height: 1.5; }
+      .now strong { color: var(--cc-fg); font-weight: 600; }
+      .now .why { color: var(--cc-fg-muted); font-size: 12px; }
+      .now.down { background: var(--cc-bg-error); }
+      .state-dot.amber { background: var(--cc-status-needs-permission); }
+
+      /* The servers. Columns: the position on a rail (the order Secretary tries them), the name and summary (the
+         entry's toggle), then Move up, Move down and Remove; the open entry's fields under its name. A subgrid row's
+         inline padding comes out of its edge tracks, so the position's track carries it. */
+      .servers { --pad: var(--cc-space-4); --cc-settings-cols: calc(22px + var(--pad)) minmax(0, 1fr) auto; }
+      .entry { position: relative; display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: start; padding: 10px var(--pad); view-transition-name: match-element; }
+      .entry > .pos { grid-row: 1; grid-column: 1; }
+      .entry > .entry-toggle { grid-row: 1; grid-column: 2; }
+      .entry > .moves { grid-row: 1; grid-column: 3; }
+      .entry > .entry-warn { grid-row: 2; grid-column: 2 / -1; }
+      .entry > .entry-body { grid-row: 3; grid-column: 2 / -1; }
+      /* The rail: a line from each position to the next, so the list reads as "this one, then that one". */
+      .entry:has(~ .entry)::before, .entry ~ .entry::after { position: absolute; left: calc(var(--pad) + 10.5px); width: 1px; background: var(--cc-border-strong); content: ''; }
+      .entry:has(~ .entry)::before { top: 38px; bottom: 0; }
+      .entry ~ .entry::after { top: -1px; height: 17px; }
+      .pos { position: relative; z-index: 1; box-sizing: border-box; display: grid; place-items: center; width: 22px; height: 22px; margin-top: 6px; border: 1px solid var(--cc-border-strong); border-radius: 50%; background: var(--cc-surface-1); color: var(--cc-fg-muted); font-size: var(--cc-text-s); font-weight: 600; font-variant-numeric: tabular-nums; }
+      .entry[data-status='inuse'] .pos { border-color: var(--cc-status-waiting); background: var(--cc-status-waiting); color: var(--cc-bg); }
+      .entry[data-status='warn'] .pos { border: 2px solid var(--cc-status-needs-permission); color: var(--cc-fg); }
+      @media (forced-colors: active) { .entry[data-status='inuse'] .pos { border: 2px solid Highlight; } }
+      .entry-toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--cc-space-2); align-items: center; box-sizing: border-box; width: calc(100% + 8px); height: auto; min-height: 34px; margin: 0 0 0 -8px; padding: 3px 8px; border: 0; border-radius: var(--cc-radius-m); background: transparent; color: var(--cc-fg); font: inherit; text-align: left; cursor: pointer; }
+      .entry-toggle:hover { background: color-mix(in srgb, var(--cc-fg) 5%, transparent); }
+      .entry-toggle:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 0; }
+      .line1 { display: flex; gap: var(--cc-space-2); align-items: center; min-width: 0; }
+      .entry-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+      .entry-sum { display: block; overflow: hidden; color: var(--cc-fg-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+      .chev { grid-row: 1 / span 2; grid-column: 2; width: 16px; height: 16px; color: var(--cc-fg-subtle); transition: rotate 120ms; }
+      .entry-toggle[aria-expanded='true'] .chev { rotate: 180deg; }
+      .state:empty { display: none; }
+      .moves { display: flex; gap: 2px; margin-top: 4px; }
+      .moves .cc-icon[aria-disabled='true'] { opacity: 0.3; cursor: default; }
+      .moves .remove:hover { color: var(--cc-status-ended); }
+      /* What is wrong with this server, in words, under its name: shown open or closed. */
+      .entry-warn { display: flex; gap: var(--cc-space-2); align-items: flex-start; margin: 6px 0 0; padding: 6px 10px; border-radius: var(--cc-radius-m); background: color-mix(in srgb, var(--cc-status-needs-permission) 12%, transparent); color: var(--cc-fg); font-size: 12px; line-height: 1.5; }
+      .entry-warn svg { flex: none; width: 14px; height: 14px; margin-top: 2px; color: var(--cc-status-needs-permission); }
+      /* The open entry's fields: its own inset block of settings rows. */
+      .entry-body { margin-top: var(--cc-space-2); overflow: hidden; border: 1px solid var(--cc-border); border-radius: var(--cc-radius-m); background: var(--cc-bg); }
+      .entry-body > * + * { border-top: 1px solid var(--cc-border); }
+      .entry-body .cc-settings-row { gap: var(--cc-space-4); padding: 10px var(--cc-space-3); }
+      .entry[data-type='claude'] .for-other, .entry[data-type='other'] .for-claude { display: none; }
+      .removed { display: flex; gap: var(--cc-space-3); align-items: center; padding: 10px var(--cc-space-4) 10px calc(var(--cc-space-4) + 22px + var(--cc-space-3)); color: var(--cc-fg-muted); font-size: 12px; }
+      .add-row { display: flex; flex-wrap: wrap; gap: var(--cc-space-3); align-items: center; padding: 10px var(--cc-space-4) 10px calc(var(--cc-space-4) + 22px + var(--cc-space-3)); }
+      .add-row button { display: inline-flex; gap: 6px; align-items: center; }
+      .add-row svg { width: 14px; height: 14px; }
+      /* One server only: no list around it. The fields are the card's own rows, as the page had them. */
+      .servers.single .entry { display: block; padding: 0; }
+      .servers.single :is(.pos, .entry-toggle, .moves, .row-name) { display: none; }
+      .servers.single .entry::before, .servers.single .entry::after { display: none; }
+      .servers.single .entry-warn { margin: var(--cc-space-3) var(--cc-space-4) 0; }
+      .servers.single .entry-body { margin: 0; border: 0; border-radius: 0; background: none; }
+      .servers.single .entry-warn:not([hidden]) + .entry-body { margin-top: var(--cc-space-3); border-top: 1px solid var(--cc-border); }
+      .servers.single .entry-body .cc-settings-row { padding: var(--cc-space-3) var(--cc-space-4); }
+      .model-card:has(.servers.single) .add-row, .servers.single .removed { padding-left: var(--cc-space-4); }
+      @media (prefers-reduced-motion: reduce) {
+        .chev { transition: none; }
+        ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
+      }
 
       /* ---- A two-way control (the instructions' scope, a playbook's mode): native radios drawn as segments. ---- */
       .seg { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--cc-border-strong); border-radius: var(--cc-radius-m); }
@@ -116,7 +181,6 @@
       .pb { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .pb code { align-self: start; font-size: 12px; }
       .warn { color: var(--cc-status-needs-permission); }
-      #keyNote:empty { display: none; }
 
       /* ---- 5. Saved corrections: the head line, then each failing case (its title, where it came from and what it
          should be) with Open. ---- */
@@ -169,6 +233,12 @@
         .grp:empty { display: none; }
         .acts { flex-direction: row; flex-wrap: wrap; gap: var(--cc-space-2); }
         .log > li { row-gap: 4px; }
+        /* The Model card: Test and Save stay at the right of their footers; the servers' inset narrows. */
+        .model-card .cc-settings-control.wide { flex: 1 1 100%; }
+        .model-card .cc-settings-row.footer .cc-settings-control { flex: 0 0 auto; margin-left: auto; }
+        .servers { --pad: var(--cc-space-3); }
+        .removed, .add-row { padding-left: calc(var(--cc-space-3) + 22px + var(--cc-space-3)); }
+        .entry-body .cc-settings-row { padding-inline: 10px; }
       }
     </style>
   </head>
@@ -198,9 +268,16 @@
       <section class="cc-settings-group" aria-labelledby="hModel">
         <div class="cc-settings-head">
           <h3 id="hModel">Model</h3>
-          <p class="cc-settings-desc">Which model reads your items.</p>
+          <p class="cc-settings-desc" id="modelDesc">Which model reads your items.</p>
         </div>
-        <div class="cc-settings-card">
+        <div class="cc-settings-card model-card">
+          <!-- Which server reads items now and what is wrong with the others, from the saved list (logic.js modelNow).
+            The words carry the state; the dot only repeats it. Written only when it changes: the poll would repeat it. -->
+          <div class="cc-settings-card-head now" id="now" role="status" hidden>
+            <span class="state-dot" id="nowDot" aria-hidden="true"></span>
+            <strong id="nowWho"></strong>
+            <span class="why" id="nowWhy"></span>
+          </div>
           <p class="card-foot" id="configNote" role="status" hidden>The saved model settings could not be read, so these fields are this window's copy. Save model stores them again.</p>
           <div class="card-foot model-stale" id="modelStale" hidden>
             <div class="stale" role="status">
@@ -208,58 +285,14 @@
               <button type="button" id="restoreModel">Put back my values</button>
             </div>
           </div>
-          <div class="cc-settings-row">
-            <div class="cc-settings-row-text">
-              <span class="cc-settings-label" id="lProvider">Provider</span>
-              <span class="cc-settings-help" id="helpOther">Any OpenAI-compatible server: a local one (Splash, Ollama, LM Studio, llama.cpp), OpenRouter, OpenAI, Gemini or Anthropic's API.</span>
-              <span class="cc-settings-help" id="helpClaude">Runs <code>claude -p</code> on your Claude subscription, with no tools, hooks or plugins. A few seconds an item; each item counts toward your plan's limits.</span>
-            </div>
-            <div class="cc-settings-control radios" role="radiogroup" aria-labelledby="lProvider">
-              <label class="opt"><input type="radio" name="provider" value="claude" /> Claude</label>
-              <label class="opt"><input type="radio" name="provider" value="other" /> Other</label>
-            </div>
+          <!-- The servers, tried from the top. No live region on the list: a move would read every row; #announce says
+            it once. One server: no list around it (.single), its fields are the card's own rows. -->
+          <ol class="cc-settings-grid servers" id="servers" aria-label="Servers, tried from the top"></ol>
+          <div class="add-row">
+            <button type="button" id="add"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>Add fallback server</button>
+            <span class="result" id="addFull" hidden></span>
           </div>
-          <div class="cc-settings-list" id="claude">
-            <div class="cc-settings-row">
-              <div class="cc-settings-row-text"><label class="cc-settings-label" for="claudeModel">Model</label></div>
-              <div class="cc-settings-control"><select id="claudeModel"></select></div>
-            </div>
-            <div class="cc-settings-row">
-              <div class="cc-settings-row-text"><label class="cc-settings-label" for="claudeEffort">Effort</label></div>
-              <div class="cc-settings-control"><select id="claudeEffort"></select></div>
-            </div>
-          </div>
-          <div class="cc-settings-list" id="other">
-            <div class="cc-settings-row">
-              <div class="cc-settings-row-text">
-                <label class="cc-settings-label" for="url">URL</label>
-                <span class="cc-settings-help" id="urlHelp">With its version path, such as /v1.</span>
-              </div>
-              <div class="cc-settings-control wide"><input type="url" id="url" placeholder="http://127.0.0.1:8000/v1" aria-describedby="urlHelp" spellcheck="false" /></div>
-            </div>
-            <div class="cc-settings-row">
-              <div class="cc-settings-row-text"><label class="cc-settings-label" for="model">Model name</label></div>
-              <div class="cc-settings-control wide"><input type="text" id="model" spellcheck="false" /></div>
-            </div>
-            <div class="cc-settings-row">
-              <div class="cc-settings-row-text">
-                <label class="cc-settings-label" for="key">API key <span class="cc-badge grey" id="keyState">Not set</span></label>
-                <span class="cc-settings-help" id="keyHelp">Optional for a local server. Stored encrypted; never shown again.</span>
-                <span class="cc-settings-help warn" id="keyNote" role="status"></span>
-              </div>
-              <div class="cc-settings-control wide">
-                <input type="password" id="key" placeholder="Paste a key to set or replace it" autocomplete="off" aria-describedby="keyHelp keyNote" />
-                <button type="button" id="setKey">Set key</button>
-                <button type="button" id="clearKey" class="cc-danger">Clear</button>
-              </div>
-            </div>
-          </div>
-          <div class="cc-settings-row">
-            <div class="cc-settings-row-text">
-              <span class="cc-settings-label">Where your items go</span>
-              <span class="cc-settings-help" id="sendsTo" role="status"></span>
-            </div>
-          </div>
+          <p class="card-foot" id="keptHelp">Items already sorted stay as they are when Secretary switches servers: nothing is sorted twice.</p>
           <div class="cc-settings-row">
             <div class="cc-settings-row-text">
               <label class="cc-settings-label" for="firstRun">First run reads</label>
@@ -274,16 +307,11 @@
             </div>
           </div>
           <div class="cc-settings-row footer">
-            <div class="results">
-              <span id="testResult" class="result" role="status"></span>
-              <span id="modelResult" class="result" role="status"></span>
-            </div>
-            <div class="cc-settings-control">
-              <button type="button" id="test">Test</button>
-              <button type="button" id="save">Save model</button>
-            </div>
+            <div class="results"><span id="modelResult" class="result" role="status"></span></div>
+            <div class="cc-settings-control"><button type="button" id="save">Save model</button></div>
           </div>
         </div>
+        <p id="announce" class="visually-hidden" role="status"></p>
       </section>
 
       <section class="cc-settings-group" aria-labelledby="hIns">
@@ -377,5 +405,85 @@
         </div>
       </section>
     </main>
+    <!-- One server of the Model card (index.js buildEntry gives each part its ids). The name and summary are the
+      button that opens its fields; one entry is open at a time. Up, Down and Remove keep focus where they are. -->
+    <template id="entryTpl">
+      <li class="entry" data-type="other" data-status="">
+        <span class="pos" aria-hidden="true"></span>
+        <button type="button" class="entry-toggle" aria-expanded="false">
+          <span class="line1"><span class="entry-name"></span><span class="state"></span></span>
+          <span class="entry-sum"></span>
+          <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <span class="moves">
+          <button type="button" class="cc-icon up"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="cc-icon down"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="cc-icon remove"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg></button>
+        </span>
+        <p class="entry-warn" role="status" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l6.2 11H1.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.6v3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".85" fill="currentColor"/></svg><span class="warn-text"></span></p>
+        <div class="entry-body" hidden>
+          <div class="cc-settings-row">
+            <div class="cc-settings-row-text">
+              <span class="cc-settings-label" data-part="lType">Type</span>
+              <span class="cc-settings-help for-other">Any OpenAI-compatible server: a local one (Splash, Ollama, LM Studio, llama.cpp), OpenRouter, OpenAI, Gemini or Anthropic's API.</span>
+              <span class="cc-settings-help for-claude">Runs <code>claude -p</code> on your Claude subscription, with no tools, hooks or plugins. A few seconds an item; each item counts toward your plan's limits.</span>
+            </div>
+            <div class="cc-settings-control">
+              <div class="seg" role="radiogroup" data-labelledby="lType">
+                <label><input type="radio" value="claude" />Claude</label><label><input type="radio" value="other" />Other</label>
+              </div>
+            </div>
+          </div>
+          <div class="cc-settings-row row-name">
+            <div class="cc-settings-row-text">
+              <label class="cc-settings-label" data-for="name">Name</label>
+              <span class="cc-settings-help" data-part="nameHelp">Shown in warnings. Leave it empty to use the server's address.</span>
+            </div>
+            <div class="cc-settings-control wide"><input type="text" data-part="name" spellcheck="false" autocomplete="off" data-describedby="nameHelp" /></div>
+          </div>
+          <div class="cc-settings-row for-other">
+            <div class="cc-settings-row-text">
+              <label class="cc-settings-label" data-for="url">URL</label>
+              <span class="cc-settings-help" data-part="urlHelp">With its version path, such as /v1.</span>
+            </div>
+            <div class="cc-settings-control wide"><input type="url" class="mono" data-part="url" placeholder="http://127.0.0.1:8000/v1" spellcheck="false" data-describedby="urlHelp" /></div>
+          </div>
+          <div class="cc-settings-row for-other">
+            <div class="cc-settings-row-text"><label class="cc-settings-label" data-for="model">Model name</label></div>
+            <div class="cc-settings-control wide"><input type="text" class="mono" data-part="model" spellcheck="false" /></div>
+          </div>
+          <div class="cc-settings-row for-other">
+            <div class="cc-settings-row-text">
+              <label class="cc-settings-label" data-for="key">API key <span class="cc-badge grey key-state">Not set</span></label>
+              <span class="cc-settings-help" data-part="keyHelp">Optional for a local server. Stored encrypted, only for this server; never shown again.</span>
+              <span class="cc-settings-help warn" data-part="keyNote"></span>
+            </div>
+            <div class="cc-settings-control wide key-controls">
+              <input type="password" data-part="key" placeholder="Paste a key to set or replace it" autocomplete="off" data-describedby="keyHelp keyNote" />
+              <button type="button" class="set-key">Set key</button>
+              <button type="button" class="cc-danger clear-key">Clear</button>
+            </div>
+          </div>
+          <div class="cc-settings-row for-claude">
+            <div class="cc-settings-row-text"><label class="cc-settings-label" data-for="claudeModel">Model</label></div>
+            <div class="cc-settings-control"><select data-part="claudeModel"></select></div>
+          </div>
+          <div class="cc-settings-row for-claude">
+            <div class="cc-settings-row-text"><label class="cc-settings-label" data-for="claudeEffort">Effort</label></div>
+            <div class="cc-settings-control"><select data-part="claudeEffort"></select></div>
+          </div>
+          <div class="cc-settings-row">
+            <div class="cc-settings-row-text">
+              <span class="cc-settings-label">Where your items go</span>
+              <span class="cc-settings-help sends-to"></span>
+            </div>
+          </div>
+          <div class="cc-settings-row footer">
+            <div class="results"><span class="result entry-result" role="status"></span></div>
+            <div class="cc-settings-control"><button type="button" class="test">Test</button></div>
+          </div>
+        </div>
+      </li>
+    </template>
   </body>
 </html>

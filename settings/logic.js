@@ -75,6 +75,123 @@
   }
 
   /**
+   * A closed server entry's second line, from its fields as they are on screen: the model and where items go
+   * ("Qwen4-35B-A3B-GGUF:UD-Q4_K_M, sent to 192.168.64.5:8000", "haiku, low effort, sent to Anthropic"). A model name
+   * with a path shows its last part: the repo prefix only pushed the part that tells models apart out of the line.
+   */
+  function entrySummary(f) {
+    if (!f) return ''
+    if (f.type === 'claude') return `${f.claudeModel}, ${f.claudeEffort} effort, sent to Anthropic`
+    const base = baseUrl(f.url)
+    if (!base) return String(f.url || '').trim() ? 'The URL is not usable yet' : 'No URL yet'
+    const model = String(f.model || '').trim().split('/').pop()
+    const u = new URL(base)
+    return `${model || 'No model name yet'}, ${isLoopback(u.hostname) ? 'on this computer' : `sent to ${u.host}`}`
+  }
+
+  // A failed server's words per `kind` (the host's fixed words, model.js): its badge, and the short form the Model
+  // card's top line uses after the server's name ("omarchy VM not reachable since 09:40").
+  const FAIL_WORDS = Object.freeze({
+    unreachable: { badge: 'Not reachable', short: 'not reachable' },
+    timeout: { badge: 'Too slow', short: 'not answering in time' },
+    server: { badge: 'Server error', short: 'answering with errors' },
+    auth: { badge: 'Wrong key', short: 'has refused the API key' },
+    http: { badge: 'Refused', short: 'refusing requests' },
+    setup: { badge: 'Not set up', short: 'not set up' },
+    unavailable: { badge: 'Not available', short: 'not available' },
+  })
+  const failWords = (kind) => FAIL_WORDS[kind] || { badge: 'Not working', short: 'not working' }
+
+  /** A server's badge beside its name: In use (green), its failure (amber), or none (standby, or a row not saved). */
+  function serverBadge(sv) {
+    if (!sv) return null
+    if (sv.state === 'inUse') return { text: 'In use', tone: 'green' }
+    if (sv.state === 'failed') return { text: failWords(sv.failed && sv.failed.kind).badge, tone: 'amber' }
+    return null
+  }
+
+  /**
+   * What is wrong with one failed server, in words, under its name. `sv` is its state (state.servers), `host` the
+   * host and port of its saved URL (null for Claude), `inUse` the name of the server used meanwhile (null when none
+   * works), `above` whether this one comes before it (Secretary goes back to it once it answers). The retry: the host
+   * re-checks every minute, slower while a server keeps passing its check and failing real requests (`checkAt`), so a
+   * next try more than two minutes off is named by its time. Only words the host gives: no guessed cause.
+   */
+  function serverWarn(sv, { now, host = null, loopback = false, inUse = null, above = false, opts } = {}) {
+    if (!sv || sv.state !== 'failed' || !sv.failed) return ''
+    const f = sv.failed
+    const at = typeof f.since === 'number' ? shortTime(f.since, now, opts) : ''
+    const since = at ? ` since ${at}` : ''
+    const reason = String(f.reason || '').replace(/\.$/, '')
+    let text
+    if (f.kind === 'setup') return `Not set up: ${reason || 'see its fields'}.`
+    if (f.kind === 'unreachable' && sv.type === 'other' && host) {
+      text = `Not reachable${since}: nothing answered at ${host}.${loopback ? ' Is the server running on this computer?' : ''}`
+    } else if (f.kind === 'auth') {
+      text = `${cap(reason || 'the server refused the API key')}${at ? ` at ${at}` : ''}. Paste the right key below and press Set key.`
+    } else if (f.kind === 'timeout') {
+      text = `Not answering in time${since}.`
+    } else {
+      text = `${cap(failWords(f.kind).short)}${since}${reason ? `: ${reason}` : ''}.`
+    }
+    const retry = typeof f.checkAt === 'number' && f.checkAt - now > 2 * 60000 ? `at ${shortTime(f.checkAt, now, opts)}` : 'every minute'
+    if (inUse && above && f.kind === 'auth') return `${text} Secretary uses ${inUse} meanwhile and tries this server again ${retry}.`
+    if (inUse && above) return `${text} Secretary tries it again ${retry} and goes back to it as soon as it answers.`
+    return `${text} Secretary tries it again ${retry}.`
+  }
+
+  const NUMBER_WORDS = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+  /**
+   * The Model card's top line, from the saved list's states (state.servers, in the saved order) and the engine's own
+   * status: `{ dot: ok|amber|down, who, why }`. "No server works" only when the engine says the model is down: every
+   * server failed after a timeout is not that (the next item tries them again in order), and then it says whom it tries.
+   */
+  function modelNow({ servers, status, now, opts }) {
+    const list = Array.isArray(servers) ? servers.filter((s) => s && typeof s === 'object') : []
+    if (!list.length) return { dot: 'idle', who: '', why: '' }
+    const m = (status && status.model) || {}
+    const failed = list.filter((s) => s.state === 'failed')
+    const fails = failed.map((s) => `${s.name} ${failWords(s.failed && s.failed.kind).short}${s.failed && typeof s.failed.since === 'number' ? ` since ${shortTime(s.failed.since, now, opts)}` : ''}`)
+    const why = fails.length ? `${fails.join('; ')}.` : ''
+    if (failed.length === list.length) {
+      if (m.state === 'down' || m.state === 'misconfigured') {
+        const n = list.length
+        const which = n === 1 ? 'it answers' : `one of the ${NUMBER_WORDS[n] || n} answers`
+        return { dot: 'down', who: 'No server works.', why: `New items wait as "Not judged yet" and are read as soon as ${which}.` }
+      }
+      return { dot: 'amber', who: `Trying ${list[0].name} again.`, why }
+    }
+    const inUse = list.find((s) => s.state === 'inUse')
+    const who = inUse ? `Using ${inUse.name}.` : `Trying ${list[0].name} first.`
+    if (failed.length) return { dot: 'amber', who, why }
+    const after = inUse ? list.slice(list.indexOf(inUse) + 1).map((s) => s.name) : []
+    if (!after.length) return { dot: 'ok', who, why: '' }
+    return { dot: 'ok', who, why: `If it stops working, Secretary moves on to ${after[0]} at once${after.slice(1).map((n) => `, then to ${n}`).join('')}.` }
+  }
+
+  /**
+   * What Set key sends for a row, or why it sends nothing. The host ties a key to the origin of the server's saved URL
+   * and wants that URL back (`url`, contract): the one the page shows as saved (`saved`, the row's twin in
+   * state.config.servers), never the field being typed, so a key typed for the old server is refused, not tied to the
+   * new one, when another window changed the row. A row not saved yet, or with its URL edited, has no saved server to
+   * tie a key to until Save model. Returns `{ url }` or `{ why }`.
+   */
+  function keyTarget(fields, saved) {
+    if (!fields || !fields.id || !saved || saved.id !== fields.id) return { why: 'Save model first: a key is tied to a saved server.' }
+    if (String(fields.url || '').trim() !== String(saved.url || '').trim()) return { why: 'Save model first: the key goes with the saved URL, and this one has changed.' }
+    return { url: saved.url }
+  }
+
+  /** The one status line's words after a move (the list itself has no live region: it would read every moved row). */
+  function moveText(name, to, n) {
+    return `${name} moved to ${to} of ${n}.`
+  }
+  /** The line beside Save model after the page's own Save: the order Secretary tries the servers in. */
+  function savedServersText(names) {
+    return Array.isArray(names) && names.length > 1 ? `Saved. Secretary tries ${names.join(', then ')}.` : 'Saved.'
+  }
+
+  /**
    * The banner over an instructions box whose saved text changed elsewhere while the person edited it. `by`: who saved
    * the newer version (versions[0].by: 'cli' is `ccc`, Claude or a script; 'page' another window's page). `refused`:
    * this page's Save or Revert was refused for it (the host's `changed: true`), so nothing was saved; otherwise a
@@ -168,10 +285,17 @@
    * The API key's badge and note. The host ties a key to the origin of the URL saved when it was set (`keyServer`) and
    * sends it only there (model.js `headers`); the page says so before a Test fails on it. Over plain http to another
    * machine the key is sent, and the page warns (the person's call, not a refusal). `url` is the URL as typed, `savedUrl` the saved one (Set key ties the key to the saved URL).
-   * Returns `{ badge, tone: green|amber|grey, note }`.
+   * Returns `{ badge, tone: green|amber|grey|red, note }`. Per server: `keySet`, `keyServer` and `savedUrl` are that row's
+   * own (state.servers and its saved twin, by id), so one server's key never shows as set on another.
    */
-  function keyLine({ keySet, keyServer, selected, url, savedUrl }) {
+  function keyLine({ keySet, keyServer, selected, url, savedUrl, refused }) {
     if (!keySet) return { badge: 'Not set', tone: 'grey', note: '' }
+    const k = keyLineOf({ keySet, keyServer, selected, url, savedUrl })
+    // The server refused this key (its warning's kind is `auth`): the badge says so in red, the note still applies.
+    if (refused === true) return { ...k, badge: k.badge.replace(/^Set for /, 'Refused by ').replace(/^Set$/, 'Refused'), tone: 'red' }
+    return k
+  }
+  function keyLineOf({ keyServer, selected, url, savedUrl }) {
     let server = null
     try {
       server = typeof keyServer === 'string' && keyServer ? new URL(keyServer) : null
@@ -203,9 +327,10 @@
   /**
    * Where a reply's error is shown: beside the control that sent it, not at the top of the page (out of sight once the
    * person scrolled to the instructions). The top box keeps the errors of `hello` and the poll (op `state`). Model
-   * Save, Set key and Clear key all answer `saved`, so they share the line beside Save.
+   * Save answers `saved` beside Save; a server's Test, Set key and Clear key answer on that server's own line, which
+   * the page finds from the row that asked (index.js): Test's target is null, "that row", never the top box.
    */
-  const ERROR_TARGETS = Object.freeze({ state: 'error', saved: 'modelResult', savedPolicy: 'policyResult', test: 'testResult', recheck: 'corrResult', openCase: 'corrResult', savedIns: 'insResult' })
+  const ERROR_TARGETS = Object.freeze({ state: 'error', saved: 'modelResult', savedPolicy: 'policyResult', test: null, recheck: 'corrResult', openCase: 'corrResult', savedIns: 'insResult' })
   function errorTarget(op) {
     return Object.prototype.hasOwnProperty.call(ERROR_TARGETS, op) ? ERROR_TARGETS[op] : 'error'
   }
@@ -409,7 +534,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, entryUnsaved, defaultName, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, entryUnsaved, defaultName, entrySummary, serverBadge, serverWarn, modelNow, keyTarget, moveText, savedServersText, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, modelSync, modelStaleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
