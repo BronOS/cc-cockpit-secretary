@@ -93,6 +93,8 @@ function createEngine(deps) {
   /** Items this project judged or took a verdict for (this window, or found in the store at first sight). */
   const judgedHere = new Set()
   const baselineRetry = new Set()
+  /** key -> rev taken from the cache whose sight could not be written: never news in this window. */
+  const unsighted = new Map()
   /** key -> the first rev this window saw for the item (a later rev is a change: judged whatever its time) */
   const firstSeen = new Map()
   const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
@@ -304,6 +306,7 @@ function createEngine(deps) {
       failed.delete(key)
       firstSeen.delete(key)
       judgedHere.delete(key)
+      unsighted.delete(key)
       inputs.delete(key)
       rejudges.delete(key)
       gone.push(key)
@@ -499,7 +502,12 @@ function createEngine(deps) {
       counters.cacheHits++
       // This project has now seen the rev with a verdict: a later re-judge here (an instructions edit, the Jira watch)
       // is not the rev's first verdict, so it only re-places. Awaited, so the sight is down before anything else runs.
-      if (deps.store.sight) await deps.store.sight(q.source, q.id, q.rev, projectTag)
+      if (deps.store.sight) {
+        // A failed sight write leaves the counter at 0, so a later re-judge here would count as the rev's first verdict
+        // and act: this window remembers the rev as seen instead (fail closed).
+        const n = await deps.store.sight(q.source, q.id, q.rev, projectTag)
+        if (n === null || n === undefined) unsighted.set(key, q.rev)
+      }
       await deps.store.touch(q.source, q.id, rec)
       // A verdict from the cache only places: acting is for the window that judged the rev first.
       apply(key, v, deps.preview ? safePreview(it, v) : null)
@@ -807,7 +815,7 @@ function createEngine(deps) {
       let outcome = null
       if (deps.decide) {
         try {
-          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first), firstAt: put ? put.firstAt : undefined, offer, ourBasis: basis })
+          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first) && unsighted.get(key) !== q.rev, firstAt: put ? put.firstAt : undefined, offer, ourBasis: basis })
         } catch (e) {
           log.warn(`act: ${why(e)}`)
         }
