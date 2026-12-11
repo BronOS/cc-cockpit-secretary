@@ -34,7 +34,6 @@ const DEFAULT_TEXT = `# Groups
 # What may be marked read
 - Everything in filed.
 - Never file or mark read anything that mentions me (an @-mention, or my name in the text): put it in fyi instead.
-- Never file or mark read anything that asks me something: never lower than today.
 
 # Working hours
 - 9:00-18:00, Monday to Friday. Outside them only incidents are "now".

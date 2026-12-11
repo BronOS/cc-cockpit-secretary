@@ -43,7 +43,7 @@ Sections start with `# ` (one hash and a space). Code reads only two lists; the 
   fyi instead" holds; a bare "Never mark read anything that mentions me" loses to a broader rule such as "Everything
   in filed may be marked read" (the model files the item first, and filing then allows the mark). When you add or
   edit a "never" rule, always end it with ": put it in <group> instead" (or ": never lower than <group>" for a
-  floor, as the default text's rule for asks does), using a group id from `# Groups`.
+  floor), using a group id from `# Groups`.
 - **Make every scope explicit.** Spell out what a word covers, as the default text does with "mentions me (an
   @-mention, or my name in the text)": the model otherwise reads "mentions me" as the formal @-mention only. A rule for
   the person's name in plain text is best effort with a small local model; say so to the person when they rely on it.

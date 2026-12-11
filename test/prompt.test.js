@@ -130,7 +130,8 @@ test('fixture self-last under the default text: the last message is yours, and a
   assert.match(u, /last message: you/)
   assert.match(u, /\[Oleg Bronzov \(you\) · /)
   assert.doesNotMatch(u, /Archive|\bdone\b/)
-  assert.match(systemOf(DEFAULT_TEXT), /Never file or mark read anything that asks me something: never lower than today\./)
+  // The default text has no rule for asks: the now group's own wording keeps a direct ask there.
+  assert.doesNotMatch(systemOf(DEFAULT_TEXT), /Never file or mark read anything that asks me something/)
 })
 
 test('fixture withdrawn: the ask and its withdrawal both reach the model, in order, under the override rule', T, () => {
