@@ -1,0 +1,86 @@
+'use strict'
+// Ported from Autopilot's test/runs.test.js (cc-cockpit-autopilot 0.5.0) for autopilot/runs.js: the cases on the
+// module itself (the setting, the stored records, the queue), with Autopilot's names. Its cases through a running
+// host (one tab per item, the cap, deliveries, takeover, stop) go with the sessions part. The own-reply check
+// (`myNames`) is not ported: Secretary keeps no setting naming the person.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const RUNS = require('../dist/lib/autopilot/runs')
+const { createRunTab, RUNS_KEY } = require('../dist/lib/runtab')
+const { fakeStorage, NOW } = require('./autopilot-fakes')
+
+const T = { timeout: 10000 }
+const SRC = 'bronos.jira'
+
+test('settings: maxRunning is a whole number 1..10 (default 3)', T, () => {
+  const s = (project) => ({ project })
+  assert.equal(RUNS.maxRunningOf(undefined), 3)
+  assert.equal(RUNS.maxRunningOf(s({})), 3)
+  assert.equal(RUNS.maxRunningOf(s({ maxRunning: 5 })), 5)
+  assert.equal(RUNS.maxRunningOf(s({ maxRunning: 0 })), 1)
+  assert.equal(RUNS.maxRunningOf(s({ maxRunning: 99 })), 10)
+  assert.equal(RUNS.maxRunningOf(s({ maxRunning: 2.5 })), 3)
+  assert.equal(RUNS.maxRunningOf(s({ maxRunning: '4' })), 3)
+  assert.equal('myNamesOf' in RUNS || 'isOwn' in RUNS, false, 'no setting names the person')
+})
+
+test('records: a stored value is checked like any input; a bad entry is dropped', T, async () => {
+  assert.equal(RUNS.recordOf({ source: SRC, itemId: 'A' }), null)
+  assert.equal(RUNS.recordOf('x'), null)
+  const r = RUNS.recordOf({ source: SRC, itemId: 'A', tabId: 't1', rule: 'down', openedAt: NOW, deliveries: -1, stopped: 'yes', sessionId: '', extra: 1 })
+  assert.deepEqual(r, { source: SRC, itemId: 'A', tabId: 't1', sessionId: null, rule: 'down', rev: '', openedAt: NOW, deliveries: 0, stopped: false, runId: '', takenOver: false, mode: 'investigate' })
+  // The mode a tab was opened with (0.3.0): act kept, anything else read as investigate.
+  assert.equal(RUNS.recordOf({ source: SRC, itemId: 'A', tabId: 't1', rule: 'down', openedAt: NOW, mode: 'act' }).mode, 'act')
+  assert.equal(RUNS.recordOf({ source: SRC, itemId: 'A', tabId: 't1', rule: 'down', openedAt: NOW, mode: 'bypass' }).mode, 'investigate')
+  const storage = fakeStorage()
+  await storage.set(RUNS.KEY, [{ source: SRC, itemId: 'A', tabId: 't1', rule: 'down', openedAt: NOW }, { junk: true }, null])
+  const runs = RUNS.createRuns({ storage, now: () => NOW })
+  await runs.load()
+  assert.deepEqual(runs.list().map((x) => x.itemId), ['A'])
+})
+
+test('the queue: one entry per key with its place kept, at most 50, the oldest out', T, () => {
+  const runs = RUNS.createRuns({ storage: fakeStorage(), now: () => NOW })
+  assert.equal(runs.enqueue(SRC, 'A'), null)
+  runs.enqueue(SRC, 'B')
+  assert.equal(runs.enqueue(SRC, 'A'), null, 'A again: nothing added')
+  assert.deepEqual(runs.queued().map((q) => q.itemId), ['A', 'B'])
+  for (let i = 0; i < 48; i++) runs.enqueue(SRC, `x${i}`)
+  assert.equal(runs.queued().length, 50)
+  assert.deepEqual(runs.enqueue(SRC, 'C'), { source: SRC, itemId: 'A', at: NOW, runId: null })
+  assert.equal(runs.queued().length, 50)
+  assert.equal(runs.queued()[0].itemId, 'B')
+  assert.equal(runs.unqueue(SRC, 'B'), true)
+  runs.clearQueue()
+  assert.equal(runs.queued().length, 0)
+  runs.enqueue(SRC, 'D', 'r0123456789ab')
+  assert.deepEqual(runs.queuedOf(SRC, 'D'), { source: SRC, itemId: 'D', at: NOW, runId: 'r0123456789ab' }, 'the claim\'s run id rides along')
+  assert.equal(runs.queuedOf(SRC, 'nope'), null)
+})
+
+// ---- Secretary's additions ----
+
+test('the records are what runtab.js reads: a recorded tab is a run tab, until its record goes', T, async () => {
+  assert.equal(RUNS.KEY, RUNS_KEY)
+  const storage = fakeStorage()
+  const isRunTab = createRunTab(storage)
+  const runs = RUNS.createRuns({ storage, now: () => NOW })
+  await runs.load()
+  assert.equal(await isRunTab('tab-1'), false)
+  await runs.record({ source: SRC, itemId: 'A', tabId: 'tab-1', rule: 'site-down', rev: 'a', openedAt: NOW, runId: 'r0123456789ab', mode: 'investigate' })
+  assert.equal(await isRunTab('tab-1'), true)
+  assert.equal(await isRunTab('tab-2'), false)
+  // The tab closed: the next list drops the record, and the tab may write again.
+  await runs.reconcile([{ tabId: 'tab-1', status: 'working' }])
+  await runs.reconcile([])
+  assert.equal(await isRunTab('tab-1'), false)
+})
+
+test('blocked: the stop reason names ccc secretary stop', T, () => {
+  const runs = RUNS.createRuns({ storage: fakeStorage(), now: () => NOW })
+  const rec = RUNS.recordOf({ source: SRC, itemId: 'A', tabId: 't1', rule: 'site-down', openedAt: NOW, stopped: true })
+  assert.equal(runs.blocked(rec), 'stopped: the session ran ccc secretary stop')
+  assert.equal(runs.blocked({ ...rec, takenOver: true }), 'taken over: you typed in the tab')
+  assert.equal(runs.blocked({ ...rec, stopped: false, deliveries: RUNS.DELIVERY_MAX }), `delivery cap: ${RUNS.DELIVERY_MAX} updates were delivered into this tab`)
+  assert.equal(runs.blocked({ ...rec, stopped: false }), null)
+})

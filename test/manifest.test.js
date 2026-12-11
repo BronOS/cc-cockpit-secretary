@@ -29,7 +29,10 @@ test('the page never gets the API key back', T, () => {
 })
 
 test('exec is argv only: no shell anywhere', T, () => {
-  for (const f of fs.readdirSync(path.join(root, 'dist', 'lib'))) {
+  // Recursive: the Autopilot ports live in dist/lib/autopilot/, and the rule holds there too.
+  const files = fs.readdirSync(path.join(root, 'dist', 'lib'), { recursive: true }).filter((f) => f.endsWith('.js'))
+  assert.ok(files.includes(path.join('autopilot', 'frame.js')))
+  for (const f of files) {
     const src = fs.readFileSync(path.join(root, 'dist', 'lib', f), 'utf8')
     assert.doesNotMatch(src, /child_process|['"]sh['"]|['"]-c['"]|bash/, f)
   }
