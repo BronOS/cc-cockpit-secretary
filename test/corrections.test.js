@@ -1,7 +1,7 @@
 'use strict'
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
-const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, item, chatAnswer, verdict, turns, cleanup, goLive } = require('./helpers')
+const { makeWindow, fakeSource, fakeAppStorage, fakeClock, fakeServer, item, chatAnswer, verdict, turns, until, cleanup, goLive } = require('./helpers')
 
 afterEach(cleanup)
 const T = { timeout: 10000 }
@@ -56,14 +56,20 @@ test('Wrong? with the "Should be filed" choice files it; "Should not be filed" u
 test('the person\'s verdict survives an instructions edit for its rev; a new rev is the model\'s again', T, async () => {
   const x = await win({ group: 'fyi', keep: 'fyi', actions: [] })
   await x.svc.rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'now' })
+  await until(() => x.w.sec.cases.count() === 1, 'the case saved')
+  const live = x.w.sec.engine.status().counters.requests
   const text = (await x.w.run(['instructions', 'get', '--global'])).stdout + '\n# Notes\nmore\n'
   assert.equal((await x.w.run(['instructions', 'set', '-'], { stdin: text })).code, 0)
-  await x.clock.advance(5000)
+  for (let i = 0; i < 5; i++) await x.clock.advance(2500)
   assert.equal(x.w.placement('mail', 'a').group, 'now')
-  assert.equal(x.server.chats.length, 1, 'no re-judge of a corrected rev')
+  assert.equal(x.w.sec.engine.status().counters.requests, live, 'no re-judge of a corrected rev')
+  // The one other request is the Save's re-check of the saved correction (no verdict written).
+  assert.equal(x.server.chats.length, 2)
+  assert.equal((await x.w.sec.evals.status()).last.counted, 1)
   await newRev(x, 'r2')
   assert.equal(x.w.placement('mail', 'a').group, 'fyi')
-  assert.match(x.server.chats[1].messages[1].content, /you corrected an earlier version: group now/)
+  assert.equal(x.server.chats.length, 3)
+  assert.match(x.server.chats[2].messages[1].content, /you corrected an earlier version: group now/)
 })
 
 test('Wrong? saves a case: the judge\'s inputs, the expectation, read afresh in the background', T, async () => {
