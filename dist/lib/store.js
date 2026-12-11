@@ -358,11 +358,18 @@ function createStore(app, project, opts = {}) {
 
   // ---- the project's decision log ----
 
-  async function appendLog(entries) {
-    if (!project || !entries.length) return
-    const raw = await project.get('log').catch(() => undefined)
-    const list = Array.isArray(raw) ? raw : []
-    await project.set('log', [...list, ...entries].slice(-KEEP.log))
+  // One append at a time: the engine's decisions and the sessions' lines both append, and two read-then-writes at
+  // once would drop one's entries.
+  let logChain = Promise.resolve()
+  function appendLog(entries) {
+    if (!project || !entries.length) return Promise.resolve()
+    const job = logChain.then(async () => {
+      const raw = await project.get('log').catch(() => undefined)
+      const list = Array.isArray(raw) ? raw : []
+      await project.set('log', [...list, ...entries].slice(-KEEP.log))
+    })
+    logChain = job.catch(() => {})
+    return job
   }
   const readLog = async () => {
     if (!project) return []

@@ -9,7 +9,7 @@ test('a missing record is the defaults: Trial on, act on, sessions off', T, asyn
   const p = await readPolicy(fakeAppStorage())
   assert.equal(p.ok, true)
   assert.equal(p.trial, true)
-  assert.deepEqual(sourceRule(p, 'any.plugin'), { act: true, sessions: false, actAt: 0 })
+  assert.deepEqual(sourceRule(p, 'any.plugin'), { act: true, sessions: false, actAt: 0, sessionsAt: 0 })
 })
 
 test('an unreadable record or a failing store allows nothing', T, async () => {
@@ -17,7 +17,7 @@ test('an unreadable record or a failing store allows nothing', T, async () => {
     const p = policyOf(raw)
     assert.equal(p.ok, false, JSON.stringify(raw))
     assert.equal(p.trial, true)
-    assert.deepEqual(sourceRule(p, 'a'), { act: false, sessions: false, actAt: Infinity })
+    assert.deepEqual(sourceRule(p, 'a'), { act: false, sessions: false, actAt: Infinity, sessionsAt: Infinity })
   }
   const app = fakeAppStorage()
   app.fail = () => true
@@ -26,11 +26,15 @@ test('an unreadable record or a failing store allows nothing', T, async () => {
 
 test('flip times are stamped by the handler, never taken from the patch', T, () => {
   let p = policyOf(undefined)
-  const a = nextPolicy(p, { trial: false, trialOffAt: 1, sources: { 'bronos.gmail': { act: false, actAt: 5 } } }, 1000)
+  const a = nextPolicy(p, { trial: false, trialOffAt: 1, sources: { 'bronos.gmail': { act: false, actAt: 5, sessionsAt: 5 } } }, 1000)
   assert.equal(a.trialOffAt, 1000)
-  assert.deepEqual(a.sources['bronos.gmail'], { act: false, sessions: false, actAt: 0 })
+  assert.deepEqual(a.sources['bronos.gmail'], { act: false, sessions: false, actAt: 0, sessionsAt: 0 })
   const b = nextPolicy(policyOf(a), { sources: { 'bronos.gmail': { act: true } } }, 2000)
   assert.equal(b.sources['bronos.gmail'].actAt, 2000)
+  // Start Autopilot sessions turned on stamps its own time (the news gate of a playbook pick); on again, no move.
+  const s1 = nextPolicy(policyOf(b), { sources: { 'bronos.gmail': { sessions: true } } }, 2500)
+  assert.equal(s1.sources['bronos.gmail'].sessionsAt, 2500)
+  assert.equal(nextPolicy(policyOf(s1), { sources: { 'bronos.gmail': { sessions: true } } }, 2600).sources['bronos.gmail'].sessionsAt, 2500)
   // Turning Trial off again later moves the time; leaving it off does not.
   const c = nextPolicy(policyOf(b), { trial: false }, 3000)
   assert.equal(c.trialOffAt, 1000)

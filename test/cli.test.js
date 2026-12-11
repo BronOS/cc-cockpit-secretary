@@ -92,7 +92,7 @@ test('policy: read only, the switches and the limits; status and why say what ac
   appStorage.map.set('policy', { v: 1, trial: false, trialOffAt: 0, sources: { mail: { act: false } } })
   await clock.advance(61000)
   p = await w.run(['policy', '--json'])
-  assert.deepEqual(JSON.parse(p.stdout).sources[0], { pluginId: 'mail', label: 'mail', act: false, sessions: false, actAt: 0 })
+  assert.deepEqual(JSON.parse(p.stdout).sources[0], { pluginId: 'mail', label: 'mail', act: false, sessions: false, actAt: 0, sessionsAt: 0 })
   assert.match((await w.run(['status'])).stdout, /Trial mode: off/)
   appStorage.map.set('policy', 'junk')
   await clock.advance(61000)

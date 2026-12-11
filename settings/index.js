@@ -129,12 +129,12 @@
       const sb = document.createElement('input')
       sb.type = 'checkbox'
       sb.checked = s.sessions
-      sb.disabled = true
-      ses.title = 'Autopilot sessions are not started in this version.'
+      sb.addEventListener('change', () => send({ op: 'savePolicy', patch: { sources: { [s.pluginId]: { sessions: sb.checked } } } }))
       ses.append(sb, ' Start Autopilot sessions')
       row.append(act, ses)
       box.appendChild(row)
     }
+    renderPlaybooks()
     const recent = $('recent')
     recent.textContent = ''
     if (!state.recent.length) li(recent, 'Nothing would have been done yet.')
@@ -146,6 +146,52 @@
     done.textContent = ''
     if (!state.done.length) li(done, 'Nothing done yet.')
     for (const r of state.done) li(done, `${new Date(r.at).toLocaleString()} · ${r.title}: ${r.action}${r.undone ? ' (undone)' : ''}`)
+  }
+
+  // A mode per playbook, into the policy through the same handler as the switches; Investigate until the person picks
+  // Act. A link or a name the instructions cannot use is listed with why it never runs.
+  function renderPlaybooks() {
+    const pb = state.playbooks || { available: false, list: [], folder: '' }
+    const notes = [`Folder: ${pb.folder || '(none)'}, its playbooks/<name>.md (the folder is set above).`]
+    if (pb.problem) notes.push(pb.problem)
+    if (!pb.available) notes.push('This cc-cockpit cannot open sessions for Secretary: a playbook pick only says "would start".')
+    else if (!pb.sessionsHere) notes.push('Sessions are off in this project: turn on "Start Autopilot sessions here" in Settings › This Project › Secretary.')
+    notes.push('Investigate (the default) reads and reports; Act may also do what the playbook lists under "Allowed actions".')
+    $('pbNote').textContent = notes.join(' ')
+    const box = $('playbooks')
+    box.textContent = ''
+    if (!pb.list.length) {
+      const d = document.createElement('div')
+      d.className = 'note'
+      d.textContent = 'No playbooks in the folder.'
+      box.appendChild(d)
+    }
+    for (const r of pb.list) {
+      const row = document.createElement('div')
+      row.className = 'line'
+      const name = document.createElement('b')
+      name.textContent = r.name
+      row.appendChild(name)
+      if (r.link || r.invalid) {
+        const why = document.createElement('span')
+        why.className = 'note'
+        why.textContent = r.link ? ' a link: never read' : ' this name cannot be used in "# Autopilot" (a-z, 0-9 and -, starting with a letter, at most 40)'
+        row.appendChild(why)
+        box.appendChild(row)
+        continue
+      }
+      const sel = document.createElement('select')
+      for (const [value, label] of [['investigate', 'Investigate'], ['act', 'Act']]) {
+        const o = document.createElement('option')
+        o.value = value
+        o.textContent = label
+        sel.appendChild(o)
+      }
+      sel.value = r.mode || 'investigate'
+      sel.addEventListener('change', () => send({ op: 'savePolicy', patch: { playbooks: { [r.name]: { mode: sel.value } } } }))
+      row.appendChild(sel)
+      box.appendChild(row)
+    }
   }
 
   function config() {

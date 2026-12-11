@@ -7,6 +7,10 @@
 // the instructions (`ins` in app storage for all projects, `ins` in this project's storage) are read at start,
 // after every save made here, and once a minute (a save in another window): a change of the instructions or the
 // model gives a new basis, and the engine re-judges with the rows kept meanwhile.
+//
+// Autopilot sessions (sessions.js) hang off three places: a verdict's playbook pick through the actor, the feeds'
+// changes (updates into an open tab) and `ctx.sessions.onChange`, plus the minute pass. Without `ctx.sessions` they
+// do nothing and every pick stays "would start".
 
 const { createSources } = require('./sources')
 const { createStore } = require('./store')
@@ -14,7 +18,9 @@ const { createModel, configOf, CLAUDE_MODELS, CLAUDE_EFFORTS, KEY_SECRET } = req
 const { createEngine } = require('./engine')
 const { createRunTab } = require('./runtab')
 const { createLedger } = require('./ledger')
-const { readPolicy, writePolicy } = require('./policy')
+const { readPolicy, writePolicy, PLAYBOOK } = require('./policy')
+const { createSessions } = require('./sessions')
+const { DEFAULT_FOLDER, folderOf, listPlaybooks } = require('./autopilot/playbooks')
 const { createActor } = require('./actor')
 const { createHistory } = require('./history')
 const { createCorrections } = require('./corrections')
@@ -25,6 +31,9 @@ const { schemaOf, checkAnswer } = require('./answer')
 const { systemOf, userOf, freshTags, zone } = require('./prompt')
 const cli = require('./cli')
 const { isObj, own, realClock, why } = require('./util')
+
+const fsp = require('node:fs/promises')
+const os = require('node:os')
 
 const ANNOTATE = 'inbox-annotate'
 const FEED = 'inbox-feed'
@@ -62,6 +71,23 @@ function start(ctx, opts = {}) {
   let engine = null
   let provider = null
   let corrections = null
+  const notify = (text) => (typeof ctx.notify === 'function' ? ctx.notify(text, { title: 'Secretary' }) : undefined)
+  const sessions = createSessions({
+    sessions: ctx.sessions,
+    appStorage: ctx.appStorage,
+    storage: projectStorage,
+    settings: () => ctx.settings,
+    readPolicy: () => readPolicy(ctx.appStorage),
+    sources: () => sources,
+    appendLog: (entries) => store.appendLog(entries),
+    notify,
+    clock,
+    log,
+    projectDir: ctx.projectDir || '',
+    fs: opts.fs,
+    home: opts.home,
+    randomBytes: opts.randomBytes,
+  })
   const actor = createActor({
     store,
     ledger,
@@ -69,7 +95,8 @@ function start(ctx, opts = {}) {
     effective: () => engine.effective(),
     baselineOf: (pid) => engine.baselineOf(pid),
     readPolicy: () => readPolicy(ctx.appStorage),
-    notify: (text) => (typeof ctx.notify === 'function' ? ctx.notify(text, { title: 'Secretary' }) : undefined),
+    notify,
+    sessions,
     clock,
     log,
   })
@@ -157,7 +184,15 @@ function start(ctx, opts = {}) {
     await base
     void store.prune()
     if (set) {
-      sources = createSources(set, { log, clock, onChange: (pluginId) => void engine.reconcile(pluginId) })
+      sources = createSources(set, {
+        log,
+        clock,
+        onChange: (pluginId) => {
+          void engine.reconcile(pluginId)
+          // An open tab hears of its item's new rev from the feed, whichever window judges it.
+          sessions.onFeed(pluginId)
+        },
+      })
       await sources.start().catch(() => log.warn('feeds: start failed'))
     }
   })()
@@ -211,6 +246,7 @@ function start(ctx, opts = {}) {
   const tick = () => {
     timer = clock.setTimeout(() => {
       if (stopped) return
+      void sessions.tick(true)
       void refresh().finally(() => {
         if (!stopped) tick()
       })
@@ -251,7 +287,7 @@ function start(ctx, opts = {}) {
 
   const status = async () => {
     const p = actor.policy()
-    return { provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status() }
+    return { provider: model.describe(), firstRun: cfg.firstRun, trial: !p || !p.ok || p.trial, policyOk: !!(p && p.ok), chip: statusText(), engine: engine.status(), sessions: sessions.status() }
   }
   /** `why`: the engine's account plus what the gates say on the row now and what ran for this rev. */
   const explainOf = (source, id) => {
@@ -281,9 +317,31 @@ function start(ctx, opts = {}) {
         readLog: () => store.readLog(),
         policy: async () => policyView(),
         isRunTab,
+        stop: (runId, tabId) => sessions.stop(runId, tabId),
       })
     )
   )
+
+  /**
+   * The Playbooks card: the files in the folder and each one's mode from the policy (Investigate when none was chosen).
+   * A name the instructions cannot use (the policy's pattern) or a link is listed so the person sees why it never runs.
+   * `sessionsHere` is this window's project's setting, edited in This Project's settings, shown here as a hint.
+   */
+  async function playbooksView() {
+    const app = (ctx.settings && ctx.settings.app) || {}
+    const raw = app.playbooksFolder
+    const f = folderOf(raw, opts.home || os.homedir())
+    const p = actor.policy()
+    const list = f.folder ? await listPlaybooks(opts.fs || fsp, f.folder).catch(() => []) : []
+    const here = ((ctx.settings && ctx.settings.project) || {}).sessionsHere === true
+    return {
+      available: sessions.available,
+      folder: typeof raw === 'string' ? raw : DEFAULT_FOLDER,
+      problem: f.problem,
+      sessionsHere: here,
+      list: list.map((r) => ({ name: r.name, link: !!r.link, invalid: !!r.invalid || !PLAYBOOK.test(r.name), mode: p && p.ok && p.playbooks[r.name] ? p.playbooks[r.name].mode : 'investigate' })),
+    }
+  }
 
   // ---- the settings page (one page, app scope) ----
 
@@ -318,6 +376,7 @@ function start(ctx, opts = {}) {
           instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id) },
           versions,
           status: engine.status(),
+          playbooks: await playbooksView(),
         },
       }
     }
@@ -431,6 +490,8 @@ function start(ctx, opts = {}) {
     get sources() {
       return sources
     },
+    sessions,
+    /** Resolves once this window's session claims are released (deactivate returns it: main gives it 5 s). */
     dispose() {
       for (const d of disposers.splice(0)) {
         try {
@@ -439,6 +500,7 @@ function start(ctx, opts = {}) {
       }
       engine.dispose()
       if (sources) sources.dispose()
+      return sessions.dispose()
     },
   }
 }

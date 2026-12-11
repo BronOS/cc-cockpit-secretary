@@ -78,7 +78,7 @@ test('the page: the policy is written by the app page only, times stamped here, 
   const saved = w.appStorage.map.get('policy')
   assert.equal(saved.trial, false)
   assert.equal(saved.trialOffAt, w.clock.now())
-  assert.deepEqual(saved.sources['bronos.gmail'], { act: false, sessions: true, actAt: 0 })
+  assert.deepEqual(saved.sources['bronos.gmail'], { act: false, sessions: true, actAt: 0, sessionsAt: w.clock.now() })
   assert.equal(page.posted[1].state.policy.trial, false)
   assert.ok(Array.isArray(page.posted[1].state.recent))
 })

@@ -7,6 +7,8 @@
 //   the owner's process).
 // - `instructions set` and `revert` are refused from one of Secretary's Autopilot run tabs (runtab.js); every
 //   other caller writes as the person does, with the same check as the page's Save.
+// - `stop <run>` is an Autopilot session's own way to say it is done: accepted only from that run's tab (main sets
+//   `call.tabId`, never the caller), with one answer for an unknown run and another tab's.
 
 const { MAX_BYTES } = require('./instructions')
 const { oneLine } = require('./util')
@@ -23,6 +25,8 @@ const HELP = `ccc secretary: the local model that reads your Inbox items and sor
   log [n]                                 the last n decisions (default 20, at most 200)
   policy [--json]                         what Secretary may do: Trial mode, each source's switches, the daily limits
                                           (read only: change it in Settings › Secretary)
+  stop <run>                              from an Autopilot session's own tab: send it nothing more (its first
+                                          message names the run)
   help                                    this text
 
 With Trial mode on (the default) Secretary sorts and summarises but runs no action; each row says what it would
@@ -46,7 +50,7 @@ const time = (ms) => {
 }
 
 /**
- * `deps`: `status()`, `instructions` (`{ get(level), set(level, text) → { ok, errors, version, groups }, versions(level),
+ * `deps`: `status()`, `stop(runId, tabId)` → `{ stdout | stderr, code }`, `instructions` (`{ get(level), set(level, text) → { ok, errors, version, groups }, versions(level),
  * revert(level, n) }`), `explain(source, id)`, `readLog()`, `policy()`, `isRunTab(tabId)`.
  */
 async function run(argv, call, deps) {
@@ -70,6 +74,12 @@ async function run(argv, call, deps) {
     const p = await deps.policy()
     if (rest.includes('--json')) return out(JSON.stringify(p, null, 2))
     return out(policyText(p))
+  }
+  if (cmd === 'stop') {
+    const runId = rest[0]
+    if (typeof runId !== 'string' || !runId) return err("usage: ccc secretary stop <run>, from the run's own Claude tab")
+    const r = await deps.stop(runId, call && call.tabId)
+    return r.code === 0 ? out(r.stdout) : err(r.stderr, r.code)
   }
   if (cmd === 'log') {
     const n = rest[0] === undefined ? 20 : Number(rest[0])
@@ -119,6 +129,7 @@ function statusText(s) {
   if (!s.policyOk) lines.push('The settings of what Secretary may do cannot be read: nothing is acted on until they are saved again.')
   else lines.push(s.trial ? 'Trial mode: on (nothing is acted on)' : 'Trial mode: off (allowed actions run; ccc secretary policy)')
   lines.push(`First run reads: ${s.firstRun}`)
+  if (s.sessions) lines.push(`Autopilot sessions: ${s.sessions.running} running, ${s.sessions.queued} queued, at most ${s.sessions.maxRunning} at once here${s.sessions.sessionsHere ? '' : '; off in this project (sessionsHere)'}`)
   if (!s.engine.collected) lines.push('Waiting for Inbox: nothing is read until Inbox asks for the annotations.')
   if (s.engine.instructions) lines.push(`Instructions: ${s.engine.instructions.ok ? `groups ${s.engine.instructions.groups.join(', ')}` : 'cannot be read: nothing is judged'}`)
   lines.push(`Items: ${s.engine.items} in the feeds, ${s.engine.judged} judged, ${s.engine.pending} not judged yet, ${s.engine.failed} gave no usable answer; queue ${s.engine.queue}`)
@@ -149,8 +160,13 @@ function whyText(e) {
   return lines.join('\n')
 }
 
+/** A sessions line (sessions.js): the playbook and what happened or why not. */
+const sessionLine = (e) => `${time(e.at)}  ${oneLine(e.title || e.id || '', 60)}  session ${oneLine(e.playbook, 40) || '-'}: ${oneLine(e.note || e.skip || '', 240)}`
+
 const logLine = (e) =>
-  `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (${e.keep})` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
+  e.kind === 'session'
+    ? sessionLine(e)
+    : `${time(e.at)}  ${oneLine(e.title, 60)}  → ${e.group}${e.keep && e.keep !== e.group ? ` (${e.keep})` : ''}${e.did && e.did.length ? `  did: ${e.did.join(', ')}` : ''}${e.would && e.would.length ? `  would: ${e.would.join(', ')}` : ''}${e.refused && e.refused.length ? `  refused: ${e.refused.map((r) => r.note).join(', ')}` : ''}  · ${oneLine(e.why, 160)}`
 
 function policyText(p) {
   const lines = []
@@ -158,7 +174,7 @@ function policyText(p) {
   lines.push(`Trial mode: ${p.trial ? 'on (nothing is acted on)' : 'off'}`)
   if (!p.sources.length) lines.push('Sources: none in this window yet.')
   for (const s of p.sources) lines.push(`${oneLine(s.label, 40)} (${s.pluginId}): act on its items ${s.act ? 'on' : 'off'}, start Autopilot sessions ${s.sessions ? 'on' : 'off'}`)
-  lines.push(`Daily safety limits: ${p.dailyItems} automatic actions and 20 Autopilot sessions; when one is reached, automatic actions pause for the day.`)
+  lines.push(`Daily safety limits: ${p.dailyItems} automatic actions and 20 Autopilot sessions; at the first, automatic actions pause for the day, at the second no more sessions start that day.`)
   return lines.join('\n')
 }
 
