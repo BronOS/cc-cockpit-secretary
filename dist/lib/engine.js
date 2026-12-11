@@ -255,6 +255,12 @@ function createEngine(deps) {
       const before = items.get(key)
       it.eligible = eligibleOf(it, b) || (before ? before.eligible && before.rev === it.rev : false)
       items.set(key, it)
+      // A flip to read at the same rev (the person's "handled", or Secretary's own mark read): kept for the history.
+      if (before && before.rev === it.rev && before.read === false && it.read === true && deps.onReadFlip) {
+        Promise.resolve()
+          .then(() => deps.onReadFlip(it))
+          .catch(() => {})
+      }
       if (!it.eligible) {
         queue.delete(key)
         if (shown.has(key)) clear([key])

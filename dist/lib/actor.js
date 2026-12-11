@@ -21,7 +21,7 @@ const PAUSED_TEXT = 'Secretary paused automatic actions for today: the daily lim
 
 /**
  * `deps`: `store`, `ledger`, `sources()` (the feed store), `effective()` (the instructions in force), `baselineOf(pluginId)`,
- * `notify(text)`, `clock`, `log`.
+ * `readPolicy()` (never throws: an unreadable policy is the locked one), `notify(text)`, `clock`, `log`.
  */
 function createActor(deps) {
   const clock = deps.clock || realClock
@@ -62,7 +62,13 @@ function createActor(deps) {
       }
       if (!res || res.ok !== true) return false
     }
-    await deps.ledger.record({ source: it.source, id: it.id, rev: it.rev, action: a.id, group: a.id === 'file' ? e.special : placedOf(verdict, e.special), why: verdict.why, title: it.item.title, basis: String(ourBasis).slice(0, 8) })
+    try {
+      await deps.ledger.record({ source: it.source, id: it.id, rev: it.rev, action: a.id, group: a.id === 'file' ? e.special : placedOf(verdict, e.special), why: verdict.why, title: it.item.title, basis: String(ourBasis).slice(0, 8) })
+    } catch (err) {
+      // It ran: say so. Only its Undo is lost (and a filing with no record is not shown filed).
+      log.warn(`ledger: record: ${why(err)}`)
+      return a.id !== 'file'
+    }
     await deps.store.addAx(it.source, it.id, `${actionHash(it.source, it.id, it.rev, a.id)}:${String(ourBasis).slice(0, 8)}`).catch(() => {})
     return true
   }
@@ -70,7 +76,9 @@ function createActor(deps) {
   /** A fresh verdict's actions, through every gate. Returns `{ did, would, refused }` for the log. */
   async function decide({ key, it, verdict, first, firstAt, offer, ourBasis }) {
     const e = deps.effective()
-    const p = policy || { ok: false }
+    // Read now, never the cached copy: Trial turned on in another window must stop this one at once.
+    const p = await deps.readPolicy()
+    policy = p
     const offered = new Set((offer || []).map((a) => a.id))
     const special = e.special
     const firstGroup = e.groups.length ? e.groups[0].id : null
@@ -134,7 +142,10 @@ function createActor(deps) {
     const would = []
     const refused = []
     const notes = []
+    if (verdict.by === 'person') return { did: [], would, refused, notes }
     for (const a of picksOf(verdict, off, e.special)) {
+      // Already done for this rev (a restart, or Trial turned back on since): nothing to say it would do.
+      if (deps.ledger.live(it.source, it.id, it.rev, a.id)) continue
       const s = staticGates({ action: a, offered, verdict, special: e.special, firstGroup, placed, source: it.source, policy: p })
       if (!s || !s.note) continue
       notes.push(s.note)

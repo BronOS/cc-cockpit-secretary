@@ -20,6 +20,7 @@ const MAX_PLACEMENTS = 5000
 const MAX_MEMORY = 1000
 const CHOICE_ID = /^[a-z][A-Za-z0-9:-]{0,39}$/
 const KINDS = new Set(['done', 'snooze', 'none'])
+const KNOWN_LABELS = { markRead: 'Mark read', markUnread: 'Mark unread', archive: 'Archive' }
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
 
 /**
@@ -53,7 +54,8 @@ function createProvider(deps) {
 
   function wrongChoices(v, offer, special) {
     const out = []
-    const labelOf = (id) => ((offer || []).find((a) => a.id === id) || {}).label || id
+    // After a mark read the item offers Mark unread instead, so the label may no longer be in the offer.
+    const labelOf = (id) => ((offer || []).find((a) => a.id === id) || {}).label || KNOWN_LABELS[id] || id
     if (special) out.push(v.group === special ? { id: 'not:file', label: 'Should not be filed' } : { id: 'file', label: 'Should be filed' })
     for (const a of v.actions) {
       const id = `not:${a}`
@@ -148,8 +150,13 @@ function createProvider(deps) {
     for (const e of entries) {
       if (!isObj(e) || !str(own(e, 'source'), 100) || !str(own(e, 'id'), 500) || !str(own(e, 'rev'), 100) || !KINDS.has(own(e, 'kind'))) continue
       const key = keyOf(e.source, e.id)
-      if (e.kind === 'none') memory.delete(key)
-      else memory.set(key, { rev: e.rev, kind: e.kind, at: typeof own(e, 'at') === 'number' ? e.at : 0 })
+      memory.delete(key)
+      if (e.kind !== 'none') memory.set(key, { rev: e.rev, kind: e.kind, at: typeof own(e, 'at') === 'number' ? e.at : 0 })
+    }
+    // Calls without `full` only add: keep the newest entries, as many as Inbox may place.
+    for (const k of memory.keys()) {
+      if (memory.size <= MAX_PLACEMENTS) break
+      memory.delete(k)
     }
     return { ok: true }
   }

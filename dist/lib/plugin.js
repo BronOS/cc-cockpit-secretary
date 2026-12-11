@@ -68,6 +68,7 @@ function start(ctx, opts = {}) {
     sources: () => sources,
     effective: () => engine.effective(),
     baselineOf: (pid) => engine.baselineOf(pid),
+    readPolicy: () => readPolicy(ctx.appStorage),
     notify: (text) => (typeof ctx.notify === 'function' ? ctx.notify(text, { title: 'Secretary' }) : undefined),
     clock,
     log,
@@ -83,6 +84,7 @@ function start(ctx, opts = {}) {
     history,
     onShow: (key) => provider && provider.show(key),
     onClear: (list) => provider && provider.clear(list),
+    onReadFlip: (it) => store.noteRead(it.source, it.id, it.rev),
     instructions: async () => effective,
     modelKey,
     firstRun: () => cfg.firstRun,
@@ -104,7 +106,7 @@ function start(ctx, opts = {}) {
     return `on · ${s.today.did} acted today`
   }
 
-  corrections = createCorrections({ store, engine, actor, clock, log })
+  corrections = createCorrections({ store, engine, actor, ledger, clock, log })
   provider = createProvider({ engine, ledger, actor, corrections, emit: (event, data) => ctx.services.emit(PLACEMENT, event, data), status: () => ({ text: statusText() }), log })
 
   /** The policy and the undo records again (another window's change); re-place what moved. */

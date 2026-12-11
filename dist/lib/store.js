@@ -82,9 +82,12 @@ function recordOf(raw, source, id) {
     read: own(raw, 'read') === true,
     jira: Array.isArray(own(raw, 'jira')) ? own(raw, 'jira').filter((k) => typeof k === 'string').slice(0, KEEP.jira) : [],
     ax: Array.isArray(own(raw, 'ax')) ? own(raw, 'ax').filter((k) => typeof k === 'string').slice(0, 20) : [],
+    readAt: readAtOf(own(raw, 'readAt')),
     seen: num(own(raw, 'seen')),
   }
 }
+
+const readAtOf = (r) => (isObj(r) && typeof own(r, 'rev') === 'string' && typeof own(r, 'at') === 'number' ? { rev: r.rev, at: r.at } : null)
 
 /** `app`: ctx.appStorage; `project`: ctx.storage (or null); `opts`: `clock`, `log`. */
 function createStore(app, project, opts = {}) {
@@ -140,11 +143,20 @@ function createStore(app, project, opts = {}) {
       read: extra.read === undefined ? rec.read : extra.read === true,
       jira: Array.isArray(extra.jira) ? extra.jira.slice(0, KEEP.jira) : rec.jira,
       ax: rec.ax,
+      // The read flip is history for the next verdict of another rev; that verdict's write ends it.
+      ...(rec.readAt && rec.readAt.rev === clean.rev ? { readAt: rec.readAt } : {}),
       seen: now,
     }
     await app.set(key, out)
     counted()
     return { record: recordOf(out, source, id), first }
+  }
+
+  /** The item went from unread to read at `rev` after a verdict judged it unread (history's "handled"). */
+  async function noteRead(source, id, rev) {
+    const rec = await getItem(source, id)
+    if (!rec || rec.read !== false || rec.readAt || !rec.verdicts.some((v) => v.rev === rev)) return
+    await app.set(itemKey(source, id), { ...rec, failed: rec.failed || undefined, readAt: { rev, at: clock.now() } })
   }
 
   /** Note an action taken on the item (`entry`: the ledger's hash and the deciding basis), at most 20 kept. */
@@ -377,7 +389,7 @@ function createStore(app, project, opts = {}) {
     return pruning
   }
 
-  return { getItem, verdictFor, putVerdict, addAx, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
+  return { getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

@@ -4,7 +4,7 @@
 // text, and these lines sit outside the item's fence.
 //   1. The person's correction of an earlier version.
 //   2. Inbox's Done or snooze at an earlier rev (`memory`).
-//   3. A flip to read since the last verdict: with Secretary's own `ax:` markRead record it was Secretary; any other
+//   3. A flip to read since the last verdict: with Secretary's own markRead undo record it was Secretary; any other
 //      is the person's own "handled" (the person's mark read is their "processed" signal).
 //   4. The item's latest earlier verdict (another rev).
 //   5. Other items naming the same Jira key.
@@ -24,13 +24,11 @@ function createHistory(deps) {
     if (corrected) out.push(`you corrected an earlier version: group ${corrected.group}`)
     const m = deps.memory ? deps.memory(it.source, it.id) : null
     if (m && m.rev !== it.rev && (m.kind === 'done' || m.kind === 'snooze')) out.push(`you marked an earlier version ${m.kind === 'done' ? 'done' : 'snoozed'} in Inbox`)
-    const last = verdicts.find((v) => v.by === 'model')
-    if (rec && last && rec.read === false && it.read === true) {
-      let ours = false
-      try {
-        ours = await deps.ledger.taken(it.source, it.id, last.rev, 'markRead')
-      } catch {}
-      out.push(ours ? 'Secretary marked an earlier version read' : 'you marked it read since the last verdict (handled)')
+    // Whose flip: Secretary's when its own mark read ran for that rev (a live undo record, not just a taken ledger
+    // key: a taken key can be an action that then failed), else the person's own.
+    if (rec && rec.readAt) {
+      const ours = !!deps.ledger.live(it.source, it.id, rec.readAt.rev, 'markRead')
+      out.push(ours ? 'Secretary marked it read after the last verdict' : 'you marked it read after the last verdict (handled)')
     }
     const earlier = verdicts.find((v) => v.by === 'model' && v.rev !== it.rev)
     if (earlier) out.push(`earlier version of this item: group ${earlier.group}, actions [${earlier.actions.join(', ')}]`)

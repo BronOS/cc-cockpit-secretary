@@ -9,7 +9,7 @@ const { realClock, why } = require('./util')
 
 const PERSON_WHY = 'corrected by you'
 
-/** `deps`: `store`, `engine`, `actor`, `cases` (`{ add(c) }`), `clock`, `log`. */
+/** `deps`: `store`, `engine`, `actor`, `ledger`, `cases` (`{ add(c) }`), `clock`, `log`. */
 function createCorrections(deps) {
   const clock = deps.clock || realClock
   const log = deps.log || { warn() {} }
@@ -45,6 +45,10 @@ function createCorrections(deps) {
       if (!r.ok && r.message && !/Nothing to undo/.test(r.message)) log.warn('wrong: an undo did not complete')
     }
     const v = await person(entry, group)
+    // "Should be filed" files it now: the person's own filing, with its undo record (no gate: the person asked).
+    if (group === e.special && !deps.ledger.live(entry.it.source, entry.it.id, entry.it.rev, 'file')) {
+      await deps.ledger.record({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, action: 'file', group: e.special, why: PERSON_WHY, title: entry.it.item.title, basis: 'person' })
+    }
     try {
       await cases.add({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, expected: { group, not: rejects }, note: data.note, improve: data.improve, verdict: entry.verdict })
     } catch (err) {
