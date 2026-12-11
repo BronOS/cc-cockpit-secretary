@@ -26,7 +26,7 @@ test('instructions set: validated, versioned; refused from a Secretary run tab',
   storage.map.set('runs', [{ source: 'mail', itemId: 'a', tabId: 'tab-run', sessionId: 's' }])
   const w = makeWindow({ storage })
   await w.sec.ready
-  const bad = await w.run(['instructions', 'set', '-'], { stdin: '# Groups\n- Not An Id: x' })
+  const bad = await w.run(['instructions', 'set', '-'], { stdin: '# Groups\n- 9 lives: x' })
   assert.equal(bad.code, 1)
   assert.match(bad.stderr, /refused, nothing saved/)
   const text = '# Groups\n- now: urgent\n- rest: the rest'

@@ -69,6 +69,16 @@ function createEngine(deps) {
   const shown = new Map()
   /** key -> { rev, basis } given up on */
   const failed = new Map()
+  /** key -> what the last judge of this window had: `{ rev, now, tz, history, lookups }` (for a saved correction). */
+  const inputs = new Map()
+  /** This project, for the news gate's "first verdict of the rev" (each project acts by its own instructions). */
+  const projectTag = h(deps.projectDir || '').slice(0, 8)
+  /**
+   * key -> a re-judge asked for by the watch (a Jira issue the item names became done or changed assignee): `{ rev,
+   * newerThan, tag }`. Only a verdict newer than the one shown answers it; the claim carries the change's tag, so one
+   * window judges it, and every window takes that verdict from the cache.
+   */
+  const rejudges = new Map()
   /** key -> queue entry */
   const queue = new Map()
   /** source -> { nulls, notBefore, nextContentAt } */
@@ -214,6 +224,8 @@ function createEngine(deps) {
 
   function needsWork(key, it) {
     if (!it.eligible || !basisCore) return false
+    const rj = rejudges.get(key)
+    if (rj && rj.rev === it.rev) return true
     if (fits(results.get(key), it)) return false
     const f = failed.get(key)
     if (f && f.rev === it.rev && (f.basis === basisOf('content') || f.basis === basisOf('preview'))) return false
@@ -247,6 +259,8 @@ function createEngine(deps) {
       results.delete(key)
       failed.delete(key)
       firstSeen.delete(key)
+      inputs.delete(key)
+      rejudges.delete(key)
       gone.push(key)
     }
     clear(gone)
@@ -431,7 +445,9 @@ function createEngine(deps) {
     const it = items.get(key)
     q.rec = rec
     // The person's verdict for the rev first, whatever basis it was written under.
-    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev) || rec.verdicts.find((x) => fits(x, it)) : null
+    const rj = rejudges.get(key)
+    const newer = (x) => !rj || rj.rev !== it.rev || (typeof x.at === 'number' && x.at > rj.newerThan)
+    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev) || rec.verdicts.find((x) => fits(x, it) && newer(x)) : null
     if (v) {
       counters.cacheHits++
       await deps.store.touch(q.source, q.id, rec)
@@ -466,6 +482,8 @@ function createEngine(deps) {
     results.set(key, v)
     const q = queue.get(key)
     if (q && q.rev === v.rev) queue.delete(key)
+    const rj = rejudges.get(key)
+    if (rj && (rj.rev !== v.rev || v.by === 'person' || v.at > rj.newerThan)) rejudges.delete(key)
     show(key, 'judged', v)
     if (v.by === 'person') return
     const lk = `${key}\u0000${v.rev}\u0000${v.basis}`
@@ -545,6 +563,46 @@ function createEngine(deps) {
     return null
   }
 
+  /** One model call and its check; null when it failed (the queue entry is already rescheduled). */
+  async function ask(q, userText, sent) {
+    counters.requests++
+    const res = await deps.model.judge({ system: systemOf(eff.text), user: userText, schema: schemaOf(sent) })
+    if (!res.ok) {
+      if (res.kind === 'timeout') {
+        counters.timeouts++
+        noteError('timeout')
+        holdUntil = clock.now() + HOLD_MS[Math.min(holdStreak, HOLD_MS.length - 1)]
+        holdStreak++
+        q.timeouts++
+        if (q.timeouts >= 2 && live(q)) {
+          q.timeouts = 0
+          retry(q, 'timeout')
+        } else q.notBefore = clock.now() + RETRY_MS[0]
+        return null
+      }
+      // A refused key, a payment wall or a wrong path is the setup's fault, not the item's: every item stays
+      // pending (checked again in a minute) instead of being marked failed, which no key fix would undo.
+      if (res.kind === 'down' || res.kind === 'refused' || (res.kind === 'http' && SETUP_CODES.has(res.code))) {
+        noteError(res.kind, res.code)
+        modelFailed(res.kind, res.code)
+        return null
+      }
+      noteError(res.kind, res.code)
+      counters.invalid++
+      if (live(q)) retry(q, res.kind)
+      return null
+    }
+    holdStreak = 0
+    const checked = checkAnswer(res.json, sent)
+    if (!checked.ok) {
+      counters.invalid++
+      noteError(`answer:${checked.why}`)
+      if (live(q)) retry(q, checked.why)
+      return null
+    }
+    return { answer: checked.answer, ms: res.ms }
+  }
+
   async function work(q) {
     const key = keyOf(q.source, q.id)
     if (!live(q)) return void drop(q)
@@ -552,7 +610,9 @@ function createEngine(deps) {
       if (await fromCache(q)) return
       return // looked now: picked again once the model may be asked
     }
-    if (!(await deps.store.claim(q.source, q.id, q.rev, basisCore))) {
+    const rjc = rejudges.get(key)
+    const claimBasis = rjc && rjc.rev === q.rev ? `${basisCore}#${rjc.tag}` : basisCore
+    if (!(await deps.store.claim(q.source, q.id, q.rev, claimBasis))) {
       counters.claimsLost++
       q.looked = false
       q.notBefore = clock.now() + LOSER_WAIT_MS
@@ -592,66 +652,62 @@ function createEngine(deps) {
       const basis = basisOf(kind)
       const offer = offerOf(it.item, eff)
       const groups = eff.groups.map((g) => g.id)
-      const sent = { groups, special: eff.special, keys: [], actions: offer.map((a) => a.id), round: 1 }
       const tags = freshTags(deps.rand)
-      const user = userOf({
-        now: clock.now(),
-        tz: zone(),
-        tags,
-        source: { label: it.label, kind: it.kind },
-        item: it.item,
-        parts,
-        pictures,
-        dropped,
-        offer,
-        history: deps.history ? await safeHistory(it, q.rec) : [],
-        lookups: [],
-        budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
-      })
-      counters.requests++
-      const res = await deps.model.judge({ system: systemOf(eff.text), user: user.text, schema: schemaOf(sent) })
-      if (!res.ok) {
-        if (res.kind === 'timeout') {
-          counters.timeouts++
-          noteError('timeout')
-          holdUntil = clock.now() + HOLD_MS[Math.min(holdStreak, HOLD_MS.length - 1)]
-          holdStreak++
-          q.timeouts++
-          if (q.timeouts >= 2 && live(q)) {
-            q.timeouts = 0
-            retry(q, 'timeout')
-          } else q.notBefore = clock.now() + RETRY_MS[0]
-          return
-        }
-        // A refused key, a payment wall or a wrong path is the setup's fault, not the item's: every item stays
-        // pending (checked again in a minute) instead of being marked failed, which no key fix would undo.
-        if (res.kind === 'down' || res.kind === 'refused' || (res.kind === 'http' && SETUP_CODES.has(res.code))) {
-          noteError(res.kind, res.code)
-          modelFailed(res.kind, res.code)
-          return
-        }
-        noteError(res.kind, res.code)
-        counters.invalid++
-        if (live(q)) retry(q, res.kind)
-        return
-      }
-      holdStreak = 0
-      const checked = checkAnswer(res.json, sent)
-      if (!checked.ok) {
-        counters.invalid++
-        noteError(`answer:${checked.why}`)
-        if (live(q)) retry(q, checked.why)
-        return
+      // A re-judge's verdict must be newer than the one it replaces, even within one clock tick.
+      const rjw = rejudges.get(key)
+      const judgedAt = Math.max(clock.now(), rjw && rjw.rev === q.rev ? rjw.newerThan + 1 : 0)
+      const history = deps.history ? await safeHistory(it, q.rec) : []
+      if (!live(q)) return
+      // Lookups: the keys the item names, pre-fetched (a first-run item gets the structured fields only); the rest
+      // are offered to the model for one extra round.
+      const lk = deps.lookups || null
+      const plan = lk ? lk.plan(it, parts) : null
+      const backlog = baselines.has(it.source) && typeof baselines.get(it.source) === 'number' && it.time <= baselines.get(it.source)
+      let lookups = plan ? await lk.prefetch(it, plan, { structuredOnly: backlog }) : []
+      if (!live(q)) return
+      const render = (lks) =>
+        userOf({
+          now: judgedAt,
+          tz: zone(),
+          tags,
+          source: { label: it.label, kind: it.kind },
+          item: it.item,
+          parts,
+          pictures,
+          dropped,
+          offer,
+          history,
+          lookups: lks,
+          budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
+        })
+      let user = render(lookups)
+      const offered = plan ? lk.offerIds(plan, { text: [it.item.preview || '', ...(parts || []).map((p) => p.text)].join('\n'), now: judgedAt, cutMiddle: user.cut.middle }) : []
+      const sent = { groups, special: eff.special, keys: offered, actions: offer.map((a) => a.id), round: 1 }
+      let checked = await ask(q, user.text, sent)
+      if (!checked) return
+      let ms = checked.ms
+      if (checked.answer.lookup.length && lk) {
+        // At most one extra round; its answer stands (round 2 has no lookup field).
+        const more = await lk.asked(checked.answer.lookup, offered, it, { earlier: parts ? parts.slice(1, 1 + user.cut.middle) : [] })
+        if (!live(q)) return
+        lookups = [...lookups, ...more]
+        user = render(lookups)
+        const sent2 = { ...sent, keys: [], round: 2 }
+        checked = await ask(q, user.text, sent2)
+        if (!checked) return
+        ms += checked.ms
       }
       if (!live(q)) {
         // The rev moved on while the model answered: the answer is for an item that is no longer there.
         counters.dropped++
         return
       }
+      // What this judge had, for a saved correction of this row (cases.js): bounded to the rows in the feeds.
+      inputs.set(key, { rev: q.rev, now: judgedAt, tz: zone(), history, lookups })
       const a = checked.answer
-      const v = { rev: q.rev, basis, at: clock.now(), group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms: res.ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
+      const v = { rev: q.rev, basis, at: judgedAt, group: a.group, keep: a.keep, score: a.score, summary: a.summary, why: a.why, due: a.due, actions: a.actions, by: 'model', ms, ...(kind === 'preview' && it.hasContent ? { fallback: true } : {}) }
       counters.verdicts++
-      msList.push(res.ms)
+      msList.push(ms)
       if (msList.length > MS_KEEP) msList.shift()
       const still = () => {
         const now = items.get(key)
@@ -659,7 +715,7 @@ function createEngine(deps) {
       }
       let put = null
       try {
-        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true })
+        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true, project: projectTag })
       } catch (e) {
         noteError('cache')
         log.warn(`store: put: ${why(e)}`)
@@ -672,7 +728,7 @@ function createEngine(deps) {
       let outcome = null
       if (deps.decide) {
         try {
-          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first), firstAt: put && put.record ? put.record.firstAt[q.rev] : undefined, offer, ourBasis: basis })
+          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first), firstAt: put ? put.firstAt : undefined, offer, ourBasis: basis })
         } catch (e) {
           log.warn(`act: ${why(e)}`)
         }
@@ -696,6 +752,31 @@ function createEngine(deps) {
       if (!it) return null
       const s = shown.get(key)
       return { key, it, state: s && s.rev === it.rev ? s.state : null, verdict: s && s.rev === it.rev ? s.verdict : null }
+    },
+    /** What the last judge of this window had for the item's current rev, or null (judged elsewhere or before). */
+    inputsOf(source, id) {
+      const key = keyOf(source, id)
+      const it = items.get(key)
+      const i = inputs.get(key)
+      return it && i && i.rev === it.rev ? i : null
+    },
+    /**
+     * Judge the item's current rev again (the watch: a Jira issue it names changed). Never for a rev the person
+     * corrected, nor while the item is queued anyway; at most once per change `tag`. The new verdict only places: the
+     * rev's first verdict exists, so the news gate refuses any action.
+     */
+    rejudge(source, id, tag) {
+      const key = keyOf(source, id)
+      const it = items.get(key)
+      if (!it || !it.eligible || !basisCore) return false
+      const cur = results.get(key)
+      if (!cur || cur.rev !== it.rev || cur.by === 'person') return false
+      const was = rejudges.get(key)
+      if ((was && was.tag === tag) || queue.has(key)) return false
+      rejudges.set(key, { rev: it.rev, newerThan: cur.at, tag: String(tag).slice(0, 32) })
+      enqueue(it, true)
+      wake()
+      return true
     },
     /** Every item with a row (shown). */
     keys: () => [...shown.keys()].filter((k) => items.has(k)),

@@ -21,11 +21,11 @@ Sections start with `# ` (one hash and a space). Code reads only two lists; the 
 
 ```markdown
 # Groups
-- now: Needs me now. Someone waits on me today, or something is broken.
-- today: I must act today.
-- fyi: Worth reading, nothing to do.
-- rest: Everything else.
-- filed (special): Not mine or already handled: notices, newsletters.
+- Now: Needs me now. Someone waits on me today, or something is broken.
+- Today: I must act today.
+- FYI: Worth reading, nothing to do.
+- Rest: Everything else.
+- Filed (special): Not mine or already handled: notices, newsletters.
 
 # Working hours
 - 9:00-18:00, Monday to Friday.
@@ -34,7 +34,9 @@ Sections start with `# ` (one hash and a space). Code reads only two lists; the 
 - deploy-check: when someone asks me to confirm a deploy
 ```
 
-- `# Groups`: `- <id>: <what belongs there>`, ids lower case (`a-z`, digits, `-`), 1 to 20 groups, unique. At most one
+- `# Groups`: `- <name>: <what belongs there>`. Inbox shows the name as written; its id is the name in lower case with
+  `-` for spaces ("Needs reply" is `needs-reply`): letters `a-z`, digits, spaces and `-`, starting with a letter, at
+  most 32. 1 to 20 groups, ids unique. At most one
   `(special)` group: the filed one; with it there must be at least one other group. An indented line continues the
   line above.
 - `# Autopilot`: `- <playbook name>: <when to start it>`. In this version nothing is started: a row says "would start <name>".
@@ -43,7 +45,7 @@ Sections start with `# ` (one hash and a space). Code reads only two lists; the 
   fyi instead" holds; a bare "Never mark read anything that mentions me" loses to a broader rule such as "Everything
   in filed may be marked read" (the model files the item first, and filing then allows the mark). When you add or
   edit a "never" rule, always end it with ": put it in <group> instead" (or ": never lower than <group>" for a
-  floor, as the default text's rule for asks does), using a group id from `# Groups`.
+  floor), naming a group from `# Groups` by its id (the model reads the Groups list by id).
 - **Make every scope explicit.** Spell out what a word covers, as the default text does with "mentions me (an
   @-mention, or my name in the text)": the model otherwise reads "mentions me" as the formal @-mention only. A rule for
   the person's name in plain text is best effort with a small local model; say so to the person when they rely on it.

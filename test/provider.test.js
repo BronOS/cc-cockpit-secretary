@@ -60,6 +60,32 @@ test('another project places by its own verdict, with a note when the first mark
   assert.deepEqual(w2.placement('mail', 'a').notes, ['marked read by another project'])
 })
 
+test('each project acts by its own first verdict, whichever project judged the rev first', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  goLive(appStorage, clock, ['mail'], '/projects/other')
+  const s1 = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const s2 = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  // The other project's own instructions say nothing may be marked read; the global ones mark the digest read.
+  server.chat = (body) =>
+    chatAnswer(verdict(/nothing may be marked read/.test(body.messages[0].content) ? { group: 'fyi', keep: 'fyi', actions: [] } : { group: 'fyi', keep: 'fyi', actions: ['markRead'] }))
+  const w2 = makeWindow({ clock, appStorage, sources: [s2], server, projectDir: '/projects/other' })
+  await w2.sec.ready
+  assert.equal((await w2.run(['instructions', 'set', '-', '--project'], { stdin: '# Notes\nnothing may be marked read\n' })).code, 0)
+  await w2.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  assert.equal(server.chats.length, 1)
+  assert.equal(s2.acts.length, 0)
+  const w1 = makeWindow({ clock, appStorage, sources: [s1], server })
+  await w1.collect()
+  for (let i = 0; i < 3; i++) await clock.advance(3000)
+  assert.equal(server.chats.length, 2)
+  assert.deepEqual(s1.acts, [{ id: 'a', action: 'markRead' }], 'its own first verdict of the rev acts')
+  assert.equal(w1.placement('mail', 'a').notes, undefined)
+})
+
 test('wrongChoices keep their label after a mark read; gone rows are cleared; memory is capped', T, async () => {
   const x = await win({ group: 'fyi', keep: 'fyi', actions: ['markRead'] }, { live: true })
   assert.deepEqual(x.w.placement('mail', 'a').wrongChoices, [{ id: 'file', label: 'Should be filed' }, { id: 'not:markRead', label: 'Should not mark read' }])
@@ -70,4 +96,18 @@ test('wrongChoices keep their label after a mark read; gone rows are cleared; me
   x.w.set.emit('mail', 'gone', { ids: ['a'] })
   await turns(50)
   assert.deepEqual(x.w.placement$('cleared').at(-1), { keys: [{ source: 'mail', id: 'a' }] })
+})
+
+test('the Wrong? choice for a playbook pick reads "Should not start <playbook>"', T, async () => {
+  const clock = fakeClock()
+  const src = fakeSource('mail', [item('a', 'r1', clock.now() - MIN)])
+  const server = fakeServer()
+  server.chat = () => chatAnswer(verdict({ group: 'now', keep: 'now', actions: ['autopilot:night-incident'] }))
+  const instructions = '# Groups\n- Now: x\n- Rest: y\n\n# Autopilot\n- night-incident: an alert at night\n'
+  const w = makeWindow({ clock, sources: [src], server, instructions })
+  await w.collect()
+  await clock.advance(3000)
+  const p = w.placement('mail', 'a')
+  assert.deepEqual(p.notes, ['would start night-incident'])
+  assert.deepEqual(p.wrongChoices, [{ id: 'not:autopilot:night-incident', label: 'Should not start night-incident' }])
 })

@@ -21,20 +21,23 @@ const MAX_BYTES = 16 * 1024
 const MAX_GROUPS = 20
 const MAX_PLAYBOOKS = 20
 const GROUP_ID = /^[a-z][a-z0-9-]{0,31}$/
+/** A list line: `- <name>[ (special)]: <text>`; a group's name may have spaces (`- Needs reply: …`). */
+const ITEM_LINE = /^[-*] +([^:()]+?)( +\(special\))? *: *(.*)$/
+/** A group's id: its name in lower case, spaces as `-` ("Needs reply" → `needs-reply`). */
+const slugOf = (name) => name.trim().toLowerCase().replace(/\s+/g, '-')
 const PLAYBOOK = /^[a-z][a-z0-9-]{0,39}$/
 const THIS_PROJECT = '# This project'
 
 const DEFAULT_TEXT = `# Groups
-- now: Needs me now. Someone waits on me today, something is broken, or a person asks me something directly.
-- today: I must act today, not this minute.
-- fyi: Worth reading, nothing to do, and anything that would be noise but mentions me (an @-mention, or my name in the text).
-- rest: Everything else.
-- filed (special): Not mine or already handled: automatic notices about work that is not mine, newsletters, promotions.
+- Now: Needs me now. Someone waits on me today, something is broken, or a person asks me something directly.
+- Today: I must act today, not this minute.
+- FYI: Worth reading, nothing to do, and anything that would be noise but mentions me (an @-mention, or my name in the text).
+- Rest: Everything else.
+- Filed (special): Not mine or already handled: automatic notices about work that is not mine, newsletters, promotions.
 
 # What may be marked read
 - Everything in filed.
 - Never file or mark read anything that mentions me (an @-mention, or my name in the text): put it in fyi instead.
-- Never file or mark read anything that asks me something: never lower than today.
 
 # Working hours
 - 9:00-18:00, Monday to Friday. Outside them only incidents are "now".
@@ -71,12 +74,12 @@ function listOf(section) {
       items[items.length - 1].text += ` ${text.trim()}`
       continue
     }
-    const m = /^[-*] +([^\s:()]+)( +\(special\))? *: *(.*)$/.exec(text)
+    const m = ITEM_LINE.exec(text)
     if (!m) {
       errors.push(`line ${n} in "# ${section.title}" is not "- name: text"`)
       continue
     }
-    items.push({ word: m[1], special: !!m[2], text: m[3].trim(), n })
+    items.push({ word: m[1].trim(), special: !!m[2], text: m[3].trim(), n })
   }
   return { items, errors }
 }
@@ -101,11 +104,12 @@ function parse(text) {
     groups = []
     const seen = new Set()
     for (const it of items) {
-      if (!GROUP_ID.test(it.word)) errors.push(`line ${it.n}: "${it.word.slice(0, 40)}" is not a group id (a-z, 0-9 and -, starting with a letter, at most 32)`)
-      else if (seen.has(it.word)) errors.push(`line ${it.n}: the group "${it.word}" is there twice`)
+      const id = slugOf(it.word)
+      if (!GROUP_ID.test(id)) errors.push(`line ${it.n}: "${it.word.slice(0, 40)}" is not a group name (letters a-z, digits, spaces and -, starting with a letter, at most 32)`)
+      else if (seen.has(id)) errors.push(`line ${it.n}: the group "${it.word}" is there twice`)
       else {
-        seen.add(it.word)
-        groups.push({ id: it.word, special: it.special, text: it.text })
+        seen.add(id)
+        groups.push({ id, name: it.word, special: it.special, text: it.text })
       }
     }
     if (groups.length === 0 && !e.length) errors.push('"# Groups" lists no group')
@@ -135,6 +139,19 @@ function parse(text) {
 }
 
 const renderSection = (s) => [...(s.head !== null ? [s.head] : []), ...s.lines.map((l) => l.text)].join('\n')
+/**
+ * The Groups list as the model reads it: each group line under its id (`- FYI: …` → `- fyi: …`), the id the answer's
+ * `group` must be (the schema's enum). The prompt was trialed with ids there, and the frame says "one group id from
+ * the instructions' Groups list"; the person's own names are what Inbox shows.
+ */
+const renderGroups = (s) =>
+  [
+    ...(s.head !== null ? [s.head] : []),
+    ...s.lines.map((l) => {
+      const m = ITEM_LINE.exec(l.text)
+      return m && GROUP_ID.test(slugOf(m[1])) ? `- ${slugOf(m[1])}${m[2] ? ' (special)' : ''}: ${m[3]}` : l.text
+    }),
+  ].join('\n')
 const renderAutopilot = (list) => ['# Autopilot', ...list.map((a) => `- ${a.name}: ${a.text}`)].join('\n')
 
 /**
@@ -156,13 +173,14 @@ function merge(global, project) {
   const parts = []
   let wroteAutopilot = false
   for (const s of sectionsOf(global)) {
-    if (s.key === 'groups' && p.groups) parts.push(renderSection(sectionsOf(project).find((x) => x.key === 'groups')))
+    if (s.key === 'groups' && p.groups) parts.push(renderGroups(sectionsOf(project).find((x) => x.key === 'groups')))
+    else if (s.key === 'groups') parts.push(renderGroups(s))
     else if (s.key === 'autopilot') {
       parts.push(renderAutopilot(autopilot))
       wroteAutopilot = true
     } else parts.push(renderSection(s))
   }
-  if (p.groups && !g.groups) parts.push(renderSection(sectionsOf(project).find((x) => x.key === 'groups')))
+  if (p.groups && !g.groups) parts.push(renderGroups(sectionsOf(project).find((x) => x.key === 'groups')))
   if (!wroteAutopilot && autopilot.length) parts.push(renderAutopilot(autopilot))
   if (project) {
     const rest = sectionsOf(project).filter((s) => s.key !== 'groups' && s.key !== 'autopilot')
@@ -194,4 +212,4 @@ function validate(text, level, other) {
 /** A group's display name: its id with the first letter upper case and dashes as spaces ("needs-reply" → "Needs reply"). */
 const groupName = (id) => (id.charAt(0).toUpperCase() + id.slice(1)).replace(/-/g, ' ')
 
-module.exports = { DEFAULT_TEXT, MAX_BYTES, MAX_GROUPS, GROUP_ID, PLAYBOOK, parse, merge, validate, sectionsOf, groupName }
+module.exports = { DEFAULT_TEXT, MAX_BYTES, MAX_GROUPS, GROUP_ID, PLAYBOOK, slugOf, parse, merge, validate, sectionsOf, groupName }

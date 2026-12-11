@@ -16,7 +16,7 @@ test('the default text reads: five groups, filed special, no playbooks', T, () =
 })
 
 test('errors name the line', T, () => {
-  const r = parse('# Groups\n- now: a\nnot a list line\n- Bad Id: b\n- now: dup\n- x (special): c\n- y (special): d')
+  const r = parse('# Groups\n- now: a\nnot a list line\n- 9 lives: b\n- now: dup\n- x (special): c\n- y (special): d')
   assert.equal(r.ok, false)
   const all = r.errors.join('\n')
   assert.match(all, /line 3/)
@@ -48,4 +48,23 @@ test('validate checks a level merged with the other', T, () => {
   assert.equal(validate('# Notes\nno groups anywhere', 'global', '').ok, false)
   assert.equal(groupName('needs-reply'), 'Needs reply')
   assert.equal(MAX_BYTES, 16384)
+})
+
+test('a group is named as written before the colon; its id is the name in lower case with - for spaces', T, () => {
+  const r = parse('# Groups\n- Needs reply: a\n- FYI: b\n- Filed (special): c')
+  assert.equal(r.ok, true, r.errors.join())
+  assert.deepEqual(r.groups.map((g) => [g.id, g.name, g.special]), [['needs-reply', 'Needs reply', false], ['fyi', 'FYI', false], ['filed', 'Filed', true]])
+  assert.match(parse('# Groups\n- FYI: a\n- fyi: b').errors.join(), /line 3: the group "fyi" is there twice/)
+  assert.match(parse('# Groups\n- Срочно: a\n- rest: b').errors.join(), /line 2: "Срочно" is not a group name/)
+  // The default text names them as the person reads them.
+  assert.deepEqual(parse(DEFAULT_TEXT).groups.map((g) => g.name), ['Now', 'Today', 'FYI', 'Rest', 'Filed'])
+})
+
+test('the model reads each group line under its id; other sections as written', T, () => {
+  const m = merge('# Groups\n- Needs reply: a\n  more\n- Filed (special): c\n\n# Notes\n- Mr Smith: my manager', null)
+  assert.equal(m.ok, true, m.errors.join())
+  assert.match(m.text, /^# Groups\n- needs-reply: a\n {2}more\n- filed \(special\): c\n/)
+  assert.match(m.text, /- Mr Smith: my manager/)
+  const p = merge(DEFAULT_TEXT, '# Groups\n- Mine: x\n- Later: y')
+  assert.match(p.text, /# Groups\n- mine: x\n- later: y/)
 })

@@ -34,6 +34,7 @@ test('Wrong? "filed" files it now, with no would-note, even in Trial; Undo takes
   assert.equal(p.notes, undefined)
   assert.deepEqual(p.rowActions.map((a) => a.id), ['wrong', 'undo'])
   assert.equal(x.w.lastSync().data.groups.find((g) => g.id === 'filed').today, 1)
+  assert.deepEqual(x.w.lastSync().data.groups.map((g) => g.name), ['Now', 'Today', 'FYI', 'Rest', 'Filed'], 'names as the text writes them')
   assert.deepEqual(await x.svc.rowAction(ref, 'undo'), { ok: true })
   p = x.w.placement('mail', 'a')
   assert.equal(p.group, 'fyi')
@@ -63,4 +64,57 @@ test('the person\'s verdict survives an instructions edit for its rev; a new rev
   await newRev(x, 'r2')
   assert.equal(x.w.placement('mail', 'a').group, 'fyi')
   assert.match(x.server.chats[1].messages[1].content, /you corrected an earlier version: group now/)
+})
+
+test('Wrong? saves a case: the judge\'s inputs, the expectation, read afresh in the background', T, async () => {
+  const { createCorrections } = require('../dist/lib/corrections')
+  const x = await win({ group: 'filed', keep: 'fyi', actions: ['markRead'] })
+  const seeds = []
+  const corr = createCorrections({ store: x.w.sec.store, engine: x.w.sec.engine, actor: x.w.sec.actor, ledger: x.w.sec.ledger, cases: { add: async (s) => seeds.push(s) }, clock: x.clock })
+  const entry = x.w.sec.engine.entry('mail', 'a')
+  const judgedAt = entry.verdict.at
+  await x.clock.advance(10 * MIN)
+  await corr.wrong(entry, { group: 'today', actions: ['not:markRead'], note: 'my manager', improve: true })
+  await turns(20)
+  assert.equal(seeds.length, 1)
+  const s = seeds[0]
+  assert.equal(s.now, judgedAt, 'the moment the model judged, not the press')
+  assert.deepEqual(s.expected, { group: 'today', file: false, not: ['markRead', 'file'] })
+  assert.deepEqual(s.got, { group: 'filed', actions: ['markRead'] })
+  assert.deepEqual(s.kept, { history: true, lookups: true })
+  assert.equal(s.source.pluginId, 'mail')
+  assert.equal(s.source.hasContent, true)
+  assert.equal(s.improve, true)
+  assert.equal(s.partial, undefined)
+})
+
+test('after Wrong? the row says nothing the person ruled out: no "would mark read" after "Should not mark read"', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: ['markRead'] })
+  const ref = { source: 'mail', id: 'a', rev: 'r1' }
+  assert.deepEqual(x.w.placement('mail', 'a').notes, ['would mark read'], 'Trial on')
+  assert.deepEqual(await x.svc.rowAction(ref, 'wrong', { group: 'today', actions: ['not:markRead'] }), { ok: true })
+  const p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'today')
+  assert.equal(p.why, 'corrected by you')
+  assert.equal(p.notes, undefined)
+  assert.equal(x.src.acts.length, 0)
+})
+
+test('the correction\'s history line says what the person ruled out', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: ['markRead'] })
+  await x.svc.rowAction({ source: 'mail', id: 'a', rev: 'r1' }, 'wrong', { group: 'today', actions: ['not:markRead'] })
+  await newRev(x, 'r2')
+  assert.match(x.server.chats[1].messages[1].content, /you corrected an earlier version: group today, not mark read\n/)
+})
+
+test('Wrong? with a group and "Should be filed": filed wins, the row says which group lost, Undo goes there', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: [] })
+  const ref = { source: 'mail', id: 'a', rev: 'r1' }
+  assert.deepEqual(await x.svc.rowAction(ref, 'wrong', { group: 'today', actions: ['file'] }), { ok: true })
+  let p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'filed')
+  assert.equal(p.why, 'corrected by you: filed, as "Should be filed" asked (not Today)')
+  assert.deepEqual(await x.svc.rowAction(ref, 'undo'), { ok: true })
+  p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'today', 'the group picked with it')
 })

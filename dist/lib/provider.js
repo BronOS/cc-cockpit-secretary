@@ -15,6 +15,8 @@
 const { groupName } = require('./instructions')
 const { isObj, keyOf, oneLine, own, why } = require('./util')
 
+const OTHER_PROJECT_NOTE = 'marked read by another project'
+
 const SERVICE = 'inbox-placement'
 const MAX_PLACEMENTS = 5000
 const MAX_MEMORY = 1000
@@ -46,7 +48,7 @@ function createProvider(deps) {
     if (!e || !e.ok) return []
     return e.groups.map((g, i) => ({
       id: g.id,
-      name: groupName(g.id).slice(0, 40),
+      name: (g.name || groupName(g.id)).slice(0, 40),
       ...(g.special ? { special: true, today: deps.ledger.todayCount('file') } : {}),
       ...(i === 0 ? { badge: true } : {}),
     }))
@@ -59,7 +61,9 @@ function createProvider(deps) {
     if (special) out.push(v.group === special ? { id: 'not:file', label: 'Should not be filed' } : { id: 'file', label: 'Should be filed' })
     for (const a of v.actions) {
       const id = `not:${a}`
-      if (CHOICE_ID.test(id)) out.push({ id, label: oneLine(`Should not ${String(labelOf(a)).toLowerCase()}`, 60) })
+      // A playbook pick reads as the row's own "would start <name>" does, never its raw id.
+      const words = a.startsWith('autopilot:') ? `start ${a.slice(10)}` : String(labelOf(a)).toLowerCase()
+      if (CHOICE_ID.test(id)) out.push({ id, label: oneLine(`Should not ${words}`, 60) })
     }
     return out.slice(0, 6)
   }
@@ -82,7 +86,9 @@ function createProvider(deps) {
     if (v.summary) p.summary = v.summary.slice(0, 200)
     if (v.why) p.why = v.why.slice(0, 160)
     if (v.due) p.due = v.due.slice(0, 80)
-    const notes = deps.actor.notesFor(entry, deps.engine.basis())
+    // After Wrong? the row is the person's: what the model's verdict would have done, or was refused, is not said
+    // any more ("would mark read" after "Should not mark read" read as Secretary going against them). A fact stays.
+    const notes = deps.actor.notesFor(entry, deps.engine.basis()).filter((n) => v.by !== 'person' || n === OTHER_PROJECT_NOTE)
     if (notes.length) p.notes = notes
     const undoable = deps.ledger.liveFor(it.source, it.id, it.rev).length > 0
     p.rowActions = [{ id: 'wrong', label: 'Wrong?' }, ...(undoable ? [{ id: 'undo', label: 'Undo' }] : [])]
