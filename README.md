@@ -84,7 +84,7 @@ retried at 1, 5 and 30 minutes, then the row says "model answer unusable" until 
 ## Your instructions
 
 Markdown: a `# Groups` list (`- Name: what belongs there`, shown in Inbox as written, its id the name in lower case
-with `-` for spaces; one may be `(special)`: the filed group), an optional
+with `-` for spaces; one may be `(special)`: the filed group, never the first), an optional
 `# Autopilot` list, and any other sections in your words. One text for all projects, plus an optional text per project.
 Edit them on the page or with `ccc secretary instructions`; the `secretary-instructions` skill tells Claude how.
 
