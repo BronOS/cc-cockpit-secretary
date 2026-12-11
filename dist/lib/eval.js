@@ -74,6 +74,7 @@ function createEval(deps) {
 
   async function run(job) {
     const eff = job.effective || deps.effective()
+    const tag = deps.tag ? deps.tag() : null
     const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, passed: [], wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
     const groups = new Set(eff && eff.ok ? eff.groups.map((g) => g.id) : [])
     const ids = deps.cases.ids()
@@ -124,11 +125,14 @@ function createEval(deps) {
     }
     // The instructions changed while it ran (a Save here or in another window, which starts its own run): this is
     // a result for a text no longer in force, and must not be shown as the new one's.
+    // The model too: a result for another model is not this one's.
     const nowEff = deps.effective()
-    if (!nowEff || nowEff.text !== eff.text) return null
-    // Every counted case failed with an error (the model went away): the last good result stays.
-    if (result.counted === 0 && result.errors.length > 0) {
-      log.warn(`eval: ${result.errors.length} errors, nothing counted; the last result is kept`)
+    if (!nowEff || nowEff.text !== eff.text || (deps.tag && deps.tag() !== tag)) return null
+    if (tag !== null) result.tag = tag
+    // A case that failed with an error (the model went away partway) is a hole in the result: the last good result
+    // stays rather than one that counts fewer cases and reads as a change.
+    if (result.errors.length > 0) {
+      log.warn(`eval: ${result.errors.length} errors; the last result is kept`)
       return result
     }
     const last = job.runs === 3 ? await deps.storage.get(LAST3_KEY).catch(() => undefined) : undefined

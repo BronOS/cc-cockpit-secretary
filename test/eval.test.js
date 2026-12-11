@@ -203,3 +203,37 @@ test('a Save cancels a Re-check that runs', T, async () => {
   assert.equal(r.runs, 1)
   assert.equal((await x.ev.status()).last.runs, 1)
 })
+
+test('a run with an error partway keeps the last good result; a model change during a run writes nothing', T, async () => {
+  const eff = merge(DEFAULT_TEXT, null)
+  const clock = fakeClock()
+  const cases = createCases({ dir: tempDir(), content: contentFor('r1'), clock })
+  await cases.add(seed())
+  await cases.add(seed({ note: 'second' }))
+  const storage = fakeAppStorage()
+  let tag = 'model-a'
+  const model = fakeModel(() => verdict({ group: 'today' }))
+  const ev = createEval({ cases, model, effective: () => eff, tag: () => tag, idle: () => true, storage, clock })
+  ev.start({ runs: 1, reason: 'cli' })
+  assert.equal((await ev.wait()).right, 2)
+  const good = storage.map.get(LAST_KEY)
+  // The model goes away after the first case: one counted, one error. Not written.
+  let n = 0
+  model.judge = async () => (++n === 1 ? { ok: true, json: verdict({ group: 'fyi' }), ms: 5 } : { ok: false, kind: 'down' })
+  ev.start({ runs: 1, reason: 'cli' })
+  const partly = await ev.wait()
+  assert.equal(partly.errors.length, 1)
+  assert.equal(partly.counted, 1)
+  assert.deepEqual(storage.map.get(LAST_KEY), good)
+  // The model is switched while a run waits for an answer: its result is not the new model's.
+  let release
+  model.judge = () => new Promise((r) => (release = () => r({ ok: true, json: verdict({ group: 'fyi' }), ms: 5 })))
+  ev.start({ runs: 1, reason: 'cli' })
+  await new Promise((r) => setImmediate(r))
+  tag = 'model-b'
+  release()
+  await new Promise((r) => setImmediate(r))
+  release()
+  assert.equal(await ev.wait(), null)
+  assert.deepEqual(storage.map.get(LAST_KEY), good)
+})

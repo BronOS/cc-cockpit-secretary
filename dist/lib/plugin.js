@@ -207,6 +207,7 @@ function start(ctx, opts = {}) {
     cases,
     model,
     effective: () => effective,
+    tag: () => evalTag(),
     // Nothing due to be judged and the model is not known to be down. After a Save its state reads "unknown"
     // until the next request (the live queue may be empty: corrected rows are not re-judged), so "ready" would wait
     // for ever. An item waiting out its retry is not due: one answer that never validates held a run for ~36 minutes.
@@ -254,6 +255,9 @@ function start(ctx, opts = {}) {
     for (const c of changed) provider.show(`${c.source}\u0000${c.id}`)
     provider.refreshAll()
   }
+
+  /** What a re-check's result rests on: the model and the instructions in force (a result under others is stale). */
+  const evalTag = () => require('./util').h(`${modelKey()}\u0000${effective.text}\u0000${effective.ok}`).slice(0, 16)
 
   let refreshedOnce = false
   /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
