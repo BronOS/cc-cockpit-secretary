@@ -79,7 +79,7 @@ function createEngine(deps) {
   const firstSeen = new Map()
   const counters = { requests: 0, cacheHits: 0, verdicts: 0, invalid: 0, failed: 0, timeouts: 0, contentNulls: 0, claimsLost: 0, dropped: 0 }
   const msList = []
-  let today = { day: dayOf(clock.now()), placed: 0, would: 0 }
+  let today = { day: dayOf(clock.now()), placed: 0, would: 0, did: 0 }
   let lastError = null
   let modelState = { state: 'unknown', reason: '', checkedAt: 0, nextAt: 0 }
   let holdUntil = 0
@@ -119,9 +119,10 @@ function createEngine(deps) {
   }
   const basisOf = (kind) => (basisCore ? `${basisCore}:${kind}` : null)
 
-  /** Whether `v` is a verdict this window may show for item `it` now. */
+  /** Whether `v` is a verdict this window may show for item `it` now. The person's (Wrong?) holds for its rev. */
   function fits(v, it) {
     if (!v || v.rev !== it.rev) return false
+    if (v.by === 'person') return true
     if (v.basis === basisOf('content')) return it.hasContent
     if (v.basis === basisOf('preview')) return !it.hasContent || v.fallback === true
     return false
@@ -146,6 +147,14 @@ function createEngine(deps) {
     const prev = shown.get(key)
     shown.set(key, { rev: it.rev, state, verdict: v || null })
     if (state !== 'stale') clearStale(key)
+    // The placement decides for itself whether anything changed (notes, the filed record, `today` move it too).
+    if (deps.onShow) {
+      try {
+        deps.onShow(key)
+      } catch (e) {
+        log.warn(`placement: ${why(e)}`)
+      }
+    }
     const a = annotationOf(it.source, it.id, it.rev, v, state, eff ? eff.special : null)
     if (prev && prev.rev === it.rev && prev.state === state && JSON.stringify(prev.verdict) === JSON.stringify(v || null)) return
     emit('annotation', a)
@@ -161,6 +170,13 @@ function createEngine(deps) {
       list.push({ source, id })
     }
     for (let i = 0; i < list.length; i += CLEARED_MAX) emit('cleared', { keys: list.slice(i, i + CLEARED_MAX) })
+    if (deps.onClear && list.length) {
+      try {
+        deps.onClear(list)
+      } catch (e) {
+        log.warn(`placement: ${why(e)}`)
+      }
+    }
   }
 
   function clearStale(key) {
@@ -407,11 +423,14 @@ function createEngine(deps) {
       return true
     }
     const it = items.get(key)
-    const v = rec ? rec.verdicts.find((x) => fits(x, it)) : null
+    q.rec = rec
+    // The person's verdict for the rev first, whatever basis it was written under.
+    const v = rec ? rec.verdicts.find((x) => x.by === 'person' && x.rev === it.rev) || rec.verdicts.find((x) => fits(x, it)) : null
     if (v) {
       counters.cacheHits++
       await deps.store.touch(q.source, q.id, rec)
-      apply(key, v, rec)
+      // A verdict from the cache only places: acting is for the window that judged the rev first.
+      apply(key, v, deps.preview ? safePreview(it, v) : null)
       return true
     }
     if (rec && rec.failed && rec.failed.rev === q.rev && (rec.failed.basis === basisOf('content') || rec.failed.basis === basisOf('preview'))) {
@@ -423,23 +442,37 @@ function createEngine(deps) {
     return false
   }
 
-  /** Show a verdict and log it once. */
-  function apply(key, v) {
+  function safePreview(it, v) {
+    try {
+      return deps.preview(it, v)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Show a verdict and log it once. `outcome`: what became of its actions, `{ did, would, refused: [{ action, note }] }`
+   * (the actor's, or the show-time preview's); null: every pick counts as would-do (no actor wired).
+   */
+  function apply(key, v, outcome) {
     const it = items.get(key)
     if (!it || it.rev !== v.rev) return
     results.set(key, v)
     const q = queue.get(key)
     if (q && q.rev === v.rev) queue.delete(key)
     show(key, 'judged', v)
+    if (v.by === 'person') return
     const lk = `${key}\u0000${v.rev}\u0000${v.basis}`
     if (!logged.has(lk)) {
       logged.add(lk)
       const d = dayOf(clock.now())
-      if (d !== today.day) today = { day: d, placed: 0, would: 0 }
+      if (d !== today.day) today = { day: d, placed: 0, would: 0, did: 0 }
       today.placed++
-      const would = [...(eff && eff.special && v.group === eff.special ? ['file'] : []), ...v.actions]
-      if (would.length) today.would++
-      pendingLog.push({ at: clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would, by: v.by })
+      const picks = [...(eff && eff.special && v.group === eff.special ? ['file'] : []), ...v.actions]
+      const o = outcome || { did: [], would: picks, refused: [] }
+      if (o.would.length) today.would++
+      if (o.did.length) today.did++
+      pendingLog.push({ at: clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would: o.would, did: o.did, refused: o.refused, by: v.by })
       scheduleLog()
     }
   }
@@ -469,6 +502,14 @@ function createEngine(deps) {
     show(key, 'failed', null)
     deps.store.markFailed(q.source, q.id, q.rev, basis).catch((e) => log.warn(`store: failed mark: ${why(e)}`))
     log.info(`judge: an item gave no usable answer after ${RETRY_MS.length + 1} tries (${kind})`)
+  }
+
+  async function safeHistory(it, rec) {
+    try {
+      return await deps.history(it, rec || null)
+    } catch {
+      return []
+    }
   }
 
   async function fetchContent(q) {
@@ -557,7 +598,7 @@ function createEngine(deps) {
         pictures,
         dropped,
         offer,
-        history: [],
+        history: deps.history ? await safeHistory(it, q.rec) : [],
         lookups: [],
         budgetChars: (deps.model.budgetTokens ? deps.model.budgetTokens() : 32000) * CHARS_PER_TOKEN,
       })
@@ -610,8 +651,9 @@ function createEngine(deps) {
         const now = items.get(key)
         return !!now && now.rev === q.rev
       }
+      let put = null
       try {
-        if (still()) await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true })
+        if (still()) put = await deps.store.putVerdict(q.source, q.id, v, still, { read: it.read === true })
       } catch (e) {
         noteError('cache')
         log.warn(`store: put: ${why(e)}`)
@@ -620,7 +662,17 @@ function createEngine(deps) {
         counters.dropped++
         return
       }
-      apply(key, v)
+      // Acting is decided only on a verdict this window wrote (a failed write is no news: no action).
+      let outcome = null
+      if (deps.decide) {
+        try {
+          outcome = await deps.decide({ key, it, verdict: v, first: !!(put && put.first), firstAt: put && put.record ? put.record.firstAt[q.rev] : undefined, offer, ourBasis: basis })
+        } catch (e) {
+          log.warn(`act: ${why(e)}`)
+        }
+        if (!still()) return
+      }
+      apply(key, v, outcome)
       if (it.item.from && it.item.from.address) void deps.store.noteSender(it.item.from.address, a.group)
       for (const k of jiraKeysOf(it.item).slice(0, 3)) void deps.store.noteJira(k, q.source, q.id)
     } finally {
@@ -631,6 +683,31 @@ function createEngine(deps) {
 
   return {
     reconcile,
+    /** The item, what its row shows and the verdict held, or null: for the placement. */
+    entry(source, id) {
+      const key = keyOf(source, id)
+      const it = items.get(key)
+      if (!it) return null
+      const s = shown.get(key)
+      return { key, it, state: s && s.rev === it.rev ? s.state : null, verdict: s && s.rev === it.rev ? s.verdict : null }
+    },
+    /** Every item with a row (shown). */
+    keys: () => [...shown.keys()].filter((k) => items.has(k)),
+    effective: () => eff,
+    basis: () => basisCore,
+    /** When the source's first snapshot reached this project's Secretary (`b:`), or null before it is known. */
+    baselineOf: (pluginId) => (baselines.has(pluginId) ? baselines.get(pluginId) : null),
+    /** Show a person's verdict now (Wrong?, the Undo of a filing): written by the caller, shown at once. */
+    showPerson(source, id, v) {
+      const key = keyOf(source, id)
+      const it = items.get(key)
+      if (!it || it.rev !== v.rev) return false
+      results.set(key, v)
+      const q = queue.get(key)
+      if (q && q.rev === v.rev) queue.delete(key)
+      show(key, 'judged', v)
+      return true
+    },
     /** Every source again (First run reads changed: which items are judged is decided in reconcile). */
     async reconcileAll() {
       const s = sources()
@@ -696,7 +773,7 @@ function createEngine(deps) {
         failed: [...shown.values()].filter((s) => s.state === 'failed').length,
         heldMs: Math.max(0, holdUntil - clock.now()),
         medianMs: sorted.length ? sorted[Math.floor(sorted.length / 2)] : null,
-        today: d === today.day ? { placed: today.placed, would: today.would } : { placed: 0, would: 0 },
+        today: d === today.day ? { placed: today.placed, would: today.would, did: today.did } : { placed: 0, would: 0, did: 0 },
         counters: { ...counters },
         lastError,
       }
