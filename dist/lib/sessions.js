@@ -30,7 +30,7 @@
 const fsp = require('node:fs/promises')
 const os = require('node:os')
 const crypto = require('node:crypto')
-const { createClaims } = require('./autopilot/claims')
+const { createClaims, hashOf } = require('./autopilot/claims')
 const RUNS = require('./autopilot/runs')
 const { createLimits } = require('./autopilot/limits')
 const { buildPrompt, deliveryText, newMarker, newRunId } = require('./autopilot/frame')
@@ -40,8 +40,12 @@ const { contentOf } = require('./content')
 const { dayOf, keyOf, oneLine, own, realClock, why, withTimeout } = require('./util')
 
 const DAILY_SESSIONS = 20
-/** How often a row drawn from a cached verdict may read the item's claim again. */
-const LOOK_MS = 30000
+/** `ps:<hash>` → { rev, at }: an item's last session start, app-wide (one session per rev, whichever window). */
+const STARTED = 'ps:'
+/** A start mark older than this is dropped: a cached verdict starts only within CACHED_FRESH_MS of its rev's first verdict. */
+const STARTED_KEEP_MS = 24 * 3600000
+/** A verdict from the shared cache starts a session only this soon after its rev was first judged (see actor.js). */
+const CACHED_FRESH_MS = 30 * 60000
 const CALL_MS = 10000
 const CONTENT_MS = 20000
 const LIMIT_TEXT = 'Secretary started its 20th Autopilot session today, the daily limit: no more start until tomorrow. Sorting and the other actions go on.'
@@ -72,7 +76,7 @@ function createSessions(deps) {
 
   if (!available) {
     const off = async () => ({ ok: false, note: null })
-    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), seen() {}, noteOf: () => null, dispose: () => Promise.resolve() }
+    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
   }
 
   // Each claim call has the call limit, so a main that stops answering fails the claim (closed: no tab) and never
@@ -98,13 +102,11 @@ function createSessions(deps) {
   /** key → the rev an update was last decided for (one log line per new rev, not one per feed change). */
   const decided = new Map()
   /**
-   * A verdict this window got from the shared cache only places (the window that judged the rev first acts), so its
-   * playbook pick never reaches `start`. `seen` looks at the item's claim instead: key → { rev, note } while another
-   * window runs it (the row's note), and key → { rev, at } of the last look (a row drawn often reads the claim at most
-   * every LOOK_MS).
+   * key → { rev, note, at }: the note of a start tried from a cached verdict (the actor's preview), which no decision
+   * record of this window carries ("running in another window", "sessions off in this project"…).
    */
-  const elsewhere = new Map()
-  const looked = new Map()
+  const rowNotes = new Map()
+  let prunedAt = 0
 
   const settings = () => deps.settings() || {}
   const project = () => settings().project || {}
@@ -132,32 +134,6 @@ function createSessions(deps) {
     } catch (e) {
       warn('row')(e)
     }
-  }
-
-  /** `seen`'s look, in the queue: the item's claim held by another window is logged once per rev and noted. */
-  async function observe(source, item, name) {
-    const k = keyOf(source, item.id)
-    if (disposed || runs.runOf(source, item.id) || runs.isQueued(source, item.id)) return
-    let o
-    try {
-      o = await claims.holder(source, item.id)
-    } catch (e) {
-      warn('claim')(e)
-      return
-    }
-    const had = elsewhere.get(k)
-    if (!o) {
-      if (had) {
-        elsewhere.delete(k)
-        row(source, item.id)
-      }
-      return
-    }
-    if (had && had.rev === item.rev) return
-    elsewhere.set(k, { rev: item.rev, note: 'running in another window' })
-    const who = ` (${oneLine(o.project, 200)}, ${oneLine(o.rule, 80) || 'a playbook'}, since ${utc(o.at)})`
-    await writeLog({ ...entryOf(source, item.id, name, item.title), step: 'claim', skip: `running in another window${who}: not opened here, not queued` })
-    row(source, item.id)
   }
 
   const entryOf = (source, itemId, name, title = '') => ({ at: now(), source, id: itemId, playbook: name, title: oneLine(title, 200) })
@@ -237,6 +213,23 @@ function createSessions(deps) {
   }
 
   /** The claims' 60 s pass (claims.js tick): refresh, the sweep, and the log of what changed. */
+  /** Hourly: start marks past STARTED_KEEP_MS (app-wide, any window may), and this window's old row notes. */
+  async function pruneStarted() {
+    for (const [k, e] of rowNotes) if (now() - e.at >= STARTED_KEEP_MS) rowNotes.delete(k)
+    let keys
+    try {
+      keys = await claimStore.keys()
+    } catch (e) {
+      return warn('started')(e)
+    }
+    for (const k of keys) {
+      if (!k.startsWith(STARTED)) continue
+      const m = await claimStore.get(k).catch(() => undefined)
+      if (m === undefined) continue
+      if (!m || typeof m.at !== 'number' || now() - m.at >= STARTED_KEEP_MS) await claimStore.delete(k).catch(warn('started'))
+    }
+  }
+
   async function claimsPass() {
     const out = await claims.tick()
     for (const l of out.lost) await writeLog({ ...entryOf(l.source, l.itemId, l.rule), step: 'claim', note: `the item's claim went to another window${l.owner ? ` (${oneLine(l.owner.project, 200)})` : ''}: nothing more is delivered from here` })
@@ -274,7 +267,25 @@ function createSessions(deps) {
    * Open the playbook's session for the item, queue it, or say why not: `{ ok, note }` (`note`: the row's few
    * words, or null). Runs inside the queue. `item`: the feed item (a checked FeedItem); `name`: the playbook.
    */
-  async function attempt(source, item, name) {
+  /**
+   * A start from a verdict this window got from the shared cache (the actor tried it once per rev): another window
+   * judged the rev first, so one session for the rev may already have run. `ps:` says so app-wide: a held claim is
+   * the session still running elsewhere (logged once, the row's note), an ended one is not started again.
+   */
+  async function startedElsewhere(source, item, refuse) {
+    let mark
+    try {
+      mark = await claimStore.get(STARTED + hashOf(source, item.id))
+    } catch (e) {
+      return refuse('claim', `the item's start mark could not be read (${why(e)}): not opened`, 'not run')
+    }
+    if (!mark || mark.rev !== item.rev) return null
+    const o = await claims.holder(source, item.id).catch(() => null)
+    if (!o) return { ok: false, note: null }
+    return refuse('claim', `running in another window (${oneLine(o.project, 200)}, ${oneLine(o.rule, 80) || 'a playbook'}, since ${utc(o.at)}): not opened here, not queued`, 'running in another window')
+  }
+
+  async function attempt(source, item, name, { cached = false } = {}) {
     if (disposed) return { ok: false, note: 'not run' }
     const t = now()
     const base = entryOf(source, item.id, name, item.title)
@@ -285,6 +296,10 @@ function createSessions(deps) {
     }
     // One tab per item: its run gets the item's updates (onFeed), never a second tab.
     if (runs.runOf(source, item.id)) return { ok: false, note: null }
+    if (cached) {
+      const done = await startedElsewhere(source, item, refuse)
+      if (done) return done
+    }
     const p = await deps.readPolicy()
     const off = offReason(p, source)
     if (off) {
@@ -392,6 +407,8 @@ function createSessions(deps) {
     }
     runs.endOpening(source, item.id)
     await limits.recordOpen(name, t).catch(warn('limits'))
+    // The rev's start, app-wide: a window that gets this verdict from the cache later does not start it again.
+    await claimStore.set(STARTED + hashOf(source, item.id), { rev: item.rev, at: t }).catch(warn('started'))
     await writeLog({ ...base, step: 'start', note: `started in tab ${tabId} (run ${runId}, ${mode})`, runId, tabId })
     // Every start is told (no working-hours notice: this one is enough). Not awaited: notify resolves when shown.
     if (n === DAILY_SESSIONS) Promise.resolve(deps.notify(LIMIT_TEXT)).catch(warn('notify'))
@@ -609,12 +626,18 @@ function createSessions(deps) {
     claims,
     limits,
     /** A playbook pick past the actor's gates 1-6: `{ ok, note }`. */
-    async start({ source, item, name }) {
+    async start({ source, item, name, cached = false }) {
       await ready
-      return enqueue(() => attempt(source, item, name)).catch((e) => {
+      const r = await enqueue(() => attempt(source, item, name, { cached })).catch((e) => {
         warn('start')(e)
         return { ok: false, note: 'not run' }
       })
+      // A cached verdict's row has no decision record here: its note lives in rowNotes, drawn by the next redraw.
+      if (cached && r.note && !disposed) {
+        rowNotes.set(keyOf(source, item.id), { rev: item.rev, note: r.note, at: now() })
+        row(source, item.id)
+      }
+      return r
     },
     /** A feed's items changed: updates into open tabs, then the deliveries. */
     onFeed(pluginId) {
@@ -630,24 +653,12 @@ function createSessions(deps) {
         .catch(warn('feed'))
     },
     onSessions,
-    /**
-     * A playbook pick in a verdict this window got from the shared cache (`actor.preview`): never a start here, only a
-     * look at whether another window runs it. At most one look per item and rev every LOOK_MS; not awaited.
-     */
-    seen({ source, item, name }) {
-      if (disposed || !item || typeof item.id !== 'string') return
-      const k = keyOf(source, item.id)
-      const t = now()
-      const last = looked.get(k)
-      if (last && last.rev === item.rev && t - last.at < LOOK_MS) return
-      looked.set(k, { rev: item.rev, at: t })
-      void ready.then(() => enqueue(() => observe(source, item, name))).catch(warn('seen'))
-    },
-    /** The row's note for an item another window runs at this rev, or null. */
+    /** The row's note of a start tried from a cached verdict at this rev, or null. */
     noteOf(source, itemId, rev) {
-      const e = elsewhere.get(keyOf(source, itemId))
+      const e = rowNotes.get(keyOf(source, itemId))
       return e && e.rev === rev ? e.note : null
     },
+    CACHED_FRESH_MS,
     /** The minute pass: the runs (a tab that never showed), the queue, deliveries, the claims' belt and refresh. */
     async tick(scheduled = false) {
       await ready
@@ -660,10 +671,9 @@ function createSessions(deps) {
         await settleClaims()
         if (scheduled) await claimsPass()
         await limits.prune(now()).catch(warn('limits'))
-        // The looks of items no row has drawn for a while (gone from the feed, or a new rev judged here).
-        for (const [k, l] of looked) if (now() - l.at >= LOOK_MS * 20) {
-          looked.delete(k)
-          elsewhere.delete(k)
+        if (scheduled && now() - prunedAt >= 3600000) {
+          prunedAt = now()
+          await pruneStarted()
         }
       }).catch(warn('tick'))
     },
@@ -706,4 +716,4 @@ function createSessions(deps) {
   }
 }
 
-module.exports = { createSessions, DAILY_SESSIONS, LIMIT_TEXT, CONTENT_MS }
+module.exports = { createSessions, DAILY_SESSIONS, LIMIT_TEXT, CONTENT_MS, CACHED_FRESH_MS, STARTED }
