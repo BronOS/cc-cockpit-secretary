@@ -28,7 +28,7 @@ test('the page: state on hello, the key set and cleared but never posted back', 
   assert.ok(!JSON.stringify(page.posted).includes('sk-very-secret'))
 })
 
-test('the page: a model save is checked, Test saves first and judges one made-up item', T, async () => {
+test('the page: a model save is checked; Test tries the fields as shown without saving them', T, async () => {
   const w = makeWindow()
   await w.sec.ready
   const page = w.ctx.openPage('app')
@@ -41,7 +41,8 @@ test('the page: a model save is checked, Test saves first and judges one made-up
   const t = page.posted[1].test
   assert.equal(t.health.state, 'ready')
   assert.equal(t.judge.ok, true)
-  assert.equal(w.appStorage.map.get('model').provider, 'other')
+  assert.equal(w.appStorage.map.get('model').provider, 'claude', 'nothing saved by Test')
+  assert.equal(page.posted[1].state.config.provider, 'claude')
   assert.equal(w.server.chats.length, 1)
   assert.match(w.server.chats[0].messages[1].content, /Lunch on Friday/)
 })
@@ -112,4 +113,55 @@ test('the page: a URL with a user name, password or query is not saved; nothing 
   await until(() => page.posted.length === 4, 'test answer')
   assert.match(page.posted[3].error, /not saved/)
   assert.ok(!JSON.stringify(w.appStorage.map.get('model') || {}).includes('pw'))
+})
+
+test('the page shows the settings as stored now, and a read error gives no defaults and saves nothing', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  // Another window switched to Claude; this window's copy is up to a minute old.
+  w.appStorage.map.set('model', { ...w.appStorage.map.get('model'), provider: 'claude' })
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  assert.equal(page.posted[0].state.config.provider, 'claude')
+  // This window takes Claude at its refresh; then the store cannot be read: it keeps Claude, never the defaults.
+  await w.sec.refresh()
+  w.appStorage.fail = (op, k) => op === 'get' && k === 'model'
+  await w.sec.refresh()
+  page.send({ op: 'state' })
+  await until(() => page.posted.length === 2, 'state')
+  assert.equal(page.posted[1].state.configUnread, true)
+  assert.equal(page.posted[1].state.config.provider, 'claude', 'this window\'s last good copy')
+  page.send({ op: 'saveModel', config: { firstRun: 'unread' } })
+  await until(() => page.posted.length === 3, 'refused')
+  assert.match(page.posted[2].error, /storage down/)
+  w.appStorage.fail = null
+  assert.notEqual(w.appStorage.map.get('model').firstRun, 'unread', 'nothing written')
+})
+
+test('an instructions Save carries the version it edited; one made elsewhere since is not overwritten', T, async () => {
+  const w = makeWindow()
+  await w.sec.ready
+  const page = w.ctx.openPage('app')
+  page.send({ op: 'hello' })
+  await until(() => page.posted.length === 1, 'state')
+  const top = (p) => (p.state.versions.global[0] || { n: 0 }).n
+  const b0 = top(page.posted[0])
+  const text = page.posted[0].state.instructions.global
+  page.send({ op: 'saveIns', level: 'global', base: b0, text: text + '\n# Notes\nfrom the page\n' })
+  await until(() => page.posted.length === 2, 'saved')
+  assert.equal(page.posted[1].result.ok, true)
+  const b1 = top(page.posted[1])
+  assert.equal((await w.run(['instructions', 'set', '-'], { stdin: text + '\n# Notes\nfrom ccc\n' })).code, 0)
+  page.send({ op: 'saveIns', level: 'global', base: b1, text: text + '\n# Notes\nstale page\n' })
+  await until(() => page.posted.length === 3, 'refused')
+  assert.equal(page.posted[2].changed, true)
+  assert.match(page.posted[2].error, /changed elsewhere/)
+  assert.match(page.posted[2].state.instructions.global, /from ccc/, 'the page is given the newer text')
+  page.send({ op: 'revert', level: 'global', base: b1, n: b1 })
+  await until(() => page.posted.length === 4, 'refused')
+  assert.equal(page.posted[3].changed, true)
+  page.send({ op: 'saveIns', level: 'global', base: top(page.posted[2]), text: text + '\n# Notes\nnow\n' })
+  await until(() => page.posted.length === 5, 'saved')
+  assert.equal(page.posted[4].result.ok, true)
 })

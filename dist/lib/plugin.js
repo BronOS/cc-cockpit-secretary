@@ -63,13 +63,16 @@ function start(ctx, opts = {}) {
   let texts = { global: DEFAULT_TEXT, project: '' }
   let effective = merge(DEFAULT_TEXT, '')
 
-  const model = createModel(() => cfg, {
+  const modelDeps = {
     exec: (argv, o) => ctx.exec(argv, o),
     fetch: opts.fetch || ((...a) => globalThis.fetch(...a)),
     secrets: ctx.secrets,
     clock,
     log,
     dataDir: ctx.dataDir,
+  }
+  const model = createModel(() => cfg, {
+    ...modelDeps,
     // The stored settings, read at each request: a save in another window takes effect before this one's refresh.
     fresh: () => store.getModel(),
     changed: () => void refresh(),
@@ -250,6 +253,11 @@ function start(ctx, opts = {}) {
     const firstRunBefore = cfg.firstRun
     try {
       cfg = configOf(await store.getModel())
+    } catch (e) {
+      // Not the defaults: a failed read would otherwise switch this window to Claude for a minute.
+      log.warn(`settings: model: ${why(e)}`)
+    }
+    try {
       const g = await store.getIns('global')
       const p = projectStorage ? await store.getIns('project') : null
       texts = { global: g ? g.text : DEFAULT_TEXT, project: p ? p.text : '' }
@@ -521,6 +529,17 @@ function start(ctx, opts = {}) {
     disposers.push(ctx.settingsPage.onOpen((page) => openPage(page)))
   }
 
+  const CHANGED_ELSEWHERE = 'the instructions were changed elsewhere since this page read them: nothing was saved'
+  /**
+   * Whether the level's newest version is no longer the one the page edited (`base`: the version number it was given).
+   * A page that sends no base is not checked (an older page); one that does never overwrites a newer `ccc` set.
+   */
+  async function movedSince(level, b) {
+    if (b === undefined) return false
+    const top = ((await store.versions(level))[0] || { n: 0 }).n
+    return !(Number.isInteger(b) && b === top)
+  }
+
   function openPage(page) {
     let closed = false
     const post = (m) => {
@@ -530,8 +549,26 @@ function start(ctx, opts = {}) {
       closed = true
     })
     const state = async () => {
+      // Nothing before the settings were first read: a hello then posted the defaults, which a Save would write back.
+      await base
       // The policy as stored now: another window's save shows here at once, not at this window's next minute.
       actor.setPolicy(await readPolicy(ctx.appStorage))
+      // The model settings and the texts as stored now, not this window's copy (refreshed once a minute): a page
+      // showing another window's old choice writes it back with its next Save or Test.
+      let config = cfg
+      let configUnread = false
+      try {
+        config = configOf(await store.getModel())
+      } catch {
+        configUnread = true
+      }
+      const shown = { ...texts }
+      try {
+        const g = await store.getIns('global')
+        const p = projectStorage ? await store.getIns('project') : null
+        shown.global = g ? g.text : DEFAULT_TEXT
+        shown.project = p ? p.text : ''
+      } catch {}
       let keySet = false
       // The origin the key is tied to (not secret), so the page can say when it is not this server's.
       let keyServer = null
@@ -550,12 +587,13 @@ function start(ctx, opts = {}) {
           recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : recentRow(e, groupName))),
           // Ids for the page's logic, with the group's name as written and each action's label beside them for display.
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, actionLabel: actionLabel(r.action), undone: r.undone !== undefined })),
-          config: cfg,
+          config,
+          ...(configUnread ? { configUnread: true } : {}),
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },
           keySet,
           keyServer: typeof keyServer === 'string' ? keyServer : null,
           describe: model.describe(),
-          instructions: { global: texts.global, project: texts.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
+          instructions: { global: shown.global, project: shown.project, hasProject: !!projectStorage, ok: effective.ok, errors: effective.errors, groups: effective.groups.map((g) => g.id), groupNames: Object.fromEntries(effective.groups.map((g) => [g.id, g.name || g.id])), special: effective.special || null },
           versions,
           status: engine.status(),
           playbooks: await playbooksView(),
@@ -576,7 +614,8 @@ function start(ctx, opts = {}) {
       if (op === 'hello' || op === 'state') return void reply('state', state)
       if (op === 'saveModel') {
         return void reply('saved', async () => {
-          const next = configOf({ ...cfg, ...(isObj(own(m, 'config')) ? m.config : {}) })
+          // Over the stored settings, not this window's copy; unreadable ones are not written over.
+          const next = configOf({ ...configOf(await store.getModel()), ...(isObj(own(m, 'config')) ? m.config : {}) })
           const bad = next.provider === 'other' ? urlProblem(next.url) : null
           if (bad) return { error: bad }
           await store.setModel(next)
@@ -624,16 +663,17 @@ function start(ctx, opts = {}) {
         })
       }
       if (op === 'test') {
-        // The fields as shown are saved first, so Test checks what the person sees.
+        // The fields as shown, tried without saving them: Test must not switch every window's provider. The key stays
+        // tied to the saved server, so a typed new server is tried without it.
         return void reply('test', async () => {
+          let tried = model
           if (isObj(own(m, 'config'))) {
-            const next = configOf({ ...cfg, ...m.config })
+            const next = configOf({ ...configOf(await store.getModel()), ...m.config })
             const bad = next.provider === 'other' ? urlProblem(next.url) : null
             if (bad) return { error: bad }
-            await store.setModel(next)
-            await refresh()
+            tried = createModel(() => next, { ...modelDeps, fresh: () => next, changed: () => {} })
           }
-          return { ...(await test()), ...(await state()) }
+          return { ...(await test(tried)), ...(await state()) }
         })
       }
       if (op === 'recheck') {
@@ -650,6 +690,7 @@ function start(ctx, opts = {}) {
       if (op === 'saveIns') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
+          if (await movedSince(level, own(m, 'base'))) return { error: CHANGED_ELSEWHERE, changed: true, ...(await state()) }
           const r = await instructions.set(level, own(m, 'text'), 'page')
           return { result: r, ...(await state()) }
         })
@@ -657,6 +698,7 @@ function start(ctx, opts = {}) {
       if (op === 'revert') {
         return void reply('savedIns', async () => {
           const level = own(m, 'level') === 'project' ? 'project' : 'global'
+          if (await movedSince(level, own(m, 'base'))) return { error: CHANGED_ELSEWHERE, changed: true, ...(await state()) }
           const r = await instructions.revert(level, Number(own(m, 'n')), 'page')
           return { result: r, ...(await state()) }
         })
@@ -665,7 +707,7 @@ function start(ctx, opts = {}) {
   }
 
   /** The page's Test: the health check, then one tiny made-up item judged with the instructions in force. */
-  async function test() {
+  async function test(model) {
     const t0 = clock.now()
     const health = await model.health()
     if (health.state !== 'ready') return { test: { health: { state: health.state, reason: health.reason || '' } } }
