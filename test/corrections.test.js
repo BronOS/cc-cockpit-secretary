@@ -86,3 +86,15 @@ test('Wrong? saves a case: the judge\'s inputs, the expectation, read afresh in 
   assert.equal(s.improve, true)
   assert.equal(s.partial, undefined)
 })
+
+test('after Wrong? the row says nothing the person ruled out: no "would mark read" after "Should not mark read"', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: ['markRead'] })
+  const ref = { source: 'mail', id: 'a', rev: 'r1' }
+  assert.deepEqual(x.w.placement('mail', 'a').notes, ['would mark read'], 'Trial on')
+  assert.deepEqual(await x.svc.rowAction(ref, 'wrong', { group: 'today', actions: ['not:markRead'] }), { ok: true })
+  const p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'today')
+  assert.equal(p.why, 'corrected by you')
+  assert.equal(p.notes, undefined)
+  assert.equal(x.src.acts.length, 0)
+})

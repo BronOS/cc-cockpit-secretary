@@ -32,10 +32,6 @@ function createCorrections(deps) {
   const toKeep = (entry) => person(entry, (entry.verdict && entry.verdict.keep) || entry.verdict.group)
 
   /**
-   * Wrong?: `data` already checked by the provider: `{ group, actions: wrongChoices ids, note, improve }`. The group
-   * is the person's; "file" asks for the special group; "not:<action>" undoes that action for this rev when it ran.
-   */
-  /**
    * What a saved correction freezes, read before the person's verdict is written: the facts, what this window's judge
    * had (history, lookups, its now) or, judged elsewhere, the model verdict's now; the expectation from the press.
    */

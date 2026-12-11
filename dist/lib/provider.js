@@ -15,6 +15,8 @@
 const { groupName } = require('./instructions')
 const { isObj, keyOf, oneLine, own, why } = require('./util')
 
+const OTHER_PROJECT_NOTE = 'marked read by another project'
+
 const SERVICE = 'inbox-placement'
 const MAX_PLACEMENTS = 5000
 const MAX_MEMORY = 1000
@@ -82,7 +84,9 @@ function createProvider(deps) {
     if (v.summary) p.summary = v.summary.slice(0, 200)
     if (v.why) p.why = v.why.slice(0, 160)
     if (v.due) p.due = v.due.slice(0, 80)
-    const notes = deps.actor.notesFor(entry, deps.engine.basis())
+    // After Wrong? the row is the person's: what the model's verdict would have done, or was refused, is not said
+    // any more ("would mark read" after "Should not mark read" read as Secretary going against them). A fact stays.
+    const notes = deps.actor.notesFor(entry, deps.engine.basis()).filter((n) => v.by !== 'person' || n === OTHER_PROJECT_NOTE)
     if (notes.length) p.notes = notes
     const undoable = deps.ledger.liveFor(it.source, it.id, it.rev).length > 0
     p.rowActions = [{ id: 'wrong', label: 'Wrong?' }, ...(undoable ? [{ id: 'undo', label: 'Undo' }] : [])]
