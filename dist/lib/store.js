@@ -180,7 +180,10 @@ function createStore(app, project, opts = {}) {
     const clean = verdictOf(v)
     if (!clean) return null
     // The person's verdict for this rev stands: the caller must not show the model's either (another window's Wrong?).
-    if (clean.by === 'model' && rec.verdicts.some((x) => x.rev === clean.rev && x.by === 'person')) return { first: false, person: true }
+    // `extra.groups`: the caller's groups; a person's verdict in a group the caller does not have (another project's
+    // Groups) does not stand there, and the model's verdict is written beside it.
+    const groups = Array.isArray(extra.groups) ? extra.groups : null
+    if (clean.by === 'model' && rec.verdicts.some((x) => x.rev === clean.rev && x.by === 'person' && (!groups || groups.includes(x.group)))) return { first: false, person: true }
     const project = typeof extra.project === 'string' && /^[0-9a-f]{8}$/.test(extra.project) ? extra.project : null
     const firstBy = { ...(rec.firstBy || {}) }
     const legacy = Object.keys(firstBy).length === 0 && Object.keys(rec.firstAt).length > 0
@@ -335,6 +338,17 @@ function createStore(app, project, opts = {}) {
     if (minute === undefined) return
     mine.delete(base)
     await Promise.all([app.delete(`${base}${minute}`), app.delete(`${base}${minute + 1}`)]).catch(() => {})
+  }
+
+  /**
+   * Whether this project judged the item before: a verdict it wrote (its `firstBy`) or a sight of this rev (a cache
+   * take). For the first-run rule after a restart; a read error throws (the caller leaves the item out).
+   */
+  async function judgedIn(source, id, rev, project) {
+    const rec = recordOf(await app.get(itemKey(source, id)), source, id)
+    if (rec && rec.firstBy && rec.firstBy[project] && Object.keys(rec.firstBy[project]).length) return true
+    const n = await app.get(sightKey(source, id, rev, project))
+    return typeof n === 'number' && n > 0
   }
 
   // ---- first-run baseline ----
@@ -582,7 +596,7 @@ function createStore(app, project, opts = {}) {
     if (typeof fn === 'function') liveItems = fn
   }
 
-  return { setLive, sight, getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
+  return { setLive, sight, judgedIn, getItem, verdictFor, putVerdict, addAx, noteRead, jiraItems, senderCounts, markFailed, touch, noteSender, noteJira, claim, release, baseline, getIns, setIns, versions, version, getModel, setModel, appendLog, readLog, prune, countRequest, requestsToday }
 }
 
 /** A verdict without its text (only the newest one keeps it). */

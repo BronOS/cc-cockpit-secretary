@@ -291,3 +291,19 @@ test('the item and the policy are read again just before the act: a new rev or T
     assert.deepEqual(src.acts, [], change)
   }
 })
+
+test('a claim the daily limit refuses is listed on the item, so its key goes with the record', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  appStorage.map.set(`d:${dayOf(clock.now())}:act`, 100)
+  const { actionHash } = require('../dist/lib/ledger')
+  const { itemKey } = require('../dist/lib/store')
+  const { w, src } = await live({ group: 'fyi', keep: 'fyi', actions: ['markRead'] }, { clock, appStorage })
+  await clock.advance(5000)
+  assert.equal(src.acts.length, 0)
+  assert.deepEqual(w.placement('mail', 'a').notes, ['cap reached'])
+  const hash = actionHash('mail', 'a', 'r1', 'markRead')
+  assert.equal(appStorage.map.get(`ax:${hash}`), 1)
+  assert.ok(appStorage.map.get(itemKey('mail', 'a')).ax.some((x) => x.startsWith(`${hash}:`)))
+})
