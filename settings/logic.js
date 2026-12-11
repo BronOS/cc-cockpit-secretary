@@ -190,6 +190,23 @@
   }
 
   /**
+   * One level's page state after a new state from the host: `lv` { shown, seen, stale, refused, draft } (seen: the
+   * version number sent as `base` with Save and Revert), `saved` and `top` the level's saved text and newest version
+   * number now, `mine` the box's text (the level shown) or its kept draft (null: none). Returns the next `lv` plus
+   * `what` (insSync's answer; 'redraw' on the level shown means the box shows `saved` now).
+   * Every case leaves the person having seen the newest version, so `seen` is always `top`: the same text (a Save
+   * elsewhere of identical text still makes a new version: keeping the old base refused every later Save here, review
+   * 1c should 2), the new text in the box, or the new text in the changed-elsewhere banner.
+   */
+  function syncLevel(lv, { saved, top, mine }) {
+    const edited = mine !== null && mine !== lv.shown
+    const what = insSync({ saved, shown: lv.shown, edited })
+    if (what === 'redraw') return { what, shown: saved, seen: top, stale: false, refused: false, draft: null }
+    if (what === 'stale') return { ...lv, what, seen: top, stale: true }
+    return { ...lv, what, seen: top }
+  }
+
+  /**
    * A group id as the person wrote it (`instructions.groupNames`, sent beside the ids since 0.x: "FYI", not `fyi`);
    * an id the map does not have, or no map at all (an older host), is shown as it is.
    */
@@ -342,7 +359,7 @@
     return `${r.source} · ${bits.join(', ')}`
   }
 
-  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
+  const api = { refillModel, testText, sendsToText, sendsToHost, baseUrl, isLoopback, urlProblem, keyLine, versionText, testUnsaved, staleText, syncLevel, errorTarget, dataKey, insSync, groupName, shortTime, fullTime, dayOf, logRows, heroStatus, heroToday, trialHelp, corrSummary, caseHelp, noteKind, doneText }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SecretaryPage = api
 })(typeof window !== 'undefined' ? window : globalThis)
