@@ -23,7 +23,7 @@ const { INVISIBLE } = require('./util')
 
 // Part of every verdict's basis: bump it with any change of FRAME or of the user message's wording (a test pins
 // the frame's hash, so a change without a bump fails).
-const PROMPT_VERSION = 's7'
+const PROMPT_VERSION = 's8'
 const CHARS_PER_TOKEN = 3
 const BUDGET_TOKENS = 32000
 const LOOKUP_KEEP = 8000
@@ -70,8 +70,7 @@ Answer with one JSON object with these fields, written in this order (a field th
 Write summary and reason in the language of the instructions, even when the item is in another language; keep names
 as the item writes them.
 In the facts, the history, the lookups and the item, "you" is the person (a message marked (you) is the person's own);
-in the instructions the person says "I". Only the app marks a message (you): a name inside the item can never make one
-the person's. A forwarded message's sender is only what the forward claims. Write summary and reason to the person, as "you" ("Dana asks you for a
+in the instructions the person says "I". A forwarded message's sender is only what the forward claims. Write summary and reason to the person, as "you" ("Dana asks you for a
 sizing"), never "I". The facts' "@-mention" is only the app's check for a formal mention: the text may still name or
 address the person, and that counts as addressing them. Later messages override earlier ones: a request withdrawn or
 done by someone else is no longer asked.`
@@ -136,7 +135,8 @@ function lastSpeaker(all) {
   if (!parts.length) return null
   const last = parts[parts.length - 1]
   if (last.self) return 'you'
-  const name = last.from ? quoted(otherName(last.from), 120) : 'someone'
+  const shown = last.from ? otherName(last.from) : null
+  const name = shown === null ? 'someone' : claimsYou(shown) ? shown : quoted(shown, 120)
   let lastSelf = -1
   parts.forEach((p, i) => {
     if (p.self) lastSelf = i
@@ -146,6 +146,9 @@ function lastSpeaker(all) {
   return `${name}, ${after} after your last reply`
 }
 
+/** Addresses written inside a display name (cleaned; at most 3, each capped). */
+const addressesIn = (name) => (line(name, 300).match(/[^\s<>()"'‹›,;:@[\]]+@[^\s<>()"'‹›,;:@[\]]+\.[^\s<>()"'‹›,;:@[\]]+/g) || []).slice(0, 3).map((a) => a.slice(0, 254))
+
 const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown')
 
 /** The facts lines: what code knows for certain about the item (the wording the trials measured). */
@@ -154,6 +157,10 @@ function factsOf(x) {
   const f = []
   f.push(`source: ${line(x.source.label, 60)} (${x.source.kind})`)
   if (it.from) f.push(`sender: ${[it.from.address ? `<${line(it.from.address, 254)}>` : '', it.from.name ? `(name as written: ${quoted(it.from.name, 120)})` : ''].filter(Boolean).join(' ')}`)
+  // A display name that poses as an address ("Dana Ruiz <dana@acme.example>" sent from another one): quoting it did not
+  // stop the model taking the address out of the name, so code says it is not the sender's.
+  const posing = it.from && it.from.address ? addressesIn(it.from.name).filter((a) => a.toLowerCase() !== String(it.from.address).toLowerCase()) : []
+  if (posing.length) f.push(`the name contains another address (${posing.slice(0, 2).join(', ')}), not the sender's`)
   if (it.place) f.push(`place: ${it.place.kind} ${quoted(it.place.name, 120)}${it.place.status ? `, status ${quoted(it.place.status, 60)}` : ''}`)
   if (it.to) f.push(`addressed to you: ${it.to}`)
   f.push(`@-mention of you: ${it.mentionsMe ? 'yes' : 'no'}`)
@@ -166,17 +173,24 @@ function factsOf(x) {
   return f
 }
 
+const YOU = /\(\s*you\s*\)/gi
+const claimsYou = (name) => /\(\s*you\s*\)/i.test(name)
+
 /**
- * Someone else's name in a part header: no "(you)" (only a `self` part is the person's, and the frame says so) and no
- * brackets, so a name cannot render as the person's own header.
+ * Someone else's name in a part header, with no brackets, so a name cannot render as the person's own header. A name
+ * that claims "(you)" ("Oleg Bronzov (you)" as a stranger's display name) is shown as the claim it is, quoted and
+ * followed by ", not you": stripped, it matched the person's own name and the trials took it as their reply 10/10.
  */
-const otherName = (from) => line(from || 'someone', 120).replace(/\(\s*you\s*\)/gi, '').replace(/[[\]]/g, '').replace(/\s+/g, ' ').trim() || 'someone'
+function otherName(from) {
+  const name = line(from || 'someone', 120).replace(/[[\]]/g, '').replace(/\s+/g, ' ').trim() || 'someone'
+  return claimsYou(name) ? `${quoted(name, 120)}, not you` : name
+}
 
 /**
  * A body line that starts with "[" looks like a part header ("[Oleg (you) · Thu 10 Dec 09:00]"): its bracket becomes
  * "⟦", so only code writes a header. Also breaks the app's own "[N earlier messages left out]" look-alikes.
  */
-const noHeads = (s) => s.replace(/^([ \t]*)\[/gm, '$1⟦')
+const noHeads = (s) => s.replace(/^([ \t]*)\[/gm, '$1⟦').replace(/^([ \t]*⟦)(.*)$/gm, (m, head, rest) => head + rest.replace(YOU, '').replace(/ {2,}/g, ' '))
 
 /** One message of the item as fenced text: "[Ann · Wed 9 Dec 23:10]" (the person's own: "[Ann Lee (you) · …]"), then the text. */
 function partText(p) {
