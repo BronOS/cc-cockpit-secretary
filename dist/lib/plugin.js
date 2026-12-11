@@ -594,6 +594,10 @@ function start(ctx, opts = {}) {
       } catch {
         configUnread = true
       }
+      // The versions before the texts: a Save landing between the two reads then pairs the new text with the old number,
+      // and this page's next Save is refused (changed elsewhere); the other order paired the old text with the new
+      // number, and that Save overwrote the new text.
+      const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       const shown = { ...texts }
       try {
         const g = await store.getIns('global')
@@ -608,7 +612,6 @@ function start(ctx, opts = {}) {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
         keyServer = keySet ? (await ctx.secrets.get(KEY_ORIGIN)) || null : null
       } catch {}
-      const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
       // A verdict's would and refused, and a session's start (the ledger's done list has no session).
       const isStart = (e) => e.kind === 'session' && e.step === 'start'
       const groupName = groupNames(effective)
