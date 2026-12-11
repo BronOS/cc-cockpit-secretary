@@ -496,7 +496,9 @@ function createEngine(deps) {
       const o = outcome || { did: [], would: picks, refused: [] }
       if (o.would.length) today.would++
       if (o.did.length) today.did++
-      pendingLog.push({ at: clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would: o.would, did: o.did, refused: o.refused, by: v.by })
+      // The time the model judged it (a verdict taken from the cache keeps its own), not the moment this window showed
+      // it: a start that takes 90 cached verdicts would otherwise log them all at one time.
+      pendingLog.push({ at: typeof v.at === 'number' && v.at > 0 ? v.at : clock.now(), source: it.source, id: it.id, rev: it.rev, basis: v.basis.slice(0, 8), title: String(it.item.title || '').slice(0, 120), group: v.group, keep: v.keep, why: v.why, would: o.would, did: o.did, refused: o.refused, by: v.by })
       scheduleLog()
     }
   }

@@ -115,3 +115,21 @@ test('status: a window that took every verdict from the cache says so, and today
   assert.match(st, /This window since it started: 0 requests, 1 verdicts taken from the cache \(asked by another window or before a restart\)/)
   assert.match(st, /Model requests today, all windows: 1/)
 })
+
+test('the log keeps the time the model judged an item, also for a verdict another window asked for', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  const server = fakeServer()
+  const a = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 60000)])] })
+  await a.collect()
+  await clock.advance(3000)
+  const judgedAt = (await a.sec.store.getItem('mail', 'a')).verdicts[0].at
+  await clock.advance(60 * 60000)
+  const b = makeWindow({ clock, appStorage, server, sources: [fakeSource('mail', [item('a', 'r1', clock.now() - 60000)])] })
+  await b.collect()
+  await clock.advance(3000)
+  assert.equal(server.chats.length, 1, 'b took it from the cache')
+  const log = await b.sec.store.readLog()
+  assert.ok(log.length >= 1)
+  assert.ok(log.every((e) => e.at === judgedAt), 'not the hour later b showed it')
+})
