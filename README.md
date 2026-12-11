@@ -18,6 +18,9 @@ Settings › Secretary, "What Secretary may do":
   its items** is on. Only news: an item's first verdict, for items that arrived after the source was first seen here
   and judged after the switch. A re-judge (after an instructions edit) only re-places. Nothing in the first group gets a
   source action. Filing moves the row to the filed group; the source's own state stays as it is.
+- **What it may do, in this version:** of the actions a source offers, only **Mark read**. Secretary never archives,
+  deletes, marks unread (except as the Undo of its own mark read) or runs any other action a source declares, a future
+  source's included. Filing (a move within Inbox, the source untouched) and Autopilot playbooks are Secretary's own.
 - Every action is checked again just before it runs (same version of the item, still offered), runs once across all
   windows, and has **Undo** in Inbox for 14 days (Undo of a filing puts the row back where it belongs and remembers
   that as your correction).
