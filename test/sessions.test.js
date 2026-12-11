@@ -759,6 +759,50 @@ test('the 20 a day: two windows past the check at once: the increment decides, o
   await e.done()
 })
 
+test('the person answers while an update is pending: the older update goes too, never pasted later', OPTS, async () => {
+  const t = await running()
+  t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }]
+  await t.push([down('b')])
+  assert.equal(rec(t).pending, 'b', "Bob's message waits while Claude works")
+  t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }, { from: 'Ann', time: NOW, text: 'yes, fixed', self: true }]
+  await t.push([down('c')])
+  assert.equal(t.log()[0].skip, 'updated (rev c), your reply: not delivered; the pending update (rev b) dropped too')
+  assert.equal(rec(t).pending, null)
+  await t.set('tab-1', { status: 'waiting' })
+  assert.equal(t.sess.sent.length, 0, 'rev b is not pasted as "the item changed"')
+  // Unreadable instead of the person's: the same.
+  const u = await running()
+  u.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }]
+  await u.push([down('b')])
+  u.feed.contentError = 'the mail server is down'
+  await u.push([down('c')])
+  assert.match(u.log()[0].skip, /could not be read to see who answered last\); the pending update \(rev b\) dropped too$/)
+  assert.equal(rec(u).pending, null)
+  await t.done()
+  await u.done()
+})
+
+test('the own-reply check runs again at the paste: a reply seen in the full text since, or a text that cannot be read, drops it', OPTS, async () => {
+  const t = await running()
+  t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }]
+  await t.push([down('b')])
+  assert.equal(rec(t).pending, 'b')
+  // The person's reply is in the full text (a source keeps the person's later replies at the rev) before a new rev.
+  t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }, { from: 'Ann', time: NOW, text: 'yes, fixed', self: true }]
+  await t.set('tab-1', { status: 'waiting' })
+  assert.equal(t.sess.sent.length, 0)
+  assert.equal(t.log()[0].skip, 'update rev b dropped: you answered after it')
+  assert.equal(rec(t).pending, null)
+  const u = await running()
+  await u.push([down('b')])
+  u.feed.contentError = 'the mail server is down'
+  await u.set('tab-1', { status: 'waiting' })
+  assert.equal(u.sess.sent.length, 0)
+  assert.equal(u.log()[0].skip, "update rev b dropped: the item's full text could not be read to see who answered last")
+  await t.done()
+  await u.done()
+})
+
 test('own reply at the start: the newest part is the person\'s, so no session and no claim', OPTS, async () => {
   const t = await setup()
   t.feed.parts.A = [{ from: 'Bob', time: NOW, text: 'is it up?' }, { from: 'Ann', time: NOW, text: 'looking', self: true }]
@@ -788,6 +832,24 @@ test('the full text unreadable: no session, logged', OPTS, async () => {
   u.feed.contentError = 'the mail server is down'
   await u.push([down('b')])
   assert.equal(u.log()[0].skip, "updated (rev b), tab tab-1 open: nothing sent (the item's full text could not be read to see who answered last)")
+  assert.equal(rec(u).pending, null)
+  await u.done()
+})
+
+test('a source that shares no full text: no session and no update (who answered last cannot be seen)', OPTS, async () => {
+  const t = await setup()
+  t.feed.noContent = true
+  await t.push([down('a')])
+  assert.deepEqual(t.answers, [{ ok: false, note: 'not run' }])
+  assert.equal(t.sess.opened.length, 0)
+  assert.deepEqual([t.log()[0].step, t.log()[0].skip], ['reply', "the source does not share its items' full text, so who answered last cannot be seen: not opened"])
+  assert.deepEqual(claimKeys(t.appStorage), [])
+  await t.done()
+  // The source stops sharing while a tab is open: nothing more goes in.
+  const u = await running()
+  u.feed.noContent = true
+  await u.push([down('b')])
+  assert.equal(u.log()[0].skip, "updated (rev b), tab tab-1 open: nothing sent (the source does not share its items' full text, so who answered last cannot be seen)")
   assert.equal(rec(u).pending, null)
   await u.done()
 })

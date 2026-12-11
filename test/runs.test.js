@@ -68,8 +68,15 @@ test('the records are what runtab.js reads: a recorded tab is a run tab, until i
   await runs.load()
   assert.equal(await isRunTab('tab-1'), false)
   await runs.record({ source: SRC, itemId: 'A', tabId: 'tab-1', rule: 'site-down', rev: 'a', openedAt: NOW, runId: 'r0123456789ab', mode: 'investigate' })
-  assert.equal(await isRunTab('tab-1'), true)
+  assert.equal(await isRunTab('tab-1'), 'run')
   assert.equal(await isRunTab('tab-2'), false)
+  // The same from memory (runTabOf), and while an open is in flight every tab is refused for that moment.
+  assert.equal(runs.runTabOf('tab-1'), 'run')
+  assert.equal(runs.runTabOf('tab-2'), false)
+  runs.beginOpening(SRC, 'B', { rule: 'site-down', rev: 'b', runId: 'r0123456789ac' })
+  assert.equal(runs.runTabOf('tab-2'), 'opening')
+  runs.endOpening(SRC, 'B')
+  assert.equal(runs.runTabOf('tab-2'), false)
   // The tab closed: the next list drops the record, and the tab may write again.
   await runs.reconcile([{ tabId: 'tab-1', status: 'working' }])
   await runs.reconcile([])

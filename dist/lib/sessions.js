@@ -76,7 +76,7 @@ function createSessions(deps) {
 
   if (!available) {
     const off = async () => ({ ok: false, note: null })
-    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, noteRow() {}, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
+    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, noteRow() {}, runTabOf: () => false, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
   }
 
   // Each claim call has the call limit, so a main that stops answering fails the claim (closed: no tab) and never
@@ -259,14 +259,17 @@ function createSessions(deps) {
 
   /**
    * Whether the person answered last: the newest part of the item's full text (a forwarded part belongs to the
-   * message before it) is marked `self` by its source. false for a source with no full text (nothing says so); null
-   * when the full text cannot be read (an error, a timeout, another rev): the caller refuses.
+   * message before it) is marked `self` by its source. 'unshared' for a source with no full text and null when the
+   * full text cannot be read (an error, a timeout, another rev): the caller refuses either way (only false starts or
+   * delivers).
    */
   async function answeredLast(source, item) {
     const s = deps.sources()
     const view = s ? s.get(source) : null
     const handle = s ? s.handle(source) : null
-    if (!view || !view.features.has('content') || !handle || typeof handle.content !== 'function') return false
+    // No full text to read (the source does not share it, or has no content call): who answered last cannot be seen,
+    // so the caller refuses as for an unreadable text (fail closed); 'unshared' only words the log line.
+    if (!view || !view.features.has('content') || !handle || typeof handle.content !== 'function') return 'unshared'
     let raw
     try {
       raw = await withTimeout(handle.content(item.id), CONTENT_MS, `${source} content`, clock)
@@ -277,6 +280,12 @@ function createSessions(deps) {
     if (!c.ok) return null
     const parts = c.parts.filter((p) => !p.forwarded)
     return parts.length > 0 && parts[parts.length - 1].self === true
+  }
+
+  /** Why the own-reply check could not answer, for the log: 'unshared' (no full text from the source) or null. */
+  function unreadText(last) {
+    if (last === 'unshared') return "the source does not share its items' full text, so who answered last cannot be seen"
+    return "the item's full text could not be read to see who answered last"
   }
 
   // ---- a session's start ----
@@ -314,6 +323,8 @@ function createSessions(deps) {
     }
     // One tab per item: its run gets the item's updates (onFeed), never a second tab.
     if (runs.runOf(source, item.id)) return { ok: false, note: null }
+    // A tab opened earlier with no id cannot be told from the person's: no more tabs until the window reloads.
+    if (runs.isBlind()) return refuse('open', 'an earlier session tab was opened without a tab id from the app: no more sessions until the window reloads', 'not run')
     if (cached) {
       const done = await startedElsewhere(source, item, refuse)
       if (done) return done
@@ -353,7 +364,7 @@ function createSessions(deps) {
     const last = await answeredLast(source, item)
     if (last !== false) {
       await dequeue(source, item.id)
-      return last ? refuse('reply', 'you answered last: no session', 'you answered last') : refuse('reply', "the item's full text could not be read to see who answered last: not opened", 'not run')
+      return last === true ? refuse('reply', 'you answered last: no session', 'you answered last') : refuse('reply', `${unreadText(last)}: not opened`, 'not run')
     }
     // The app-wide claim before the cap: a window that loses neither opens nor queues the item, so two windows never
     // both hold it, and a queued item already owns it when its slot frees (it opens under the run id it was queued
@@ -415,7 +426,15 @@ function createSessions(deps) {
     try {
       // model and effort only when the playbook names them (absent: the person's default).
       const r = await api.open({ cwd: deps.projectDir, prompt, ...(pb.model ? { model: pb.model } : {}), ...(pb.effort ? { effort: pb.effort } : {}) })
-      tabId = r && typeof r.tabId === 'string' ? r.tabId : '?'
+      tabId = r && typeof r.tabId === 'string' && r.tabId ? r.tabId : null
+      // No tab id: the tab is open and nothing can tell it from the person's own, so every Claude tab is refused the
+      // instruction writes (runs.runTabOf) and no more sessions open here. The claim stays: nothing opens the item again.
+      if (tabId === null) {
+        runs.markBlind()
+        runs.endOpening(source, item.id)
+        return refuse('open', 'opened, but the app gave no tab id: the tab is not tracked, no Claude tab may change the instructions and no more sessions open until the window reloads', 'not run')
+      }
+      // Memory is right even when the save fails (runTabOf reads it); the save is for a restart.
       await runs.record({ source, itemId: item.id, tabId, rule: name, rev: item.rev, openedAt: t, runId, mode }).catch(warn('runs'))
     } catch (e) {
       // The app's own limit (5 a minute), a window closing, a refused prompt, a model the app refused. No tab: the
@@ -462,8 +481,15 @@ function createSessions(deps) {
     if (blocked) return skip(`${blocked}; nothing sent`)
     if (runs.support() === 'no') return skip(`${where}: nothing sent (this app does not report typing in a tab)`)
     const last = await answeredLast(source, item)
-    if (last === true) return skip('your reply: not delivered')
-    if (last === null) return skip(`${where}: nothing sent (the item's full text could not be read to see who answered last)`)
+    if (last !== false) {
+      // An older update still pending is staler than this one: the person answered after it (or that cannot be read),
+      // so it goes too, never pasted later as "the item changed".
+      const had = runs.pendingOf(source, item.id)
+      if (had) runs.dropPending(source, item.id)
+      const also = had ? `; the pending update (rev ${revText(had.item.rev)}) dropped too` : ''
+      if (last === true) return skip(`your reply: not delivered${also}`)
+      return skip(`${where}: nothing sent (${unreadText(last)})${also}`)
+    }
     const replaced = runs.setPending(source, item.id, item)
     await writeLog({ ...base, step: 'update', note: `updated (rev ${revText(item.rev)}): pending for ${rec ? `tab ${rec.tabId}` : 'its tab (opening)'}, sent when Claude waits for input${replaced !== null ? `; replaces rev ${revText(replaced)}` : ''}` })
   }
@@ -533,6 +559,13 @@ function createSessions(deps) {
       // Unknown support, the tab not listed yet, busy, or waiting for a permission answer (a keystroke could answer
       // it): kept for a later change. `typed` strictly false: true is the takeover, anything else cannot tell.
       if (support !== 'yes' || !tab || tab.typed !== false || tab.status !== 'waiting') continue
+      // The own-reply check again, at the paste: the person may have answered since the update was made pending (their
+      // reply can show in the content before the feed's next rev), and a rev the source moved past reads as null.
+      const last = await answeredLast(pd.source, it)
+      if (last !== false) {
+        await drop(`update rev ${revText(it.rev)} dropped: ${last === true ? 'you answered after it' : unreadText(last)}`)
+        continue
+      }
       let body
       try {
         body = deliveryText(it, it.rev, rec.runId, { randomBytes, pluginId: pd.source, mode: rec.mode })
@@ -644,6 +677,8 @@ function createSessions(deps) {
     runs,
     claims,
     limits,
+    /** Whether a `ccc` call's tab is a run tab, from this host's memory (runs.runTabOf). */
+    runTabOf: (tabId) => runs.runTabOf(tabId),
     /** A playbook pick past the actor's gates 1-6: `{ ok, note }`. */
     async start({ source, item, name, cached = false }) {
       await ready
