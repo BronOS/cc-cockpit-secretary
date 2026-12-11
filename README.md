@@ -46,7 +46,9 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   may also do what the playbook lists under `## Allowed actions`.
 - **One tab per item across all windows.** A second window logs "running in another window". Each window runs at most
   **Sessions running at once** (default 3); more wait in a queue of 50.
-- **Every start is told with a notice.**
+- **Every start is told with a notice**, listed in the page's Recent decisions, and sent as the `autopilot` service's
+  `started` event, as Autopilot sends it (Speak says it aloud): `{ key, rule, title, source, sourceLabel, tabId, mode,
+  time }`, `key` the run id and `rule` the playbook's name. Never for a refused or queued start.
 - **When the item changes**, the tab gets the new version once Claude waits for input, at most 5 times. Typing in the
   tab stops that for good, and so does the session's `ccc secretary stop <run>`, which works only from its own tab.
 - **A session tab cannot change the instructions**: `instructions set` and `revert` are refused there.

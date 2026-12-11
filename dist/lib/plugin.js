@@ -91,6 +91,8 @@ function start(ctx, opts = {}) {
     appendLog: (entries) => store.appendLog(entries),
     // A row whose notes changed in the sessions part (another window runs its item's session).
     onRow: (key) => provider && provider.show(key),
+    // The `autopilot` service (v1, as Autopilot provides it): one event, `started`, for a plugin that tells the person.
+    started: (data) => ctx.services.emit('autopilot', 'started', data),
     notify,
     clock,
     log,
@@ -316,6 +318,9 @@ function start(ctx, opts = {}) {
     },
   })
 
+  // No methods: the `autopilot` service is its `started` event (sessions.js), as Autopilot's is.
+  ctx.services.provide('autopilot', {})
+
   ctx.services.provide(ANNOTATE, {
     describe: async () => ({ label: 'Secretary' }),
     features: async () => [],
@@ -504,11 +509,13 @@ function start(ctx, opts = {}) {
         keySet = typeof (await ctx.secrets.get(KEY_SECRET)) === 'string'
       } catch {}
       const versions = { global: await store.versions('global'), project: projectStorage ? await store.versions('project') : [] }
-      const recent = (await store.readLog()).filter((e) => (e.would && e.would.length) || (e.refused && e.refused.length)).slice(-30).reverse()
+      // A verdict's would and refused, and a session's start (the ledger's done list has no session).
+      const isStart = (e) => e.kind === 'session' && e.step === 'start'
+      const recent = (await store.readLog()).filter((e) => isStart(e) || (e.would && e.would.length) || (e.refused && e.refused.length)).slice(-30).reverse()
       return {
         state: {
           policy: policyView(),
-          recent: recent.map((e) => ({ at: e.at, title: e.title, group: e.keep && e.group === effective.special ? e.keep : e.group, would: e.would || [], refused: (e.refused || []).map((r) => r.note), why: e.why })),
+          recent: recent.map((e) => (isStart(e) ? { at: e.at, title: e.title, kind: 'session', playbook: e.playbook, note: e.note } : { at: e.at, title: e.title, group: e.keep && e.group === effective.special ? e.keep : e.group, would: e.would || [], refused: (e.refused || []).map((r) => r.note), why: e.why })),
           done: ledger.recent(30).map((r) => ({ at: r.at, title: r.title, action: r.action, undone: r.undone !== undefined })),
           config: cfg,
           choices: { claudeModels: CLAUDE_MODELS, claudeEfforts: CLAUDE_EFFORTS },

@@ -42,6 +42,16 @@ test('the night chat: one tab with the fixed frame and the fenced item, a notice
   assert.ok(open > 0 && open < at && at < end, 'the title is fenced')
   assert.ok(p.indexOf('UNTRUSTED') < open)
   assert.ok(p.includes('Read the chat and the issue it names'), 'the playbook body')
+  // The autopilot service's started event, Autopilot's shape.
+  assert.deepEqual(w.ctx.provided.autopilot, {})
+  assert.equal(w.ctx.started.length, 1)
+  const ev = w.ctx.started[0]
+  assert.equal(ev.event, 'started')
+  assert.deepEqual(Object.keys(ev.data).sort(), ['key', 'mode', 'rule', 'source', 'sourceLabel', 'tabId', 'time', 'title'])
+  assert.deepEqual([ev.data.rule, ev.data.source, ev.data.tabId, ev.data.mode], ['night-incident', 'chat', 'tab-1', 'investigate'])
+  assert.ok(ev.data.time <= clock.now() && ev.data.time > clock.now() - 10000, 'when it started')
+  assert.match(ev.data.key, /^r[0-9a-f]{12}$/)
+  assert.equal(ev.data.title, TITLE)
   assert.ok(!p.includes('# Groups'), 'the instructions stay out of the session')
   assert.match(p, /ccc secretary stop r[0-9a-f]{12}/)
   assert.deepEqual(w.ctx.notices, [`Secretary started night-incident for ${TITLE}`])
@@ -88,6 +98,13 @@ test("a playbook with no mode chosen on Secretary's page starts in Investigate; 
   page.send({ op: 'hello' })
   await H.until(() => page.posted.length === 1, 'state')
   assert.equal(page.posted[0].state.playbooks.list[0].mode, 'investigate')
+})
+
+test('no started event for a start that did not open: Trial, the switch off, the person answered last', T, async () => {
+  for (const live of [{ trial: true }, { sessions: false }]) {
+    const { w } = await liveWindow({ live })
+    assert.deepEqual(w.ctx.started, [])
+  }
 })
 
 test('the person answered last: no session', T, async () => {
@@ -264,6 +281,10 @@ test('the status says how many sessions run, and the page lists the playbooks wi
   assert.equal(pb.available, true)
   assert.equal(pb.sessionsHere, true)
   assert.deepEqual(pb.list, [{ name: 'night-incident', link: false, invalid: false, mode: 'investigate' }])
+  // Recent decisions lists the session's start (the ledger's done list has none).
+  const start = page.posted[0].state.recent.find((r) => r.kind === 'session')
+  assert.deepEqual([start.title, start.playbook], [TITLE, 'night-incident'])
+  assert.match(start.note, /^started in tab tab-1 \(run r[0-9a-f]{12}, investigate\)$/)
   page.send({ op: 'savePolicy', patch: { playbooks: { 'night-incident': { mode: 'act' } } } })
   await H.until(() => page.posted.length === 2, 'saved')
   assert.equal(page.posted[1].state.playbooks.list[0].mode, 'act')

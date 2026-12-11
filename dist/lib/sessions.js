@@ -213,6 +213,24 @@ function createSessions(deps) {
   }
 
   /** The claims' 60 s pass (claims.js tick): refresh, the sweep, and the log of what changed. */
+  /**
+   * The `autopilot` service's `started` event, the shape Autopilot sends (Speak says it aloud): once a tab opened,
+   * never for a refusal, a queued item before it opens or an update. `rule` is the playbook's name. Never throws.
+   */
+  function announce(source, item, name, mode, tabId, runId, t) {
+    if (typeof deps.started !== 'function') return
+    let label = null
+    try {
+      const v = deps.sources() && deps.sources().get(source)
+      label = v && v.desc && typeof v.desc.label === 'string' ? oneLine(v.desc.label, 80) || null : null
+    } catch {}
+    try {
+      deps.started({ key: runId, rule: name, title: oneLine(item.title, 200) || '', source, sourceLabel: label, tabId, mode: mode === 'act' ? 'act' : 'investigate', time: t })
+    } catch (e) {
+      warn('started')(e)
+    }
+  }
+
   /** Hourly: start marks past STARTED_KEEP_MS (app-wide, any window may), and this window's old row notes. */
   async function pruneStarted() {
     for (const [k, e] of rowNotes) if (now() - e.at >= STARTED_KEEP_MS) rowNotes.delete(k)
@@ -412,6 +430,7 @@ function createSessions(deps) {
     await writeLog({ ...base, step: 'start', note: `started in tab ${tabId} (run ${runId}, ${mode})`, runId, tabId })
     // Every start is told (no working-hours notice: this one is enough). Not awaited: notify resolves when shown.
     if (n === DAILY_SESSIONS) Promise.resolve(deps.notify(LIMIT_TEXT)).catch(warn('notify'))
+    announce(source, item, name, mode, tabId, runId, t)
     Promise.resolve(deps.notify(`Secretary started ${name} for ${oneLine(item.title, 200) || 'an item'}`)).catch(warn('notify'))
     return { ok: true, note: null }
   }
