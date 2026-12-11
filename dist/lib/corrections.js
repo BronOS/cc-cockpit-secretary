@@ -6,6 +6,7 @@
 // switch are kept for that part; the note never reaches the prompt as history.
 
 const { realClock, why } = require('./util')
+const { zone } = require('./prompt')
 
 const PERSON_WHY = 'corrected by you'
 
@@ -34,12 +35,49 @@ function createCorrections(deps) {
    * Wrong?: `data` already checked by the provider: `{ group, actions: wrongChoices ids, note, improve }`. The group
    * is the person's; "file" asks for the special group; "not:<action>" undoes that action for this rev when it ran.
    */
+  /**
+   * What a saved correction freezes, read before the person's verdict is written: the facts, what this window's judge
+   * had (history, lookups, its now) or, judged elsewhere, the model verdict's now; the expectation from the press.
+   */
+  async function seedOf(entry, group, rejects, data) {
+    const it = entry.it
+    const e = deps.engine.effective()
+    const inp = deps.engine.inputsOf ? deps.engine.inputsOf(it.source, it.id) : null
+    let mv = null
+    try {
+      const rec = await deps.store.getItem(it.source, it.id)
+      mv = rec ? rec.verdicts.find((v) => v.by === 'model' && v.rev === it.rev) || null : null
+    } catch {}
+    const special = e ? e.special : null
+    return {
+      source: { pluginId: it.source, label: it.label, kind: it.kind, hasContent: !!it.hasContent },
+      item: it.item,
+      rev: it.rev,
+      now: inp ? inp.now : mv ? mv.at : clock.now(),
+      tz: inp ? inp.tz : zone(),
+      history: inp ? inp.history : [],
+      lookups: inp ? inp.lookups : [],
+      kept: { history: !!inp, lookups: !!inp },
+      ...(inp || mv ? {} : { partial: 'no verdict of the model to compare with' }),
+      expected: { group, file: special && group === special ? true : rejects.includes('file') ? false : null, not: rejects },
+      got: mv ? { group: mv.group, actions: mv.actions } : null,
+      note: data.note,
+      improve: data.improve,
+    }
+  }
+
+  /**
+   * Wrong?: `data` already checked by the provider: `{ group, actions: wrongChoices ids, note, improve }`. The group
+   * is the person's; "file" asks for the special group; "not:<action>" undoes that action for this rev when it ran.
+   * The case is saved in the background (it reads the item afresh): the row changes at once.
+   */
   async function wrong(entry, data) {
     const e = deps.engine.effective()
     let group = data.group
     if (data.actions.includes('file') && e.special) group = e.special
     const rejects = data.actions.filter((a) => a.startsWith('not:')).map((a) => a.slice(4))
-    if (group !== e.special && entry.verdict && entry.verdict.group === e.special) rejects.push('file')
+    if (group !== e.special && entry.verdict && entry.verdict.group === e.special && !rejects.includes('file')) rejects.push('file')
+    const seed = await seedOf(entry, group, rejects, data)
     if (rejects.length) {
       const r = await deps.actor.undo(entry, async () => {}, rejects)
       if (!r.ok && r.message && !/Nothing to undo/.test(r.message)) log.warn('wrong: an undo did not complete')
@@ -49,11 +87,9 @@ function createCorrections(deps) {
     if (group === e.special && !deps.ledger.live(entry.it.source, entry.it.id, entry.it.rev, 'file')) {
       await deps.ledger.record({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, action: 'file', group: e.special, why: PERSON_WHY, title: entry.it.item.title, basis: 'person' })
     }
-    try {
-      await cases.add({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, expected: { group, not: rejects }, note: data.note, improve: data.improve, verdict: entry.verdict })
-    } catch (err) {
-      log.warn(`cases: ${why(err)}`)
-    }
+    Promise.resolve()
+      .then(() => cases.add(seed))
+      .catch((err) => log.warn(`cases: ${why(err)}`))
     return v
   }
 

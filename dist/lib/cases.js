@@ -122,6 +122,7 @@ function createCases(deps) {
         dropped = c.dropped
       }
     }
+    if (!partial && typeof seed.partial === 'string') partial = seed.partial
     const id = `c${dayOf(clock.now())}-${String(rand()).replace(/[^0-9a-f]/g, '').slice(0, 8).padStart(8, '0')}`
     const body = {
       v: CASE_VERSION,
