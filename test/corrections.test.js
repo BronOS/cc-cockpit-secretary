@@ -106,3 +106,15 @@ test('the correction\'s history line says what the person ruled out', T, async (
   await newRev(x, 'r2')
   assert.match(x.server.chats[1].messages[1].content, /you corrected an earlier version: group today, not mark read\n/)
 })
+
+test('Wrong? with a group and "Should be filed": filed wins, the row says which group lost, Undo goes there', T, async () => {
+  const x = await win({ group: 'fyi', keep: 'fyi', actions: [] })
+  const ref = { source: 'mail', id: 'a', rev: 'r1' }
+  assert.deepEqual(await x.svc.rowAction(ref, 'wrong', { group: 'today', actions: ['file'] }), { ok: true })
+  let p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'filed')
+  assert.equal(p.why, 'corrected by you: filed, as "Should be filed" asked (not Today)')
+  assert.deepEqual(await x.svc.rowAction(ref, 'undo'), { ok: true })
+  p = x.w.placement('mail', 'a')
+  assert.equal(p.group, 'today', 'the group picked with it')
+})

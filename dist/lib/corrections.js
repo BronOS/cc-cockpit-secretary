@@ -17,12 +17,12 @@ function createCorrections(deps) {
   const cases = deps.cases || { add: async () => {} }
 
   /** Write and show the person's verdict for the entry's rev: `group`, and `keep` when it is the special group. */
-  async function person(entry, group, not = []) {
+  async function person(entry, group, not = [], o = {}) {
     const e = deps.engine.effective()
     const old = entry.verdict || {}
     const special = e ? e.special : null
-    const keep = group === special ? (old.keep && old.keep !== special ? old.keep : e.groups.find((g) => g.id !== special).id) : group
-    const v = { rev: entry.it.rev, basis: 'person', at: clock.now(), group, keep, score: old.score || 0, summary: old.summary || '', why: PERSON_WHY, due: old.due || '', actions: [], by: 'person', ...(not.length ? { not } : {}) }
+    const keep = group === special ? (o.keep || (old.keep && old.keep !== special ? old.keep : e.groups.find((g) => g.id !== special).id)) : group
+    const v = { rev: entry.it.rev, basis: 'person', at: clock.now(), group, keep, score: old.score || 0, summary: old.summary || '', why: o.why || PERSON_WHY, due: old.due || '', actions: [], by: 'person', ...(not.length ? { not } : {}) }
     await deps.store.putVerdict(entry.it.source, entry.it.id, v)
     deps.engine.showPerson(entry.it.source, entry.it.id, v)
     return v
@@ -70,7 +70,13 @@ function createCorrections(deps) {
   async function wrong(entry, data) {
     const e = deps.engine.effective()
     let group = data.group
-    if (data.actions.includes('file') && e.special) group = e.special
+    // "Should be filed" wins over the group picked with it; the picked group is where it goes if the filing is
+    // undone, and the row says which one lost.
+    let filedOver = null
+    if (data.actions.includes('file') && e.special) {
+      if (group !== e.special && e.groups.some((g) => g.id === group)) filedOver = group
+      group = e.special
+    }
     const rejects = data.actions.filter((a) => a.startsWith('not:')).map((a) => a.slice(4))
     if (group !== e.special && entry.verdict && entry.verdict.group === e.special && !rejects.includes('file')) rejects.push('file')
     const seed = await seedOf(entry, group, rejects, data)
@@ -78,7 +84,8 @@ function createCorrections(deps) {
       const r = await deps.actor.undo(entry, async () => {}, rejects)
       if (!r.ok && r.message && !/Nothing to undo/.test(r.message)) log.warn('wrong: an undo did not complete')
     }
-    const v = await person(entry, group, rejects)
+    const lost = filedOver ? e.groups.find((g) => g.id === filedOver) : null
+    const v = await person(entry, group, rejects, filedOver ? { keep: filedOver, why: `${PERSON_WHY}: filed, as "Should be filed" asked (not ${lost.name || filedOver})` } : {})
     // "Should be filed" files it now: the person's own filing, with its undo record (no gate: the person asked).
     if (group === e.special && !deps.ledger.live(entry.it.source, entry.it.id, entry.it.rev, 'file')) {
       await deps.ledger.record({ source: entry.it.source, id: entry.it.id, rev: entry.it.rev, action: 'file', group: e.special, why: PERSON_WHY, title: entry.it.item.title, basis: 'person' })
