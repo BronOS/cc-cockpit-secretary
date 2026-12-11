@@ -310,3 +310,22 @@ test('no prune before the feeds are known; a pruned live item keeps a fresh seen
   assert.equal([...app.map.keys()].filter((k) => k.startsWith('fb:')).length, 1, 'the r1 sight went')
   assert.equal((await s.putVerdict('mail', 'a', v('r2', 'b2'), null, { project: '0000000a' })).first, false)
 })
+
+test('sight keys are capped: an item no window has shown for 3 days loses them, and at most FB_MAX stay', T, async () => {
+  const { FB_MAX, FB_IDLE_MS } = require('../dist/lib/store')
+  const app = fakeAppStorage()
+  const clock = fakeClock()
+  const s = createStore(app, null, { clock })
+  const rec = (id, seen) => ({ source: 'mail', id, verdicts: [], firstAt: {}, read: false, jira: [], ax: [], seen })
+  const { h } = require('../dist/lib/util')
+  const fbOf = (id, n) => `fb:${h('mail', id)}:${String(n).padStart(16, '0')}:0000000a`
+  app.map.set(itemKey('mail', 'idle'), rec('idle', clock.now() - FB_IDLE_MS - 60000))
+  app.map.set(fbOf('idle', 1), 1)
+  app.map.set(itemKey('mail', 'busy'), rec('busy', clock.now()))
+  for (let n = 0; n < FB_MAX + 10; n++) app.map.set(fbOf('busy', n), 1)
+  s.setLive(() => [])
+  await s.prune()
+  assert.ok(app.map.has(itemKey('mail', 'idle')), 'the record stays (30 days)')
+  assert.ok(!app.map.has(fbOf('idle', 1)), 'its sight keys go after 3 days unseen')
+  assert.equal([...app.map.keys()].filter((k) => k.startsWith('fb:')).length, FB_MAX)
+})

@@ -42,6 +42,9 @@ const itemKey = (source, id) => `i:${h(source, id)}`
  * A project's sight of one rev of an item: an atomic counter (`increment`), so two windows or a lost record write can
  * never both read "not seen". `fb:<item hash>:<rev hash>:<project>`; it goes with the item's `i:` record at prune.
  */
+/** Sight keys: those of an item no window has shown for this long go, and at most this many stay. */
+const FB_IDLE_MS = 3 * 86400000
+const FB_MAX = 5000
 /** Give-up marks kept per item (one per basis of its current rev). */
 const KEEP_FAILS = 4
 /** The record's `failed` field to write: absent when there is none. */
@@ -560,6 +563,7 @@ function createStore(app, project, opts = {}) {
           if (k.startsWith('i:') && isObj(v) && Array.isArray(v.ax)) for (const e of v.ax) if (typeof e === 'string') await app.delete(`ax:${e.split(':')[0]}`).catch(() => {})
         }
         const kept = new Set()
+        const seenAt = new Map()
         const sweep = async (list, cap, ageOf) => {
           const dated = []
           for (const k of list) {
@@ -573,6 +577,7 @@ function createStore(app, project, opts = {}) {
             }
             const v = await app.get(k).catch(() => undefined)
             const at = ageOf(v)
+            seenAt.set(k, at)
             if (now - at > LIFETIME) await drop(k, v)
             else dated.push([k, at, v])
           }
@@ -581,11 +586,23 @@ function createStore(app, project, opts = {}) {
           for (const [k, , v] of dated.slice(cap)) await drop(k, v)
         }
         await sweep(groups.i, KEEP.items, (v) => (isObj(v) ? num(v.seen) : 0))
-        // A sight key goes with its item's record; a live item keeps only its current rev's.
+        // Sight keys, against the key list's 1 MiB: one per (item, rev, project), so they outgrow the records. A sight
+        // key goes with its item's record; a live item keeps only its current rev's; an item no window has shown for
+        // FB_IDLE_MS (live items' `seen` is refreshed by every window's prune) is not re-judged, so its keys go; and past
+        // FB_MAX the least recently seen items' go. A window never treats a rev it took from the cache as news anyway
+        // (engine), so these keys guard other windows and restarts only.
+        const fbKept = []
         for (const k of groups.fb) {
           const [, item, rev] = k.split(':')
-          const l = live.get(`i:${item}`)
-          if (!kept.has(`i:${item}`) || (l && l.rev && rev !== l.rev)) await app.delete(k).catch(() => {})
+          const ik = `i:${item}`
+          const l = live.get(ik)
+          const at = l ? now : seenAt.get(ik) || 0
+          if (!kept.has(ik) || (l && l.rev && rev !== l.rev) || (!l && now - at > FB_IDLE_MS)) await app.delete(k).catch(() => {})
+          else fbKept.push([k, at])
+        }
+        if (fbKept.length > FB_MAX) {
+          fbKept.sort((a, b) => b[1] - a[1])
+          for (const [k] of fbKept.slice(FB_MAX)) await app.delete(k).catch(() => {})
         }
         await sweep(groups.s, KEEP.senders, (v) => (isObj(v) ? num(v.at) : 0))
         await sweep(groups.k, KEEP.keys, (v) => (isObj(v) && Array.isArray(v.items) && v.items[0] ? num(v.items[0].at) : 0))
@@ -617,4 +634,4 @@ function stripText(v) {
   return out
 }
 
-module.exports = { createStore, recordOf, verdictOf, itemKey, senderKey, jiraKey, claimBase, baselineKey, KEEP, LIFETIME, CLAIM_MS, PRUNE_EVERY }
+module.exports = { createStore, recordOf, verdictOf, itemKey, senderKey, jiraKey, claimBase, baselineKey, KEEP, LIFETIME, CLAIM_MS, PRUNE_EVERY, FB_MAX, FB_IDLE_MS }
