@@ -32,9 +32,10 @@ const { createEval, LAST_KEY } = require('../dist/lib/eval')
 
 /** A model that answers from `answer(user, n)`, recording every user message; capped. */
 function fakeModel(answer) {
-  const m = { calls: [], budgetTokens: () => 32000 }
-  m.judge = async ({ user }) => {
+  const m = { calls: [], systems: [], budgetTokens: () => 32000 }
+  m.judge = async ({ system, user }) => {
     m.calls.push(user)
+    m.systems.push(system)
     if (m.calls.length > 200) throw new Error('fake model: call cap reached (a loop?)')
     const a = answer(user, m.calls.length)
     return a.ok === false ? a : { ok: true, json: a, ms: 5 }
@@ -126,4 +127,18 @@ test('model errors are not counted; the cost line counts calls', T, async () => 
   const r = await x.ev.wait()
   assert.equal(r.counted, 0)
   assert.equal(r.errors.length, 2)
+})
+
+test('a draft is checked like the saved text and kept apart from its result', T, async () => {
+  const x = await setup((user) => verdict({ group: 'today' }))
+  const draft = merge(DEFAULT_TEXT.replace('- today:', '- later: Later.\n- today:'), null)
+  assert.equal(x.ev.start({ runs: 3, reason: 'cli', effective: merge('# Groups\n- Bad', null) }).started, false)
+  assert.deepEqual(x.ev.start({ runs: 3, reason: 'cli', effective: draft }), { started: true, runs: 3 })
+  const r = await x.ev.wait()
+  assert.equal(r.draft, true)
+  assert.equal(r.right, 1)
+  const st = await x.ev.status()
+  assert.equal(st.last, null, 'the saved text\'s result is untouched')
+  assert.equal(st.draft.right, 1)
+  assert.match(x.model.systems[0], /- later: Later\./, 'the draft is the instructions the model gets')
 })

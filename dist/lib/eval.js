@@ -21,6 +21,7 @@ const { meets } = require('./cases')
 const { realClock, why } = require('./util')
 
 const LAST_KEY = 'evalLast'
+const DRAFT_KEY = 'evalDraft' // a run against a draft text (Improve with Claude): never the instructions' own result
 const IDLE_POLL_MS = 2000
 const RUNS = new Set([1, 3])
 
@@ -64,7 +65,7 @@ function createEval(deps) {
   }
 
   async function run(job) {
-    const eff = deps.effective()
+    const eff = job.effective || deps.effective()
     const result = { at: 0, runs: job.runs, reason: job.reason, total: 0, counted: 0, right: 0, wrong: [], flaky: [], errors: [], skipped: [], partial: [], changed: [] }
     const groups = new Set(eff && eff.ok ? eff.groups.map((g) => g.id) : [])
     const ids = deps.cases.ids()
@@ -104,6 +105,11 @@ function createEval(deps) {
       else result.flaky.push(id)
     }
     result.at = clock.now()
+    if (job.effective) {
+      result.draft = true
+      await deps.storage.set(DRAFT_KEY, result)
+      return result
+    }
     const last = await deps.storage.get(LAST_KEY).catch(() => undefined)
     if (last && last.runs === 3 && job.runs === 3 && Array.isArray(last.wrong) && Array.isArray(last.flaky)) {
       const was = (id) => (last.wrong.includes(id) ? 'wrong' : last.flaky.includes(id) ? 'flaky' : 'right')
@@ -128,11 +134,14 @@ function createEval(deps) {
     const runs = RUNS.has(o && o.runs) ? o.runs : 1
     const reason = o && (o.reason === 'save' || o.reason === 'recheck' || o.reason === 'cli') ? o.reason : 'cli'
     if (reason === 'save' && runs !== 1) return { started: false, why: 'a re-check after a save runs once' }
+    // A draft (`o.effective`, merged by the caller from a text not saved): checked like the saved one, kept apart.
+    const draft = o && o.effective ? o.effective : null
+    if (draft && (!draft.ok || reason === 'save')) return { started: false, why: 'the draft cannot be read' }
     if (current) {
       if (reason !== 'save' || current.reason !== 'save') return { started: false, why: 'a re-check is running' }
       current.cancelled = true
     }
-    const job = { token: ++seq, runs, reason, done: 0, total: 0, startedAt: clock.now(), cancelled: false }
+    const job = { token: ++seq, runs, reason, done: 0, total: 0, startedAt: clock.now(), cancelled: false, effective: draft }
     current = job
     latest = job.promise = run(job)
       .catch((e) => {
@@ -147,9 +156,11 @@ function createEval(deps) {
 
   async function status() {
     const last = await deps.storage.get(LAST_KEY).catch(() => undefined)
+    const draft = await deps.storage.get(DRAFT_KEY).catch(() => undefined)
     return {
-      running: current ? { runs: current.runs, reason: current.reason, done: current.done, total: current.total, startedAt: current.startedAt } : null,
+      running: current ? { runs: current.runs, reason: current.reason, draft: !!current.effective, done: current.done, total: current.total, startedAt: current.startedAt } : null,
       last: last && typeof last === 'object' ? last : null,
+      draft: draft && typeof draft === 'object' ? draft : null,
       cases: deps.cases.count(),
     }
   }
@@ -160,4 +171,4 @@ function createEval(deps) {
   return { start, status, cost, wait: () => latest || Promise.resolve(null), cancel: () => current && (current.cancelled = true) }
 }
 
-module.exports = { createEval, LAST_KEY }
+module.exports = { createEval, LAST_KEY, DRAFT_KEY }
