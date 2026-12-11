@@ -116,7 +116,7 @@ test('switched on: read items already judged elsewhere move to Rest at once, wit
   const clock = fakeClock()
   const server = fakeServer()
   // a: judged while already read (Now). b: judged unread (Now), then read and re-judged (Now again, `again`).
-  // n: judged while read into the special group (no read of its own doing: the rule's too).
+  // n: judged while read into the special group: filed stays filed.
   const chats = perItem(server, { a: [{ group: 'now', keep: 'now' }], b: [{ group: 'now', keep: 'now' }], u: [{ group: 'today', keep: 'today' }], n: [{ group: 'filed', keep: 'fyi' }] })
   const src = fakeSource('mail', [readItem('a', clock), item('b', 'r1', clock.now() - MIN), item('u', 'r1', clock.now() - MIN), readItem('n', clock)])
   const w = makeWindow({ clock, server, sources: [src] })
@@ -134,7 +134,7 @@ test('switched on: read items already judged elsewhere move to Rest at once, wit
   await settleAll(clock)
   assert.equal(w.placement('mail', 'a').group, 'rest')
   assert.equal(w.placement('mail', 'b').group, 'rest')
-  assert.deepEqual(w.labels('mail', 'n'), ['sec:rest'], 'filed while read: not its own doing')
+  assert.ok(w.labels('mail', 'n').includes('sec:would-file'), 'filed stays filed')
   assert.equal(w.placement('mail', 'u').group, 'today', 'an unread item keeps its verdict')
   assert.equal(server.chats.length, asked, 'no request: neither a re-judge of the read items nor of the unread one')
   // Off: the model's verdicts come back from the cache, with no request.
@@ -206,20 +206,38 @@ test('read while its judge was on the way: the answer is dropped (not stored, no
   assert.equal(server.chats.length, 1)
 })
 
-test('read by the verdict itself (its Mark read) or filed: the model verdict keeps its place under the rule', T, async () => {
+test('only the special group stays: a would-do Mark read (Trial mode) goes to Rest when read; a filed item stays', T, async () => {
   const clock = fakeClock()
   const server = fakeServer()
-  const chats = perItem(server, { m: [{ group: 'fyi', keep: 'fyi', actions: ['markRead'] }], f: [{ group: 'filed', keep: 'fyi' }], b: [{ group: 'now', keep: 'now' }] })
+  const chats = perItem(server, { m: [{ group: 'now', keep: 'now', actions: ['markRead'] }], f: [{ group: 'filed', keep: 'fyi' }], b: [{ group: 'now', keep: 'now' }] })
   const src = fakeSource('mail', [item('m', 'r1', clock.now() - MIN), item('f', 'r1', clock.now() - MIN), item('b', 'r1', clock.now() - MIN)])
   const w = makeWindow({ clock, server, sources: [src], settings: ON })
   await w.collect()
   await settleAll(clock)
+  assert.ok(w.labels('mail', 'm').includes('sec:would-markRead'))
   for (const id of ['m', 'f', 'b']) readIn(w, src, id)
   await settleAll(clock)
   assert.equal(w.placement('mail', 'b').group, 'rest', 'the control moves')
-  assert.equal(w.placement('mail', 'm').group, 'fyi')
-  assert.ok(w.labels('mail', 'f').includes('sec:would-file'))
+  assert.equal(w.placement('mail', 'm').group, 'rest', 'a would-do Mark read keeps no read item in Now')
+  assert.ok(w.labels('mail', 'f').includes('sec:would-file'), 'filed stays filed')
   for (const id of ['m', 'f', 'b']) assert.equal(chats(id), 1, id)
+})
+
+test('Trial off: an item Secretary itself marked read goes to Rest; one it filed (and marked read) stays filed', T, async () => {
+  const clock = fakeClock()
+  const appStorage = fakeAppStorage()
+  goLive(appStorage, clock)
+  const server = fakeServer()
+  const chats = perItem(server, { m: [{ group: 'today', keep: 'today', actions: ['markRead'] }], f: [{ group: 'filed', keep: 'fyi', actions: ['markRead'] }] })
+  const src = fakeSource('mail', [item('m', 'r1', clock.now() + 1000), item('f', 'r1', clock.now() + 1000)])
+  const w = makeWindow({ clock, appStorage, server, sources: [src], settings: ON })
+  await w.collect()
+  await settleAll(clock)
+  assert.deepEqual(src.acts.map((a) => a.id).sort(), ['f', 'm'], 'both marked read by Secretary')
+  assert.equal(w.placement('mail', 'm').group, 'rest')
+  assert.equal(w.placement('mail', 'f').group, 'filed')
+  assert.equal(chats('m'), 1)
+  assert.equal(chats('f'), 1)
 })
 
 test('no group named Rest (or only a special one): the switch does nothing and status says so', T, async () => {

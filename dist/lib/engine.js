@@ -35,8 +35,8 @@
 //   the basis (that would re-ask the model for every unread item at each flip): `fits` asks it instead, so a flip
 //   re-places every item at once (`rebasis`), on to Rest and off back to the cached model verdicts. Never stored or
 //   logged; its rev gets a sight, so a model verdict made later for the same rev (the switch off, or unread again at the
-//   same rev) only places. Not when the read is the verdict's own doing (made unread, with its Mark read or a filing):
-//   that model verdict keeps its place, as `judgeReadAgain` has it. A new rev that is unread is judged by the model.
+//   same rev) only places. The one exception: a model verdict of the rev in the special group (filed) keeps its place.
+//   A new rev that is unread is judged by the model.
 // - Trial mode is always on in this slice: nothing is acted on; the picks show as would-do labels and in the log.
 // Logs carry counts and fixed words only, never item text, a title or an answer.
 
@@ -169,13 +169,12 @@ function createEngine(deps) {
   /** The read rule places this item: the switch is on, a Rest group exists, and the item is judged here and read. */
   const ruled = (it) => rest !== null && !!it && it.eligible === true && it.read === true
   /**
-   * A model verdict of the item's rev, made while it was unread, whose own doing the read is: its Mark read, or a filing
-   * (the instructions mark filed items read). It keeps its place under the rule, as it keeps it from `judgeReadAgain`
-   * (moving a filed row to Rest would also leave its filing's Undo on a row that is not in Filed). Told by the verdict,
-   * not by the ledger, so every window places it alike (another window's ledger copy is up to a minute old). One made
-   * while read, or with no such pick, is the rule's.
+   * The one model verdict the rule leaves alone: the rev's in the special group (filed, or would-file in Trial mode).
+   * The owner's word is "always" (2026-12-11): a Mark read, Secretary's own or a would-do, keeps no read item out of
+   * Rest. Filed stays filed: moving the row to Rest would also leave its filing's Undo on a row not in Filed. Told by
+   * the verdict, not by the ledger, so every window places it alike (another window's ledger copy is up to a minute old).
    */
-  const exempt = (v, it) => !!v && v.by === 'model' && v.rev === it.rev && v.read !== true && ((Array.isArray(v.actions) && v.actions.includes('markRead')) || (!!eff && !!eff.special && v.group === eff.special))
+  const exempt = (v, it) => !!v && v.by === 'model' && v.rev === it.rev && !!eff && !!eff.special && v.group === eff.special
 
   /** Whether `v` is a verdict this window may show for item `it` now. The person's (Wrong?) holds for its rev. */
   /** A person's verdict counts in this project only when its group is one of this project's (another may differ). */
@@ -186,7 +185,7 @@ function createEngine(deps) {
     if (v.by === 'person') return personFits(v)
     // The rule's verdict holds only while the rule places the item (off, unread again, Rest renamed: it does not).
     if (v.by === 'rule') return ruled(it) && v.group === rest
-    // While the rule places the item, a model verdict holds only when the read is its own doing.
+    // While the rule places the item, a model verdict holds only in the special group (filed).
     if (ruled(it) && !exempt(v, it)) return false
     if (v.basis === basisOf('content')) return it.hasContent
     if (v.basis === basisOf('preview')) return !it.hasContent || v.fallback === true
@@ -637,8 +636,8 @@ function createEngine(deps) {
     if (v && v.by !== 'person' && v.read === undefined && rec.verdicts[0] === v) v = { ...v, read: rec.read }
     // A model verdict from the cache leaves out what a person said must not be done to the rev, in any project.
     if (v && v.by !== 'person') v = withoutNot(v, rec.verdicts.filter((x) => x.by === 'person' && x.rev === it.rev && Array.isArray(x.not)).flatMap((x) => x.not))
-    // The read rule: after the person's verdict, before any model verdict (`fits` let through only one whose own doing
-    // the read is) and before the failed mark. No model is needed: it works while the model is down. The summary and
+    // The read rule: after the person's verdict, before any model verdict (`fits` let through only one in the special
+    // group) and before the failed mark. No model is needed: it works while the model is down. The summary and
     // score of the rev's model verdict stay, when there is one.
     if (!v && ruled(it)) {
       const mv = rec ? rec.verdicts.find((x) => x.by === 'model' && x.rev === it.rev) : null
@@ -960,7 +959,7 @@ function createEngine(deps) {
       const still = () => {
         const now = items.get(key)
         if (!now || now.rev !== q.rev || basisOf(kind) !== basis) return false
-        // Read meanwhile (or the switch turned on) and not by this verdict's own doing: the rule places it. The entry
+        // Read meanwhile (or the switch turned on), and this verdict does not file it: the rule places it. The entry
         // was set back to a cache look (enqueue, rebasis); the answer is neither stored nor shown.
         if (ruled(now) && !exempt(v, now)) return false
         const r = results.get(key)

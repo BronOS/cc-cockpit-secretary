@@ -121,8 +121,9 @@ verdict asked to mark it read or file it (that read is expected), and not when y
 model: a read item is placed in Rest at once, with no model request and no action, its why "Already read: placed in Rest
 by your setting." (`ccc secretary why` says "Judged by: your setting"). Rest is the group named Rest in your
 instructions, never the special one; with none the switch does nothing, and the page and `ccc secretary status` say so.
-Your Wrong? still wins, Secretary's own Mark read or filing keeps its place as above, and an item the First run reads
-leave out stays untouched. A new message makes the item unread, and the model judges it again. Turning the switch on
+Your Wrong? still wins, and an item the First run reads leave out stays untouched. The one exception is the special
+(filed) group: a filed item (or one Trial mode would file) stays there. Any other read item goes to Rest, also one
+Secretary marked read itself or would have in Trial mode. A new message makes the item unread, and the model judges it again. Turning the switch on
 moves read items already sorted elsewhere to Rest; turning it off gives them back their earlier verdicts (or judges them).
 These placements are not in the decision log.
 
