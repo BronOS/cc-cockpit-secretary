@@ -11,6 +11,9 @@
   let drafts = { global: null, project: null }
   // Set by the model's Save click, taken by its reply: only that `saved` refills the model fields (logic.js refillModel).
   let ownSave = false
+  // What the last `saved` answers (Save, Set key, Clear key all answer `saved`), for the line beside Save.
+  let modelAsk = null
+  const SAVED_TEXT = { save: 'Saved.', setKey: 'Key set.', clearKey: 'Key cleared.' }
   const P = window.SecretaryPage
 
   const send = (m) => ccPanel.post(m)
@@ -253,11 +256,19 @@
     const target = P.errorTarget(m.op)
     if (m.error && target !== 'testResult') say(target, target === 'error' || target === 'policyResult' ? String(m.error) : `Failed: ${String(m.error)}`, true)
     else if (!m.error && (target === 'error' || target === 'policyResult' || target === 'modelResult')) say(target, '')
+    if (m.op === 'saved' && m.error) {
+      ownSave = false
+      modelAsk = null
+    }
     if (m.state) {
       const first = !state
       state = m.state
       if (P.refillModel({ first, op: m.op, ownSave })) renderModel()
-      if (m.op === 'saved') ownSave = false
+      if (m.op === 'saved') {
+        if (modelAsk) say('modelResult', SAVED_TEXT[modelAsk])
+        ownSave = false
+        modelAsk = null
+      }
       if (first) renderIns()
       renderStatus()
       renderPolicy()
@@ -289,6 +300,9 @@
 
   for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', showProvider)
   $('url').addEventListener('input', showSendsTo)
+  // "Saved." describes the fields as saved: an edit after it takes it away.
+  for (const id of ['url', 'model', 'claudeModel', 'claudeEffort', 'firstRun']) $(id).addEventListener('input', () => say('modelResult', ''))
+  for (const el of document.querySelectorAll('input[name="provider"]')) el.addEventListener('change', () => say('modelResult', ''))
   for (const el of document.querySelectorAll('input[name="level"]')) {
     el.addEventListener('change', () => {
       drafts[level] = $('text').value
@@ -300,6 +314,7 @@
   $('trial').addEventListener('change', () => send({ op: 'savePolicy', patch: { trial: $('trial').checked } }))
   $('save').addEventListener('click', () => {
     ownSave = true
+    modelAsk = 'save'
     send({ op: 'saveModel', config: config() })
   })
   $('test').addEventListener('click', () => {
@@ -310,9 +325,15 @@
   $('setKey').addEventListener('click', () => {
     const k = $('key').value
     $('key').value = ''
-    if (k.trim()) send({ op: 'setKey', key: k })
+    if (k.trim()) {
+      modelAsk = 'setKey'
+      send({ op: 'setKey', key: k })
+    }
   })
-  $('clearKey').addEventListener('click', () => send({ op: 'clearKey' }))
+  $('clearKey').addEventListener('click', () => {
+    modelAsk = 'clearKey'
+    send({ op: 'clearKey' })
+  })
   $('recheck').addEventListener('click', () => send({ op: 'recheck' }))
   $('saveIns').addEventListener('click', () => send({ op: 'saveIns', level, text: $('text').value }))
   $('revert').addEventListener('click', () => {
