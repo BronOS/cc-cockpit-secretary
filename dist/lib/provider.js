@@ -48,7 +48,7 @@ function createProvider(deps) {
     if (!e || !e.ok) return []
     return e.groups.map((g, i) => ({
       id: g.id,
-      name: groupName(g.id).slice(0, 40),
+      name: (g.name || groupName(g.id)).slice(0, 40),
       ...(g.special ? { special: true, today: deps.ledger.todayCount('file') } : {}),
       ...(i === 0 ? { badge: true } : {}),
     }))

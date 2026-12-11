@@ -34,6 +34,7 @@ test('Wrong? "filed" files it now, with no would-note, even in Trial; Undo takes
   assert.equal(p.notes, undefined)
   assert.deepEqual(p.rowActions.map((a) => a.id), ['wrong', 'undo'])
   assert.equal(x.w.lastSync().data.groups.find((g) => g.id === 'filed').today, 1)
+  assert.deepEqual(x.w.lastSync().data.groups.map((g) => g.name), ['Now', 'Today', 'FYI', 'Rest', 'Filed'], 'names as the text writes them')
   assert.deepEqual(await x.svc.rowAction(ref, 'undo'), { ok: true })
   p = x.w.placement('mail', 'a')
   assert.equal(p.group, 'fyi')

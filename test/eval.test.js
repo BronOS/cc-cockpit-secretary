@@ -131,7 +131,7 @@ test('model errors are not counted; the cost line counts calls', T, async () => 
 
 test('a draft is checked like the saved text and kept apart from its result', T, async () => {
   const x = await setup((user) => verdict({ group: 'today' }))
-  const draft = merge(DEFAULT_TEXT.replace('- today:', '- later: Later.\n- today:'), null)
+  const draft = merge(DEFAULT_TEXT.replace('- Today:', '- Later: Later.\n- Today:'), null)
   assert.equal(x.ev.start({ runs: 3, reason: 'cli', effective: merge('# Groups\n- Bad', null) }).started, false)
   assert.deepEqual(x.ev.start({ runs: 3, reason: 'cli', effective: draft }), { started: true, runs: 3 })
   const r = await x.ev.wait()

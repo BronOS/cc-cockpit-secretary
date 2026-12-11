@@ -46,7 +46,7 @@ test('the page: instructions saved per level, errors returned, nothing saved on 
   const w = makeWindow()
   await w.sec.ready
   const page = w.ctx.openPage('app')
-  page.send({ op: 'saveIns', level: 'global', text: '# Groups\n- Bad: x' })
+  page.send({ op: 'saveIns', level: 'global', text: '# Groups\n- 9 lives: x' })
   await until(() => page.posted.length === 1, 'refused')
   assert.equal(page.posted[0].result.ok, false)
   assert.ok(!w.appStorage.map.has('ins'))
