@@ -53,7 +53,10 @@ untrusted data, the playbook follows as your own words, and `ccc secretary stop 
   time }`, `key` the run id and `rule` the playbook's name. Never for a refused or queued start.
 - **When the item changes**, the tab gets the new version once Claude waits for input, at most 5 times. Typing in the
   tab stops that for good, and so does the session's `ccc secretary stop <run>`, which works only from its own tab.
-- **A session tab cannot change the instructions**: `instructions set` and `revert` are refused there.
+- **A session tab cannot change the instructions**: `instructions set` and `revert` are refused there, and so are
+  `case` and `eval`. While a session tab is opening (its id is not known yet), every Claude tab is refused for that
+  moment and told to try again. This is a speed bump, not a boundary: a session tab can still run `ccc` without its
+  tab's token, or open another Claude tab, and write from there. Every save is a version you can revert on the page.
 
 ## The model
 

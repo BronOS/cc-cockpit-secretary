@@ -76,7 +76,7 @@ function createSessions(deps) {
 
   if (!available) {
     const off = async () => ({ ok: false, note: null })
-    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, noteRow() {}, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
+    return { available: false, ready: Promise.resolve(), start: off, onFeed() {}, onSessions() {}, tick: async () => {}, stop: async () => ({ stderr: 'Autopilot sessions need a newer cc-cockpit (ctx.sessions).\n', code: 1 }), status: () => null, idle: () => Promise.resolve(), noteOf: () => null, noteRow() {}, runTabOf: () => false, CACHED_FRESH_MS, dispose: () => Promise.resolve() }
   }
 
   // Each claim call has the call limit, so a main that stops answering fails the claim (closed: no tab) and never
@@ -314,6 +314,8 @@ function createSessions(deps) {
     }
     // One tab per item: its run gets the item's updates (onFeed), never a second tab.
     if (runs.runOf(source, item.id)) return { ok: false, note: null }
+    // A tab opened earlier with no id cannot be told from the person's: no more tabs until the window reloads.
+    if (runs.isBlind()) return refuse('open', 'an earlier session tab was opened without a tab id from the app: no more sessions until the window reloads', 'not run')
     if (cached) {
       const done = await startedElsewhere(source, item, refuse)
       if (done) return done
@@ -415,7 +417,15 @@ function createSessions(deps) {
     try {
       // model and effort only when the playbook names them (absent: the person's default).
       const r = await api.open({ cwd: deps.projectDir, prompt, ...(pb.model ? { model: pb.model } : {}), ...(pb.effort ? { effort: pb.effort } : {}) })
-      tabId = r && typeof r.tabId === 'string' ? r.tabId : '?'
+      tabId = r && typeof r.tabId === 'string' && r.tabId ? r.tabId : null
+      // No tab id: the tab is open and nothing can tell it from the person's own, so every Claude tab is refused the
+      // instruction writes (runs.runTabOf) and no more sessions open here. The claim stays: nothing opens the item again.
+      if (tabId === null) {
+        runs.markBlind()
+        runs.endOpening(source, item.id)
+        return refuse('open', 'opened, but the app gave no tab id: the tab is not tracked, no Claude tab may change the instructions and no more sessions open until the window reloads', 'not run')
+      }
+      // Memory is right even when the save fails (runTabOf reads it); the save is for a restart.
       await runs.record({ source, itemId: item.id, tabId, rule: name, rev: item.rev, openedAt: t, runId, mode }).catch(warn('runs'))
     } catch (e) {
       // The app's own limit (5 a minute), a window closing, a refused prompt, a model the app refused. No tab: the
@@ -644,6 +654,8 @@ function createSessions(deps) {
     runs,
     claims,
     limits,
+    /** Whether a `ccc` call's tab is a run tab, from this host's memory (runs.runTabOf). */
+    runTabOf: (tabId) => runs.runTabOf(tabId),
     /** A playbook pick past the actor's gates 1-6: `{ ok, note }`. */
     async start({ source, item, name, cached = false }) {
       await ready

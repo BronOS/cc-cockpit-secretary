@@ -105,6 +105,9 @@ function createRuns({ storage, now = Date.now }) {
   const endLogged = new Set()
   let sessions = []
   const startedAt = now()
+  // An open() that resolved with no tab id (an app that does not give one): that tab cannot be told from the
+  // person's, so every Claude tab is treated as a run tab until the host restarts (runTabOf).
+  let blind = false
 
   const save = () => storage.set(KEY, [...records.values()])
   const tabOf = (rec) => sessions.find((s) => s && s.tabId === rec.tabId) || null
@@ -227,6 +230,24 @@ function createRuns({ storage, now = Date.now }) {
     endOpening(source, itemId) {
       opening.delete(keyOf(source, itemId))
     },
+    /**
+     * Whether `tabId` is one of this host's run tabs, from memory, so it holds from before open() until the host
+     * stops, even when the record's save failed: 'run' for a recorded tab; 'opening' while any open() is in flight
+     * (its tab id is not known yet, and its prompt may run before open() resolves), for every tab; 'unknown' after an
+     * open that gave no tab id, for every tab; false otherwise. A project's tabs all live in its one window, so this
+     * host opened every run tab a `ccc` call here can come from.
+     */
+    runTabOf(tabId) {
+      if (blind) return 'unknown'
+      if (opening.size) return 'opening'
+      for (const rec of records.values()) if (rec.tabId === tabId) return 'run'
+      return false
+    },
+    /** An open() resolved with no tab id: see `blind`. */
+    markBlind() {
+      blind = true
+    },
+    isBlind: () => blind,
     /** The opened tab's record (after `open()` resolved with its tab id). */
     async record(rec) {
       const k = keyOf(rec.source, rec.itemId)

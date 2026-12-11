@@ -12,6 +12,7 @@
 
 const { MAX_BYTES } = require('./instructions')
 const { oneLine } = require('./util')
+const { runTabRefusal } = require('./runtab')
 
 const HELP = `ccc secretary: the local model that reads your Inbox items and sorts them by your instructions.
 
@@ -90,7 +91,8 @@ async function run(argv, call, deps) {
   }
   if (cmd === 'eval') return evalCmd(rest, call, deps)
   if (cmd === 'case') {
-    if (await deps.isRunTab(call && call.tabId)) return err('refused: an Autopilot session of Secretary may not read the saved corrections')
+    const rt = await deps.isRunTab(call && call.tabId)
+    if (rt) return err(runTabRefusal(rt, 'read the saved corrections'))
     const id = rest[0]
     if (typeof id !== 'string' || !CASE_ID.test(id)) return err('usage: ccc secretary case <id> (ids look like c20261210-0a1b2c3d; ccc secretary eval status lists them)')
     const r = deps.caseOf(id)
@@ -114,7 +116,8 @@ async function evalCmd(argv, call, deps) {
     return out(evalStatusText(s))
   }
   // A run tab reads an outsider's item: it may not spend model turns on the person's corrections.
-  if (await deps.isRunTab(call && call.tabId)) return err('refused: an Autopilot session of Secretary may not start a re-check')
+  const rt = await deps.isRunTab(call && call.tabId)
+  if (rt) return err(runTabRefusal(rt, 'start a re-check'))
   const ri = argv.indexOf('--runs')
   const runs = ri < 0 ? 1 : Number(argv[ri + 1])
   if (runs !== 1 && runs !== 3) return err('usage: ccc secretary eval [--runs 1|3] [--draft - [--global|--project]]')
@@ -194,7 +197,8 @@ async function instructions(argv, call, deps) {
     return out(list.map((v) => `${v.n}  ${time(v.at)}  ${v.bytes} bytes`).join('\n'))
   }
   if (sub === 'set' || sub === 'revert') {
-    if (await deps.isRunTab(call && call.tabId)) return err('refused: an Autopilot session of Secretary may not change the instructions')
+    const rt = await deps.isRunTab(call && call.tabId)
+    if (rt) return err(runTabRefusal(rt, 'change the instructions'))
     let r
     if (sub === 'set') {
       if (!rest.includes('-')) return err('usage: ccc secretary instructions set - [--global|--project] < file')

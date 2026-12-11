@@ -58,7 +58,6 @@ function start(ctx, opts = {}) {
   const disposers = []
   const projectStorage = ctx.storage && typeof ctx.storage.get === 'function' ? ctx.storage : null
   const store = createStore(ctx.appStorage, projectStorage, { clock, log })
-  const isRunTab = createRunTab(projectStorage)
 
   let cfg = configOf(undefined)
   let texts = { global: DEFAULT_TEXT, project: '' }
@@ -102,6 +101,9 @@ function start(ctx, opts = {}) {
     home: opts.home,
     randomBytes: opts.randomBytes,
   })
+  // The run-tab refusal reads the sessions part's memory first (right from before a tab's open(), and when a save
+  // failed), then the stored records.
+  const isRunTab = createRunTab(projectStorage, (tabId) => sessions.runTabOf(tabId))
   const actor = createActor({
     store,
     ledger,
