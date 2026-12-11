@@ -245,6 +245,7 @@ function start(ctx, opts = {}) {
     provider.refreshAll()
   }
 
+  let refreshedOnce = false
   /** Read the settings and both texts again; tell the engine when what a verdict rests on changed. */
   async function refresh() {
     const before = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
@@ -266,6 +267,10 @@ function start(ctx, opts = {}) {
     }
     const after = `${modelKey()}\u0000${effective.text}\u0000${effective.ok}`
     if (after !== before) await engine.rebasis()
+    // The saved corrections are re-checked once at each change of what a verdict rests on: this window's Save, or one
+    // another window made (a global text is every project's), or a model change. Never at the first read.
+    if (after !== before && refreshedOnce && cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
+    refreshedOnce = true
     await refreshActing().catch((e) => log.warn(`acting: ${why(e)}`))
     // Which items are judged is decided per source in reconcile, so a First run reads change goes through it.
     if (cfg.firstRun !== firstRunBefore) await engine.reconcileAll()
@@ -385,10 +390,9 @@ function start(ctx, opts = {}) {
       const v = empty ? { ok: true, errors: [] } : validate(text, level, level === 'project' ? texts.global : texts.project)
       if (!v.ok) return { ok: false, errors: v.errors }
       const version = await store.setIns(level, empty ? '' : text, by)
+      // refresh() starts the re-check of the saved corrections (lowest priority, after the live re-judge; a newer
+      // Save replaces the run; never awaited: the answer is the save's).
       await refresh()
-      // The saved corrections are re-checked once, at the lowest priority (after the live re-judge this Save starts);
-      // a newer Save replaces the run. Never awaited: the answer is the save's.
-      if (cases.count() > 0) evals.start({ runs: 1, reason: 'save' })
       return { ok: true, version, groups: effective.groups.map((g) => g.id) }
     },
     versions: (level) => store.versions(level),
