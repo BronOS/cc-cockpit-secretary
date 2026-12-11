@@ -148,7 +148,8 @@ test('the log and Recent decisions name groups as written and actions in words',
   const page = w.ctx.openPage('app')
   page.send({ op: 'state' })
   await until(() => page.posted.length === 1, 'state')
-  assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.would]), [['FYI', ['mark read']]])
+  assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.groupName, r.would, r.wouldLabels]), [['fyi', 'FYI', ['markRead'], ['Mark read']]])
+  assert.equal(page.posted[0].state.instructions.groupNames.fyi, 'FYI')
 })
 
 test('a filing verdict in Trial: the row, the log and the page name the special group it would go to', T, async () => {
@@ -163,5 +164,6 @@ test('a filing verdict in Trial: the row, the log and the page name the special 
   const page = w.ctx.openPage('app')
   page.send({ op: 'state' })
   await until(() => page.posted.length === 1, 'state')
-  assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.would]), [['FYI', ['file to Filed']]])
+  assert.deepEqual(page.posted[0].state.recent.map((r) => [r.group, r.groupName, r.would, r.wouldLabels]), [['fyi', 'FYI', ['file'], ['File']]])
+  assert.equal(page.posted[0].state.instructions.special, 'filed')
 })

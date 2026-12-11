@@ -17,6 +17,17 @@ function actionWords(id, fileTo) {
   return KNOWN[s] || s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
 }
 
+const LABELS = { markRead: 'Mark read', markUnread: 'Mark unread', file: 'File' }
+
+/** An action's label for the page, beside its id: `markRead` → "Mark read", `file` → "File", `autopilot:p` → "Start p". */
+function actionLabel(id) {
+  const s = String(id)
+  if (s.startsWith('autopilot:')) return `Start ${s.slice(10)}`
+  if (LABELS[s]) return LABELS[s]
+  const w = s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+  return w.charAt(0).toUpperCase() + w.slice(1)
+}
+
 /** `effective` (merge()'s result) → id → the group's name as written. */
 const groupNames = (effective) => {
   const m = new Map()
@@ -40,4 +51,4 @@ function namedEntry(e, effective) {
   }
 }
 
-module.exports = { actionWords, groupNames, namedEntry }
+module.exports = { actionWords, actionLabel, groupNames, namedEntry }
